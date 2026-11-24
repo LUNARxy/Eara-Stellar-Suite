@@ -620,13 +620,13 @@ async def update_kyc_status(
         if (
             db_user.wallet_address
             and config.COMPLIANT_ID_CONTRACT_ID
-            and config.STELLAR_ADMIN_SECRET_KEY
+            and config.STELLAR_COMPLIANCE_ADMIN_SECRET_KEY
         ):
             try:
                 from blockchain.stellar.stellar_utils import add_trusted_issuer
 
                 add_trusted_issuer(
-                    admin_secret_key=config.STELLAR_ADMIN_SECRET_KEY,
+                    admin_secret_key=config.STELLAR_COMPLIANCE_ADMIN_SECRET_KEY,
                     contract_id=config.COMPLIANT_ID_CONTRACT_ID,
                     issuer_public_key=db_user.wallet_address,
                 )

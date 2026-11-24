@@ -5,8 +5,9 @@ Cada invest tiene su propio contrato. Este módulo sube el wasm compilado y crea
 la instancia con los argumentos del constructor, sin depender del CLI `stellar`:
 `stellar-sdk` ya expone las dos operaciones necesarias.
 
-El firmante es la cuenta de administración (`STELLAR_ADMIN_SECRET_KEY`), que es
-quien paga la subida y el despliegue.
+El firmante es la cuenta de despliegue (`STELLAR_DEPLOY_SECRET_KEY`), que solo
+paga la subida y el despliegue: el constructor escribe los admins recibidos como
+parámetro, así que esta cuenta no conserva autoridad sobre el contrato creado.
 """
 
 import logging
@@ -19,7 +20,7 @@ from stellar_sdk import Keypair, SorobanServer
 from stellar_sdk import scval
 from stellar_sdk.contract import ContractClient
 
-from config import STELLAR_ADMIN_SECRET_KEY, STELLAR_NETWORK_PASSPHRASE, STELLAR_RPC_URL
+from config import STELLAR_DEPLOY_SECRET_KEY, STELLAR_NETWORK_PASSPHRASE, STELLAR_RPC_URL
 
 
 # El Dockerfile multi-stage copia el wasm compilado junto al código. En local se
@@ -88,8 +89,8 @@ def deploy_lunarxy_contract(
     Returns:
         El contract id (C...) de la instancia creada.
     """
-    if not STELLAR_ADMIN_SECRET_KEY:
-        raise RuntimeError("STELLAR_ADMIN_SECRET_KEY is not configured")
+    if not STELLAR_DEPLOY_SECRET_KEY:
+        raise RuntimeError("STELLAR_DEPLOY_SECRET_KEY is not configured")
 
     if not 3 <= len(admins) <= 10:
         raise ValueError("The contract requires between 3 and 10 admins")
@@ -101,7 +102,7 @@ def deploy_lunarxy_contract(
     if wasm is None:
         wasm = load_lunarxy_wasm()
 
-    signer = Keypair.from_secret(STELLAR_ADMIN_SECRET_KEY)
+    signer = Keypair.from_secret(STELLAR_DEPLOY_SECRET_KEY)
     source = signer.public_key
     server = SorobanServer(STELLAR_RPC_URL)
 

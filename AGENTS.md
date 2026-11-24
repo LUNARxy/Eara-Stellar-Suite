@@ -90,7 +90,8 @@ yarn install && yarn serve    # yarn build, yarn desa, yarn lint
 
 ## Cross-cutting constraints
 
-- **Secrets**: never hardcode keys. `JWT_SECRET_KEY`, `STELLAR_ADMIN_SECRET_KEY`, `HVAC_PASSWORD` come from `.env` only; a prior commit removed hardcoded keys and PII. Prior audit notes live in `.context/audits/`.
+- **Secrets**: never hardcode keys. `JWT_SECRET_KEY`, `STELLAR_DEPLOY_SECRET_KEY`, `STELLAR_COMPLIANCE_ADMIN_SECRET_KEY`, `HVAC_PASSWORD` come from `.env` only; a prior commit removed hardcoded keys and PII. Prior audit notes live in `.context/audits/`.
+- `STELLAR_DEPLOY_SECRET_KEY` and `STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` are deliberately **separate** and must not be merged back into one `STELLAR_ADMIN_SECRET_KEY`. The deploy key only pays fees — `__constructor` writes the admin set it receives as an argument, so the deploying account keeps no authority over the contract it creates. The compliance key, by contrast, can suspend users and add trusted issuers on the **global** Compliant-ID registry. Sharing one key means a leak on the deploy path also hands over compliance authority for every user. A per-invest deploy key is not a substitute: it would still lose all authority after deploying, so it isolates nothing while multiplying the keys to fund and rotate.
 - Much of this code is a fork of an older non-Stellar product; legacy references to Pentaken, Polygon scan URLs, and brownie are vestigial. Do not "restore" them.
 - Specs/planning artifacts use OpenSpec (`openspec/config.yaml`, `specs/`, `changes/`); `openspec/changes/` is currently empty.
 - Tests for Solidity/brownie, CI workflows, and pre-commit hooks do not exist here — do not invent commands for them.

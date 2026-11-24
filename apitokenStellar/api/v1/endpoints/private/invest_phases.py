@@ -392,10 +392,10 @@ async def deploy_contract(
             detail="server.Invest already has a deployed contract",
         )
 
-    if not config.STELLAR_ADMIN_SECRET_KEY:
+    if not config.STELLAR_DEPLOY_SECRET_KEY:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="server.STELLAR_ADMIN_SECRET_KEY is not configured",
+            detail="server.STELLAR_DEPLOY_SECRET_KEY is not configured",
         )
 
     try:
