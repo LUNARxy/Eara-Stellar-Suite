@@ -47,6 +47,14 @@ def get_contract_address(
         db=db,
         invest_id=invest_id,
     )
+    if not invest.contract_address:
+        # el invest existe pero todavía no tiene contrato LunarXY desplegado.
+        # Se responde 404 con un detalle distinto para no devolver una dirección
+        # global o de otro invest en su lugar.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="server.Invest contract not deployed",
+        )
     return {"contract_address": invest.contract_address}
 
 

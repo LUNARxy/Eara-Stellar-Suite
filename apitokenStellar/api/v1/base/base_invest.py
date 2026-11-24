@@ -471,6 +471,7 @@ def _get_invest_data(
     item.proposal_to_investors = data_invest.proposal_to_investors
     item.proposal_to_investors_EN = data_invest.proposal_to_investors_EN
     item.deploy_state = data_invest.deploy_state
+    item.contract_address = data_invest.contract_address
     item.total_amount_invested_completed = data_invest.total_amount_invested_completed
     item.num_tokens_completed = data_invest.num_tokens_completed
     item.hide_num_tokens = data_invest.hide_num_tokens

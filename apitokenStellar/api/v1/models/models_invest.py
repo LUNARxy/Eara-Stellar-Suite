@@ -20,6 +20,9 @@ class Invest(Base):
     time_limit = Column(String(50), nullable=True, comment="Plazo de la inversión, (Ej. 18-24 meses)")
     time_limit_EN = Column(String(50), nullable=True, comment="Plazo de la inversión, (Ej. 18-24 meses)")
 
+    # Dirección del contrato LunarXY de ESTE invest. Es la fuente de verdad para
+    # las operaciones de gobernanza y se sirve al panel de administración a través
+    # de la API; no se usa ninguna dirección global por defecto en su lugar.
     contract_address = Column(String(200), nullable=True)
     sign_address = Column(String(200), nullable=True)
     token_id = Column(String(200), nullable=True)
