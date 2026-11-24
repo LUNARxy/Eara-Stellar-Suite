@@ -20,6 +20,7 @@ routes.push(
     {path:'/InvestProjectsFormNew/:category_name',name:'InvestProjectsFormNewView',component:()=>import('./views/InvestProjectsFormView.vue')},
     {path:'/InvestProjectsForm/:category_name/:id',name:'InvestProjectsFormView',component:()=>import('./views/InvestProjectsFormView.vue')},
     {path:'/InvestProjectsDetail/:category_name/:id',name:'InvestProjectsDetailView',component:()=>import('./views/InvestProjectsDetailView.vue')},
+    {path:'/InvestProjects/:category_name/:id/deploy',name:'DeployContractView',component:()=>import('./views/DeployContractView.vue')},
     {path:'/InvestGalleryList/:category_name/:invest_id',name:'InvestGalleryListView',component:()=>import('./views/InvestGalleryListView.vue')},
     {path:'/InvestDocumentsList/:category_name/:invest_id',name:'InvestDocumentsListView',component:()=>import('./views/InvestDocumentsListView.vue')},
     {path:'/InvestNewsList/:category_name/:invest_id',name:'InvestNewsListView',component:()=>import('./views/InvestNewsListView.vue')},

@@ -80,13 +80,13 @@ def _mint_tokens_stellar(
 
     The backend acts as `caller` using invest.pooled_wallet (signs the Soroban tx
     with invest.pooled_wallet_key) and generates the Ed25519 off-chain signature
-    (with phase.mint_pk) that the contract verifies.
+    (with invest.sign_secret) that the contract verifies.
 
     Flow:
         1. Get active phase (if not provided)
         2. Calculate price in XLM base units from phase fiat price + exchange rate
         3. Fetch the on-chain nonce for invest.pooled_wallet
-        4. Sign the user_mint message with phase.mint_pk (off-chain Ed25519)
+        4. Sign the user_mint message with invest.sign_secret (off-chain Ed25519)
         5. Invoke user_mint on the contract, signing the tx with invest.pooled_wallet_key
 
     Args:
@@ -148,9 +148,16 @@ def _mint_tokens_stellar(
         contract_id=str(invest.contract_address),
     )
 
-    # 4. Generate Ed25519 off-chain signature with phase.mint_pk
+    # 4. Generate Ed25519 off-chain signature with the invest signer key.
+    # The contract stores a single SignerKey, so every phase of an invest
+    # shares the same signer; a per-phase key would only work for one of them.
+    if not invest.sign_secret:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Invest signer key not configured",
+        )
     sig_bytes = sign_user_mint(
-        secret_key=str(phase.mint_pk),
+        secret_key=str(invest.sign_secret),
         contract_id=str(invest.contract_address),
         amount=amount,
         price=price,

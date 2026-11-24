@@ -24,7 +24,13 @@ class Invest(Base):
     # las operaciones de gobernanza y se sirve al panel de administración a través
     # de la API; no se usa ninguna dirección global por defecto en su lugar.
     contract_address = Column(String(200), nullable=True)
+
+    # Clave Ed25519 con la que el backend firma los mensajes de user_mint y
+    # user_mint_with_token de ESTE invest. El contrato guarda una sola
+    # SignerKey, así que tiene que ser una clave por invest y no una por fase.
+    # sign_address es la pública (Strkey G...) y sign_secret la privada (S...).
     sign_address = Column(String(200), nullable=True)
+    sign_secret = Column(String(200), nullable=True)
     token_id = Column(String(200), nullable=True)
     token_abbreviation = Column(String(10), nullable=True)
 

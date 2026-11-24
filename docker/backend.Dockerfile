@@ -1,3 +1,39 @@
+# ---------------------------------------------------------------------------
+# Stage 1: build the LunarXY contract wasm.
+#
+# The backend deploys contract instances on demand, so it needs the wasm at
+# runtime. `stellar contract build` only wraps this exact `cargo rustc`
+# invocation, so the Stellar CLI is not required here: rustup + the pinned
+# toolchain + the wasm32v1-none target is enough and keeps the layer small.
+# ---------------------------------------------------------------------------
+FROM rust:1.92-slim AS contract-build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        pkg-config \
+        libssl-dev \
+        git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /contracts
+
+# The toolchain channel is pinned in this file, so copy it first: rustup then
+# downloads exactly that nightly.
+COPY stellar_contracts/rust-toolchain.toml ./
+RUN rustup toolchain install --profile minimal \
+    && rustup target add wasm32v1-none
+
+COPY stellar_contracts/Cargo.toml stellar_contracts/Cargo.lock ./
+COPY stellar_contracts/contracts ./contracts
+
+RUN cargo rustc \
+        --manifest-path=contracts/lunarxy-token/Cargo.toml \
+        --crate-type=cdylib \
+        --target=wasm32v1-none \
+        --release
+
+# ---------------------------------------------------------------------------
+# Stage 2: runtime image.
+# ---------------------------------------------------------------------------
 FROM python:3.10-slim
 
 # Runtime libraries required by the pinned Python dependencies:
@@ -33,10 +69,15 @@ WORKDIR /app
 
 # Copy only the manifests first so the dependency layer is cached independently
 # of source changes. --no-dev keeps the test and audit tooling out of the image.
-COPY pyproject.toml uv.lock ./
+COPY apitokenStellar/pyproject.toml apitokenStellar/uv.lock ./
 RUN uv sync --frozen --no-dev
 
-COPY . .
+COPY apitokenStellar/ ./
+
+# The deploy service looks for the wasm next to the code (see
+# blockchain/stellar/stellar_deploy.py). Compiling it in the image means a
+# deployment never depends on a binary sitting on the operator's machine.
+COPY --from=contract-build /contracts/target/wasm32v1-none/release/lunarxy_token.wasm ./contracts/lunarxy_token.wasm
 
 EXPOSE 8000
 

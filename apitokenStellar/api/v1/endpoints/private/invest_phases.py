@@ -1,4 +1,6 @@
 from datetime import datetime
+import json
+import logging
 from typing import List, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Form
@@ -13,7 +15,8 @@ from api.v1.base.base_user import _get_user_by_id
 
 from api.v1.deps import _get_db
 from api.v1.emails import emails
-from stellar_sdk import Keypair as StellarKeypair
+from blockchain.stellar.stellar_deploy import deploy_lunarxy_contract
+from stellar_sdk import Keypair as StellarKeypair, StrKey
 from api.v1.models import models_invest, models_user
 from api.v1.models.models_invest import InvestMintERC20Tokens
 
@@ -350,3 +353,95 @@ def delete_phases(
     if _delete(db, obj_delete=item_db):
         return {"ok": True}
     return {"ok": False}
+
+
+@router.post("/deploy_contract/{invest_id}")
+async def deploy_contract(
+        *,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+
+        admins: str = Form(..., description="JSON array of Strkey G... addresses"),
+        threshold: int = Form(...),
+        name: str = Form(...),
+        symbol: str = Form(...),
+        invest_id: int,
+):
+    """
+    Despliega una instancia del contrato LunarXY para este invest.
+
+    Sustituye al antiguo "marcar para desplegar", que solo guardaba un flag y
+    dejaba el despliegue en manos de un operador por SSH.
+
+    Los admins y el threshold los introduce el operador porque no hay ninguna
+    fuente en la base de datos: `users_admins` es el login del panel, sin wallet.
+    """
+    invest_project = db.query(models_invest.Invest).filter(models_invest.Invest.id == invest_id).first()
+    if not invest_project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
+
+    if invest_project.is_completed:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="server.El proyecto ya se ha cerrado")
+
+    # Un invest tiene un solo contrato: volver a desplegar dejaría el anterior
+    # huérfano y las direcciones ya guardadas apuntarían a otro sitio.
+    if invest_project.contract_address:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Invest already has a deployed contract",
+        )
+
+    if not config.STELLAR_ADMIN_SECRET_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.STELLAR_ADMIN_SECRET_KEY is not configured",
+        )
+
+    try:
+        admins_list = json.loads(admins)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.admins must be a JSON array")
+
+    if not isinstance(admins_list, list) or not all(isinstance(a, str) for a in admins_list):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.admins must be a JSON array")
+
+    try:
+        contract_id = deploy_lunarxy_contract(
+            admins=admins_list,
+            threshold=threshold,
+            name=name,
+            symbol=symbol,
+        )
+    except ValueError as exc:
+        # Reglas del constructor rechazadas antes de gastar una transacción.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"server.{exc}") from exc
+    except Exception as exc:
+        logging.exception("LunarXY deployment failed for invest %s", invest_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Contract deployment failed",
+        ) from exc
+
+    # Clave de firmante del invest: el contrato guarda una sola SignerKey, así
+    # que todas las fases comparten firmante. Se genera aquí para que exista
+    # antes de que el operador la registre on-chain desde la consola.
+    signer_keypair = StellarKeypair.random()
+
+    invest_project.contract_address = contract_id
+    invest_project.sign_address = signer_keypair.public_key
+    invest_project.sign_secret = signer_keypair.secret
+    invest_project.deploy_state = const.DEPLOY_STATUS_DEPLOYED
+    db.add(invest_project)
+    db.commit()
+
+    # El contrato almacena la clave como BytesN<32> y la consola de gobernanza
+    # pide 64 caracteres hex, no la forma Strkey (G...) que se guarda en la BD.
+    signer_public_key_hex = StrKey.decode_ed25519_public_key(signer_keypair.public_key).hex()
+
+    return {
+        "contract_address": contract_id,
+        "signer_public_key": signer_keypair.public_key,
+        "signer_public_key_hex": signer_public_key_hex,
+        "deploy_state": invest_project.deploy_state,
+    }

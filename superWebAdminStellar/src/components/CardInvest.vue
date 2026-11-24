@@ -151,8 +151,9 @@
           <router-link :to="'/InvestCompletedList/'+data_item_link_buttons"><button class="btn-primary mt-2 mr-2 w100">{{ $t('views.Proyecto completado') }}</button></router-link>
 
           <button v-if="data_item.status !== INVEST_STATUS_FINISHED && data_item.deploy_state === DEPLOY_STATUS_DEPLOYED" class="btn-primary mt-2 mr-2 w100" @click="infoStatusDeployed">{{ $t('views.Desplegado con éxito') }}</button>
-          <button v-if="data_item.status !== INVEST_STATUS_FINISHED && data_item.deploy_state === DEPLOY_STATUS_PENDING" class="btn-primary mt-2 mr-2 w100" @click="markForDeploy">{{ $t('views.Marcar para desplegar') }}</button>
-          <button v-if="data_item.status !== INVEST_STATUS_FINISHED && data_item.deploy_state === DEPLOY_STATUS_MARK_DEPLOYED" class="btn-primary mt-2 mr-2 w100" style="background-color: #4c4c54!important;" @click="unmarkForDeploy">{{ $t('views.No desplegar') }}</button>
+          <router-link v-if="data_item.status !== INVEST_STATUS_FINISHED && data_item.deploy_state !== DEPLOY_STATUS_DEPLOYED" :to="'/InvestProjects/' + data_item_link_buttons + '/deploy'">
+            <button class="btn-primary mt-2 mr-2 w100">{{ $t('views.Deplegar contrato') }}</button>
+          </router-link>
 
         </div>
       </div>
@@ -165,20 +166,17 @@
 <script lang="ts">
 import {Options, Vue} from 'vue-class-component';
 import M from "materialize-css";
-import {formatDateFromServer, formatNumber, showAlert, showAlertError} from "@/functions";
+import {formatDateFromServer, formatNumber, showAlert} from "@/functions";
 import {
   INVEST_STATUS_PENDING,
   INVEST_STATUS_NEXT_LAUNCH,
   INVEST_STATUS_FINANCING_PHASE,
   INVEST_STATUS_IN_PROGRESS,
   INVEST_STATUS_FINISHED,
-  DEPLOY_STATUS_MARK_DEPLOYED,
-  DEPLOY_STATUS_PENDING,
   DEPLOY_STATUS_DEPLOYED,
   USERS_INVEST_TYPE_REFUND_PARTIAL,
 } from "@/const"
 import JQuery from "jquery";
-import InvestServices from "@/services/InvestServices";
 import {PUBLIC_URL} from "@/services/Http-common";
 
 @Options({
@@ -199,8 +197,6 @@ export default class CardInvest extends Vue {
   INVEST_STATUS_FINISHED = INVEST_STATUS_FINISHED
 
   DEPLOY_STATUS_DEPLOYED = DEPLOY_STATUS_DEPLOYED
-  DEPLOY_STATUS_PENDING = DEPLOY_STATUS_PENDING
-  DEPLOY_STATUS_MARK_DEPLOYED = DEPLOY_STATUS_MARK_DEPLOYED
 
   USERS_INVEST_TYPE_REFUND_PARTIAL = USERS_INVEST_TYPE_REFUND_PARTIAL
 
@@ -274,31 +270,6 @@ export default class CardInvest extends Vue {
   }
 
 
-  markForDeploy() {
-    console.log("markForDeploy")
-
-    if (this.data_item.list_mint_phases == null || this.data_item.list_mint_phases.length == 0) {
-      showAlertError(this.$t('views.Error No fases'), this)
-      return
-    }
-
-    InvestServices.markToDeploy(this.data_item.id, this.data_item.status, DEPLOY_STATUS_MARK_DEPLOYED).then((response) => {
-      console.log(response)
-      this.data_item.deploy_state = DEPLOY_STATUS_MARK_DEPLOYED
-    }).catch((error) => {
-      console.log(error)
-    })
-  }
-
-  unmarkForDeploy() {
-    console.log("markForDeploy")
-    InvestServices.markToDeploy(this.data_item.id, this.data_item.status, DEPLOY_STATUS_PENDING).then((response) => {
-      console.log(response)
-      this.data_item.deploy_state = DEPLOY_STATUS_PENDING
-    }).catch((error) => {
-      console.log(error)
-    })
-  }
   infoStatusDeployed(){
     showAlert(this.$t('views.Desplegado con éxito'),this.$t('views.El contrato se ha desplegado con éxito_'))
   }

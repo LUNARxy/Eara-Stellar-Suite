@@ -84,9 +84,12 @@ def main() -> int:
             # phase whose window contains "now" counts as current, so the demo
             # phase opens yesterday and closes in a month.
             #
-            # `mint_pk` is the Ed25519 key the backend signs user mints with, and
-            # `invest_phases` normally generates it; this seed writes the phase
-            # directly, so it has to do the same.
+            # `mint_pk` is no longer what signs user mints: the contract stores a
+            # single SignerKey and the backend signs with the per-invest
+            # `invest.sign_secret`, which only exists once a contract is
+            # deployed. These demo phases predate that, so the column is still
+            # populated the way `invest_phases` does it, to keep the phase shape
+            # realistic.
             mint_keypair = StellarKeypair.random()
             db.add(
                 models_invest.InvestMintPhases(

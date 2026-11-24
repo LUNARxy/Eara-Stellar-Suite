@@ -1,3 +1,6 @@
 [toolchain]
 channel = "nightly-2026-02-03"
-targets = ["wasm32-unknown-unknown"]
+# `stellar contract build` (and the plain `cargo rustc` command it wraps)
+# compiles for wasm32v1-none, not wasm32-unknown-unknown. Without the target
+# declared here, a clean checkout fails with "can't find crate for `core`".
+targets = ["wasm32-unknown-unknown", "wasm32v1-none"]

@@ -172,9 +172,16 @@ def mint_signature_token_stellar(
 
     # Firmar el mensaje con el layout exacto que espera el contrato Soroban:
     #   SHA-256( amount(16 LE) | price(16 LE) | nonce(8 LE) | uid(8 LE) | contract_addr_xdr )
+    # La clave es la del invest, no la de la fase: el contrato guarda una única
+    # SignerKey, así que todas las fases de un invest comparten firmante.
+    if not invest.sign_secret:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Invest signer key not configured",
+        )
     try:
         sig_bytes = sign_user_mint_with_token(
-            secret_key=str(phase.mint_pk),
+            secret_key=str(invest.sign_secret),
             contract_id=str(invest.contract_address),
             amount=amount,
             payment_amount=price_token_unit,
@@ -182,7 +189,7 @@ def mint_signature_token_stellar(
             uid=current_user.id,
             payment_token_id=payment_token_address,
         )
-        signer_public_key = stellar_get_public_key(str(phase.mint_pk))
+        signer_public_key = stellar_get_public_key(str(invest.sign_secret))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

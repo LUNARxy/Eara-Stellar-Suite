@@ -40,8 +40,10 @@ services:
   # API has no admin registration endpoint.
   api-init:
     build:
-      context: ./apitokenStellar
-      dockerfile: ../docker/backend.Dockerfile
+      # Root context: the image also compiles the LunarXY contract wasm from
+      # stellar_contracts/, which lives outside apitokenStellar/.
+      context: .
+      dockerfile: docker/backend.Dockerfile
     environment: &backend-env
       SQLALCHEMY_DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-root}@mysql:3306/${MYSQL_DATABASE:-apitoken}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
@@ -67,8 +69,10 @@ services:
   # while demo rows are only local test data.
   api-seed:
     build:
-      context: ./apitokenStellar
-      dockerfile: ../docker/backend.Dockerfile
+      # Root context: the image also compiles the LunarXY contract wasm from
+      # stellar_contracts/, which lives outside apitokenStellar/.
+      context: .
+      dockerfile: docker/backend.Dockerfile
     environment: *backend-env
     command: ["python", "-m", "docker.seed_demo"]
     depends_on:
@@ -80,8 +84,10 @@ services:
 
   api:
     build:
-      context: ./apitokenStellar
-      dockerfile: ../docker/backend.Dockerfile
+      # Root context: the image also compiles the LunarXY contract wasm from
+      # stellar_contracts/, which lives outside apitokenStellar/.
+      context: .
+      dockerfile: docker/backend.Dockerfile
     container_name: eara-api
     environment: *backend-env
     ports:
@@ -90,6 +96,9 @@ services:
       # Live code for uvicorn --reload. Uploaded files land in public/ and
       # private/ on the host because those directories live inside the mount.
       - ./apitokenStellar:/app
+      # The bind mount above hides the wasm baked into the image, so expose the
+      # locally built one when it exists (stellar_deploy.py checks this path).
+      - ./stellar_contracts/target/wasm32v1-none/release:/contracts-wasm:ro
     depends_on:
       mysql:
         condition: service_healthy

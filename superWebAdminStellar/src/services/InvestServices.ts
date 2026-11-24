@@ -406,6 +406,15 @@ class InvestServices {
         return http.put("v1/private/invest/phases_mint/mark_deploy/"+invest_id, form)
     }
 
+    deployContract(invest_id, admins: string[], threshold: number, name: string, symbol: string){
+        const form = new FormData();
+        form.append('admins', JSON.stringify(admins));
+        form.append('threshold', String(threshold));
+        form.append('name', name);
+        form.append('symbol', symbol);
+        return http.post("v1/private/invest/phases_mint/deploy_contract/"+invest_id, form)
+    }
+
 }
 
 export default new InvestServices();
