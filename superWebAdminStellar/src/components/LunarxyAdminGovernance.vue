@@ -724,9 +724,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, onMounted, watch } from 'vue'
 import { lunarxyAdminService } from '@/services/stellar/LunarxyAdminService'
 import type { LunarxyContractState } from '@/services/stellar/StellarTypes'
+
+// ─── Props ─────────────────────────────────────────────────────────────────────
+
+const props = defineProps<{
+  contractId: string
+}>()
 
 // ─── Reactive state ────────────────────────────────────────────────────────────
 
@@ -786,6 +792,7 @@ const contractState = reactive<LunarxyContractState>({
 
 onMounted(async () => {
   lunarxyAdminService.initialize()
+  lunarxyAdminService.setContractId(props.contractId)
   try {
     const connection = await lunarxyAdminService.checkWalletConnection()
     if (connection) {
@@ -797,6 +804,36 @@ onMounted(async () => {
     console.debug('No existing Freighter connection', err)
   }
 })
+
+// Re-scope and reload when the selected invest changes, so no state from the
+// previous invest's contract leaks into this one.
+const resetContractState = () => {
+  Object.assign(contractState, {
+    admins: [],
+    threshold: 0,
+    paused: false,
+    version: 0,
+    upgradeProposal: null,
+    adminProposal: null,
+    thresholdProposal: null,
+    unpauseProposal: null,
+    freezeProposal: null,
+    seizureProposal: null,
+  })
+}
+
+watch(
+  () => props.contractId,
+  async (next, previous) => {
+    if (!next || next === previous) return
+    lunarxyAdminService.setContractId(next)
+    resetContractState()
+    successMessage.value = ''
+    errorMessage.value = ''
+    frozenCheckResult.value = null
+    if (isConnected.value) await loadContractState()
+  },
+)
 
 // ─── Wallet ────────────────────────────────────────────────────────────────────
 

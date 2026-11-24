@@ -54,6 +54,28 @@ class LunarxyAdminService {
   private horizonServer: Horizon.Server | null = null
   private rpcServer: StellarRpc.Server | null = null
   private publicKey: string | null = null
+  private contractId: string | null = null
+
+  // ─── Contract scope ─────────────────────────────────────────────────────────
+
+  /**
+   * Point this service at the LunarXY contract of a specific invest.
+   * Every call and read after this targets that contract only.
+   */
+  setContractId(contractId: string): void {
+    this.contractId = contractId
+  }
+
+  getContractId(): string | null {
+    return this.contractId
+  }
+
+  private requireContractId(): string {
+    if (!this.contractId) {
+      throw new Error('No LunarXY contract selected — open governance from an invest')
+    }
+    return this.contractId
+  }
 
   // ─── Initialization ─────────────────────────────────────────────────────────
 
@@ -125,8 +147,7 @@ class LunarxyAdminService {
     if (!this.rpcServer) this.initialize()
     const rpc = this.rpcServer!
 
-    const contractId = stellarConfig.lunarxyContractAddress
-    if (!contractId) throw new Error('VUE_APP_LUNARXY_CONTRACT_ADDRESS is not configured')
+    const contractId = this.requireContractId()
 
     // Load account
     const account = await rpc.getAccount(callerAddress)
@@ -202,8 +223,7 @@ class LunarxyAdminService {
     if (!this.rpcServer) this.initialize()
     const rpc = this.rpcServer!
 
-    const contractId = stellarConfig.lunarxyContractAddress
-    if (!contractId) throw new Error('VUE_APP_LUNARXY_CONTRACT_ADDRESS is not configured')
+    const contractId = this.requireContractId()
 
     // A valid source account is required for the TX envelope. Use the connected wallet.
     const sourceAddress = this.publicKey
@@ -620,7 +640,7 @@ class LunarxyAdminService {
     let paused = false
     try {
       const rpc = this.rpcServer!
-      const contractId = stellarConfig.lunarxyContractAddress
+      const contractId = this.contractId
       if (contractId && rpc) {
         // Attempt to simulate mint(zeroAddress, zeroAddress, 0) — if paused it throws
         // Instead, we read the Paused key directly from ledger entries
