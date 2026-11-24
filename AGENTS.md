@@ -64,7 +64,9 @@ uv sync --no-dev                 # production deps only
 - Routers are auto-registered in `api/v1/router.py` with `include_in_schema=False` — new endpoints will not appear in `/docs` unless you change that; register new routers there manually.
 - **There are no Python tests** (the only test file was deleted in a security fix). Verify backend changes by running the server and hitting endpoints.
 - Alembic is **not wired up**: `alembic/env.py` imports `from database import Base`, which does not exist at the package root (`api/v1/database.py` does), and `alembic/versions/` is absent. Do not reach for `alembic revision` expecting it to work.
-- Do not edit `docker/Dockerfile` or `docker/Dockerfile-smart-contract` expecting them to matter — they are legacy brownie/Python-3.7 leftovers. `Dockerfile-api-prod` is the real one, and it `cp config_docker_pro.py config.py` even though that file is missing from the repo, so the image build fails as-is.
+- Do not edit `docker/Dockerfile` or `docker/Dockerfile-smart-contract` expecting them to matter — they are legacy brownie/Python-3.9-3.7 leftovers that install eth-brownie/eth-ape, a toolchain this repo no longer uses.
+- Before this became a uv project, `docker/Dockerfile-api-prod` was the "real" backend image. It was deleted: it copied a `requirements.txt` that no longer exists, ran `cp config_docker_pro.py config.py` on a file that never existed in either this repo or the upstream fork, and its `CMD` invoked `gunicorn`, which was never a declared dependency. It could not have built at any commit. `docker/backend.Dockerfile` is the backend image.
+- `gunicorn.conf.py` is tracked but nothing in the repo invokes it (the Dockerfile it was written for is gone). It pins `bind = "127.0.0.1:8002"` and `wsgi_app = "main:app"`, so it is only load-bearing if an external deployment starts gunicorn with `-c gunicorn.conf.py`. Do not delete it without checking that first.
 
 ## Frontends (`superWebAdminStellar/`, `superWebStellar/`)
 
