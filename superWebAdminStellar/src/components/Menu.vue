@@ -38,8 +38,8 @@
       </router-link>
     </li>
     <li>
-      <router-link id="menu_stellar_governor" to="/governor" class="menu-item sidenav-close">
-        <i class="material-icons" style="font-size:20px;">stars</i><span>Stellar Admin</span>
+      <router-link id="menu_compliant_id" to="/compliant-id" class="menu-item sidenav-close">
+        <i class="material-icons" style="font-size:20px;">stars</i><span>Compliant-ID</span>
       </router-link>
     </li>
 
@@ -114,20 +114,19 @@ function selectMenu(){
     document.getElementById("menu_user")?.classList.add("menu-item-selected")
   } else if (url.includes("/userActivity")){
     document.getElementById("menu_user_activity")?.classList.add("menu-item-selected")
+  } else if (url.includes("/compliant-id")){
+    document.getElementById("menu_compliant_id")?.classList.add("menu-item-selected")
   } else if (url.includes("/InvestProjectsList") || url.includes("/InvestProjectsDetail") || url.includes("/InvestProjectsForm")
       || url.includes("/InvestStatusList") || url.includes("/InvestPhasesMintList") || url.includes("/InvestGalleryList")
       || url.includes("/InvestDocumentsList") || url.includes("/InvestNewsList") || url.includes("/InvestTeamList")
       || url.includes("/InvestQuestionsList") || url.includes("/InvestProjectsUserInvestList")
       || url.includes("/InvestProjectsUserWhitelistList") || url.includes("/InvestProfitsList")
       || url.includes("/InvestPromoterContributionsList") || url.includes("/InvestProjects")
-      || url.includes("/InvestCompletedList")
+      || url.includes("/InvestCompletedList") || url.includes("/governor")
   ){
-    if (url.includes("/debt")){
+    if (url.includes("/debt") || url.includes("/governor")){
       document.getElementById("menu_debt")?.classList.add("menu-item-selected")
     }
-  } else if (url.includes("/governor")){
-    document.getElementById("menu_governor")?.classList.add("menu-item-selected")
-    document.getElementById("menu_stellar_governor")?.classList.add("menu-item-selected")
   } else {
     document.getElementById("menu_home")?.classList.add("menu-item-selected")
   }

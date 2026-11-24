@@ -40,7 +40,8 @@ routes.push(
     {path:'/UserFormNew',name:'UserFormNewView',component:()=>import('./views/UserFormView.vue')},
     {path:'/UserDetail/:id',name:'UserDetailView',component:()=>import('./views/UserDetailView.vue')},
 
-    {path:'/governor',name:'governor',component:()=>import('./views/GovernorView.vue')},
+    {path:'/governor/:investId',name:'governor',component:()=>import('./views/GovernorView.vue')},
+    {path:'/compliant-id',name:'compliantId',component:()=>import('./views/CompliantIdView.vue')},
 
 )
 

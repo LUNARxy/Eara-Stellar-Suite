@@ -2,18 +2,39 @@
   <Menu/>
   <div class="content_menu">
 
-      <div class="stellar-tab-bar">
-        <button
-          :class="stellarTab === 'lunarxy' ? 'stellar-tab-active' : 'stellar-tab'"
-          @click="stellarTab = 'lunarxy'"
-        >LunarXY Token</button>
-        <button
-          :class="stellarTab === 'compliantid' ? 'stellar-tab-active' : 'stellar-tab'"
-          @click="stellarTab = 'compliantid'"
-        >Compliant-ID Registry</button>
+    <div class="governance-header">
+      <div>
+        <h5 class="governance-title">{{ investName }}</h5>
+        <div v-if="contractId" class="governance-contract">
+          <span class="governance-label">Contract</span>
+          <span class="governance-address">{{ contractId }}</span>
+        </div>
+        <div v-else-if="isLoaded" class="governance-contract">
+          <span class="governance-label">Contract</span>
+          <span class="governance-address">not deployed</span>
+        </div>
       </div>
-      <LunarxyAdminGovernance v-if="stellarTab === 'lunarxy'"></LunarxyAdminGovernance>
-      <CompliantIdAdminGovernance v-if="stellarTab === 'compliantid'"></CompliantIdAdminGovernance>
+      <router-link
+        :to="'/InvestProjectsDetail/debt/' + investId"
+        class="btn-secondary governance-back"
+      >Back to project</router-link>
+    </div>
+
+    <div v-if="!isLoaded" class="governance-message">
+      <div class="progress"><div class="indeterminate"></div></div>
+      <p>Loading project...</p>
+    </div>
+
+    <div v-else-if="loadError" class="governance-message governance-error">
+      <p>{{ loadError }}</p>
+    </div>
+
+    <div v-else-if="!contractId" class="governance-message">
+      <p>This project has no LunarXY contract deployed yet, so there is no governance console to open.</p>
+      <p class="governance-hint">Deploy the contract and record its address on the project before using governance.</p>
+    </div>
+
+    <LunarxyAdminGovernance v-else :key="contractId" :contractId="contractId"></LunarxyAdminGovernance>
 
   </div>
 </template>
@@ -22,62 +43,93 @@
 <script lang="ts">
 
 import { Options, Vue } from 'vue-class-component';
-import {PUBLIC_URL} from "@/services/Http-common";
-import {formatNumber} from "@/functions";
-import CompliantIdAdminGovernance from "@/components/CompliantIdAdminGovernance.vue";
+import InvestServices from "@/services/InvestServices";
 import LunarxyAdminGovernance from "@/components/LunarxyAdminGovernance.vue";
 import Menu from "@/components/Menu.vue";
+import {DEPLOY_STATUS_DEPLOYED} from "@/const";
 
 @Options({
   components: {
     Menu,
-    CompliantIdAdminGovernance,
     LunarxyAdminGovernance,
   },
 })
-export default class PruebasView extends Vue {
-  PUBLIC_URL = PUBLIC_URL
-
-  stellarTab: 'lunarxy' | 'compliantid' = 'lunarxy'
-
+export default class GovernorView extends Vue {
+  investId = ''
+  investName = ''
+  contractId = ''
+  isLoaded = false
+  loadError = ''
 
   mounted () {
-    console.log('')
+    this.investId = (this.$route.params.investId ?? '').toString()
+    this.loadInvest()
   }
 
-
-  myFormatNumber(val){
-    return formatNumber(val)
+  loadInvest () {
+    if (!this.investId) {
+      this.loadError = 'No project selected.'
+      this.isLoaded = true
+      return
+    }
+    InvestServices.getInvestProject(this.investId, false, false)
+      .then(response => {
+        const invest = response.data
+        this.investName = invest.name ?? ''
+        // Only a deployed project has a contract that governance can talk to.
+        this.contractId = invest.deploy_state === DEPLOY_STATUS_DEPLOYED
+          ? (invest.contract_address ?? '')
+          : ''
+      })
+      .catch(() => {
+        this.loadError = 'Project ' + this.investId + ' was not found.'
+      })
+      .finally(() => {
+        this.isLoaded = true
+      })
   }
 }
 
 </script>
 
 <style>
-.stellar-tab-bar {
+.governance-header {
   display: flex;
-  gap: 0.5rem;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
   margin-bottom: 1.5rem;
+  padding-bottom: 1rem;
   border-bottom: 2px solid #e0e0e0;
-  padding-bottom: 0;
 }
-.stellar-tab, .stellar-tab-active {
-  padding: 0.55rem 1.4rem;
-  border: none;
-  border-bottom: 3px solid transparent;
-  background: transparent;
-  cursor: pointer;
-  font-size: 0.95rem;
+.governance-title {
+  margin: 0 0 0.35rem 0;
+  font-size: 1.4rem;
   font-weight: 500;
-  color: #666;
-  margin-bottom: -2px;
-  transition: color 0.15s, border-color 0.15s;
 }
-.stellar-tab-active {
-  color: #1565c0;
-  border-bottom-color: #1565c0;
+.governance-contract {
+  font-size: 0.85rem;
+  color: #555;
 }
-.stellar-tab:hover:not(.stellar-tab-active) {
-  color: #1565c0;
+.governance-label {
+  font-weight: 600;
+  margin-right: 0.4rem;
+}
+.governance-address {
+  font-family: monospace;
+  word-break: break-all;
+}
+.governance-back {
+  white-space: nowrap;
+}
+.governance-message {
+  padding: 1.25rem 0;
+}
+.governance-hint {
+  color: #777;
+  font-size: 0.9rem;
+}
+.governance-error {
+  color: #b00020;
 }
 </style>

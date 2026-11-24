@@ -41,7 +41,14 @@
                 </div>
               </div>
               <div class="col s12 text-right">
-                <span>{{ data_item.contract_address }}</span>
+                <span class="contract_address">{{ data_item.contract_address }}</span>
+              </div>
+              <div v-if="canEnterGovernance" class="col s12 text-right mt-2">
+                <router-link
+                  id="bt_enter_governance"
+                  :to="'/governor/' + data_item.id"
+                  class="btn-primary"
+                >Enter governance</router-link>
               </div>
             </div>
             <div v-if="data_item.location != null" class="col s12 mt-2">
@@ -448,6 +455,7 @@ import JQuery from 'jquery';
 import {Locales} from "@/locales/locales";
 import GallerySpide from "@/components/GallerySpide.vue";
 import {
+  DEPLOY_STATUS_DEPLOYED,
   INVEST_STATUS_FINANCING_PHASE,
   INVEST_STATUS_FINISHED,
   INVEST_STATUS_IN_PROGRESS,
@@ -477,6 +485,11 @@ export default class InvestProjectsDetailView extends Vue {
   data_item: any = {}
   PUBLIC_URL = PUBLIC_URL
   is_all_collected = false
+
+  get canEnterGovernance(): boolean {
+    return this.data_item.deploy_state === DEPLOY_STATUS_DEPLOYED
+      && !!this.data_item.contract_address
+  }
 
   value_to_invest = ''
   list_activity = []
