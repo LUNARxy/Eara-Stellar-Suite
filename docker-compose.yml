@@ -1,0 +1,146 @@
+# Development stack for Eara Stellar Suite: MySQL + FastAPI backend + the two
+# Vue apps. Nothing here replaces the per-module builds described in AGENTS.md;
+# it only wires them together for local work.
+#
+#   docker compose up --build        # first run
+#   docker compose up                # later runs
+#
+# Admin:    http://localhost:8081/earastellaradmin/  (admin / admin)
+# Investor: http://localhost:8082/earastellarapp/
+# API:      http://localhost:8123/docs
+# MySQL:    localhost:3307
+#
+# The frontends call the API through http://127.0.0.1:8123/ because the request
+# is issued by your browser, not by the container.
+
+name: eara-stellar-suite
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: eara-mysql
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-apitoken}
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # One-shot: creates the schema and the first back-office admin, because the
+  # API has no admin registration endpoint.
+  api-init:
+    build:
+      context: ./apitokenStellar
+      dockerfile: ../docker/backend.Dockerfile
+    environment: &backend-env
+      SQLALCHEMY_DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-root}@mysql:3306/${MYSQL_DATABASE:-apitoken}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      IS_DEVELOPMENT_ENVIROMENT: "true"
+      DEV_EMAILS: '["dev@example.com"]'
+      LOCK_FILE: /tmp/api.lock
+      LOCK_FILE_KYC: /tmp/api_kyc.lock
+      STELLAR_HORIZON_URL: ${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
+      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
+      STELLAR_NETWORK_PASSPHRASE: ${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}
+      STELLAR_ADMIN_SECRET_KEY: ${STELLAR_ADMIN_SECRET_KEY:-}
+      COMPLIANT_ID_CONTRACT_ID: ${COMPLIANT_ID_CONTRACT_ID:-CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+    command: ["python", "-m", "docker.seed_admin"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: "no"
+
+  # One-shot: adds the demo invests used to exercise the per-invest governance
+  # console. Separate from api-init because the admin user is required to log in
+  # while demo rows are only local test data.
+  api-seed:
+    build:
+      context: ./apitokenStellar
+      dockerfile: ../docker/backend.Dockerfile
+    environment: *backend-env
+    command: ["python", "-m", "docker.seed_demo"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      api-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    build:
+      context: ./apitokenStellar
+      dockerfile: ../docker/backend.Dockerfile
+    container_name: eara-api
+    environment: *backend-env
+    ports:
+      - "8123:8000"
+    volumes:
+      # Live code for uvicorn --reload. Uploaded files land in public/ and
+      # private/ on the host because those directories live inside the mount.
+      - ./apitokenStellar:/app
+    depends_on:
+      mysql:
+        condition: service_healthy
+      api-init:
+        condition: service_completed_successfully
+      api-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/docs"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+  admin:
+    build:
+      context: ./superWebAdminStellar
+      dockerfile: ../docker/frontend.Dockerfile
+    container_name: eara-admin
+    environment:
+      # Beats the values baked into .env.development, which point at the remote
+      # test environment.
+      VUE_APP_BASEURL: http://127.0.0.1:8123/
+      CHOKIDAR_USEPOLLING: "true"
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./superWebAdminStellar:/app
+      - admin-node-modules:/app/node_modules
+    depends_on:
+      api:
+        condition: service_healthy
+
+  investor:
+    build:
+      context: ./superWebStellar
+      dockerfile: ../docker/frontend.Dockerfile
+    container_name: eara-investor
+    environment:
+      VUE_APP_BASEURL: http://127.0.0.1:8123/
+      CHOKIDAR_USEPOLLING: "true"
+    ports:
+      - "8082:8080"
+    volumes:
+      - ./superWebStellar:/app
+      - investor-node-modules:/app/node_modules
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  mysql-data:
+  admin-node-modules:
+  investor-node-modules:

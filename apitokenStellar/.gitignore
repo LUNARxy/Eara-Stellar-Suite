@@ -45,6 +45,10 @@ MANIFEST
 
 # Installer logs
 pip-log.txt
+
+# Runtime log written by main.py (relative path, surfaces on the host through
+# the docker compose bind mount)
+log.txt
 pip-delete-this-directory.txt
 
 # Unit test / coverage reports
