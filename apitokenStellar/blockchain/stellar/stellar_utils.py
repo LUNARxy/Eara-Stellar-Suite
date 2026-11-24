@@ -39,6 +39,42 @@ def _get_soroban_server() -> SorobanServer:
 
 
 # ============================================================================
+# Tokens de pago
+# ============================================================================
+
+# Marcador que usa `invest_mint_erc20_tokens.token_address` para el XLM nativo.
+# El XLM nativo no es un contrato: para moverlo por SEP-41 hace falta la address
+# de su Stellar Asset Contract, que es determinista a partir de la red.
+NATIVE_ASSET_MARKER = "native"
+
+
+def resolve_payment_token_address(token_address: Any) -> str:
+    """Traduce el `token_address` almacenado a una address de contrato Soroban.
+
+    En la BD, el XLM nativo se guarda como `'native'` porque es un asset, no un
+    contrato. `user_mint_with_token` hace `transfer_from` **sobre** el token de
+    pago, así que necesita una address de contrato: el Stellar Asset Contract
+    (SAC) de XLM, que Stellar despliega para cada asset y cuya address se deriva
+    del passphrase de la red.
+
+    Cualquier otro valor se devuelve tal cual (ya es un `C...`).
+
+    Args:
+        token_address: valor almacenado en la BD (`'native'` o `C...`)
+
+    Returns:
+        Address de contrato Soroban (`C...`)
+    """
+    raw = str(token_address or "").strip()
+    if raw.lower() != NATIVE_ASSET_MARKER:
+        return raw
+
+    from stellar_sdk import Asset
+
+    return Asset.native().contract_id(STELLAR_NETWORK_PASSPHRASE)
+
+
+# ============================================================================
 # Información de cuenta
 # ============================================================================
 

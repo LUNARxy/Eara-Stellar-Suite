@@ -28,6 +28,7 @@ from blockchain.stellar.stellar_keypair import (
 from blockchain.stellar.stellar_utils import (
     wait_for_soroban_transaction,
     get_user_nonce,
+    resolve_payment_token_address,
 )
 
 router = APIRouter()
@@ -128,7 +129,7 @@ def mint_signature_token_stellar(
     # Calcular el precio en unidades del token de pago a partir del precio fiat de la fase
     q = db.query(models_invest.InvestMintERC20Tokens)
     q = q.filter(models_invest.InvestMintERC20Tokens.invest_id == invest_id)
-    q = q.filter(models_invest.InvestMintERC20Tokens.token_symbol == "SUSD")
+    q = q.filter(models_invest.InvestMintERC20Tokens.token_symbol == "XLM")
     tokens_data = q.first()
     if not tokens_data:
         raise HTTPException(
@@ -136,9 +137,17 @@ def mint_signature_token_stellar(
             detail="server.InvestMintERC20Tokens not found",
         )
 
-    price_token_fiat = get_api_crypto_fiat_price(
-        phase.symbol_fiat, tokens_data.token_symbol
-    )
+    try:
+        price_token_fiat = get_api_crypto_fiat_price(
+            phase.symbol_fiat, tokens_data.token_symbol
+        )
+    except RuntimeError:
+        # Sin precio no hay importe que firmar: la compra falla de forma
+        # controlada en lugar de firmar un importe inventado.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Price feed unavailable",
+        )
     price_token_unit = int(
         (phase.price_fiat * price_token_fiat) * (10**tokens_data.token_decimals)
     )
@@ -156,6 +165,11 @@ def mint_signature_token_stellar(
             detail="server.Error al consultar el nonce on-chain",
         )
 
+    # El XLM nativo se guarda como 'native': `user_mint_with_token` hace
+    # `transfer_from` sobre el token de pago, así que hay que pasar la address
+    # del Stellar Asset Contract de XLM, no el marcador.
+    payment_token_address = resolve_payment_token_address(tokens_data.token_address)
+
     # Firmar el mensaje con el layout exacto que espera el contrato Soroban:
     #   SHA-256( amount(16 LE) | price(16 LE) | nonce(8 LE) | uid(8 LE) | contract_addr_xdr )
     try:
@@ -166,7 +180,7 @@ def mint_signature_token_stellar(
             payment_amount=price_token_unit,
             nonce=nonce,
             uid=current_user.id,
-            payment_token_id=str(tokens_data.token_address),
+            payment_token_id=payment_token_address,
         )
         signer_public_key = stellar_get_public_key(str(phase.mint_pk))
     except Exception as e:
@@ -181,7 +195,7 @@ def mint_signature_token_stellar(
         "nonce": nonce,
         "uid": current_user.id,
         "signature": sig_bytes.hex(),
-        "payment_token": str(tokens_data.token_address),
+        "payment_token": payment_token_address,
         "contract": str(invest.contract_address),
     }
 

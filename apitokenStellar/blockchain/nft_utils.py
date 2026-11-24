@@ -1,6 +1,9 @@
+import logging
 import requests
 from cachetools import cached, TTLCache
 from datetime import datetime
+from threading import Lock
+
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from starlette import status
@@ -9,11 +12,60 @@ from api.v1.models import models_invest
 from blockchain.stellar.stellar_keypair import sign_user_mint
 from blockchain.stellar.stellar_utils import invoke_and_wait, get_user_nonce
 
+_COINBASE_SPOT_URL = "https://api.coinbase.com/v2/prices/{base}-{quote}/spot"
 
+# 60s basta: el precio se usa para firmar una compra o valorar un portfolio y
+# evita golpear el endpoint público en cada request (se llama varias veces por
+# operación). `lock` porque TTLCache no es thread-safe y uvicorn sirve en hilos.
+_fiat_price_cache = TTLCache(maxsize=64, ttl=60)
+_fiat_price_cache_lock = Lock()
+
+
+@cached(_fiat_price_cache, lock=_fiat_price_cache_lock)
 def get_api_crypto_fiat_price(crypto: str, fiat: str):
-    url = f"https://min-api.cryptocompare.com/data/price?fsym={crypto}&tsyms={fiat}"
-    response = requests.get(url).json()
-    return response[fiat]
+    """Precio de 1 `crypto` expresado en `fiat`, desde Coinbase spot (sin API key).
+
+    Sustituye a CryptoCompare, que desde 2026-10 exige API key y devolvía 401
+    (`KeyError` con el nombre de la divisa en los call sites).
+
+    Mantiene la semántica anterior (`fsym=crypto`, `tsyms=fiat`): devuelve CUÁNTO
+    `fiat` vale 1 `crypto`. Varios call sites la usan "al revés" a propósito
+    pasando la fiat como primer argumento -- p. ej.
+    `get_api_crypto_fiat_price('EUR', 'XLM')` espera XLM por EUR, y `('ETH', 'USD')`
+    espera USD por ETH. Coinbase soporta ambos órdenes para pares fiat/cripto
+    (`/v2/prices/EUR-XLM/spot` y `/v2/prices/ETH-USD/spot`), así que no hace falta
+    invertir nada en los llamantes.
+
+    Los fallos NO se cachean.
+
+    Raises:
+        RuntimeError: pareja no soportada (p. ej. el token de prueba SUSD, que no
+            cotiza en ningún exchange), error de red o payload inesperado.
+    """
+    base = (crypto or "").strip().upper()
+    quote = (fiat or "").strip().upper()
+    url = _COINBASE_SPOT_URL.format(base=base, quote=quote)
+
+    try:
+        response = requests.get(url, timeout=10)
+    except requests.RequestException as exc:
+        raise RuntimeError(
+            f"price feed unreachable for {base}-{quote}: {exc}"
+        ) from exc
+
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"price feed returned HTTP {response.status_code} for {base}-{quote}"
+        )
+
+    try:
+        amount = response.json()["data"]["amount"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(
+            f"unexpected price feed payload for {base}-{quote}"
+        ) from exc
+
+    return float(amount)
 
 
 def _mint_tokens_stellar(
@@ -48,7 +100,6 @@ def _mint_tokens_stellar(
     Returns:
         {"status": bool, "message": str, "result": ..., "transaction_hash": str}
     """
-    import logging
     from stellar_sdk import scval
 
     # 1. Get active phase
@@ -67,9 +118,25 @@ def _mint_tokens_stellar(
         )
 
     token_decimals = int(tokens_data.token_decimals)
-    price_token_fiat = get_api_crypto_fiat_price(
-        phase.symbol_fiat, tokens_data.token_symbol
-    )
+    try:
+        price_token_fiat = get_api_crypto_fiat_price(
+            phase.symbol_fiat, tokens_data.token_symbol
+        )
+    except RuntimeError as exc:
+        # El precio forma parte del mensaje firmado que el contrato verifica.
+        # Firmar un importe inventado cuando el feed falla produciría un mint con
+        # un precio incorrecto, así que el mint custodial falla igual que la compra.
+        logging.error(
+            "Price feed unavailable for %s->%s (phase %s): %s",
+            phase.symbol_fiat,
+            tokens_data.token_symbol,
+            phase.phase,
+            exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Price feed unavailable",
+        ) from exc
     price = int((phase.price_fiat * price_token_fiat) * (10**token_decimals))
     if phase.fee_percent > 0:
         price = int(price * (1 + (phase.fee_percent / 100)))

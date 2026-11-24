@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from api.v1.database import SessionLocal, engine
 from api.v1.models import models_blockchain, models_governor, models_invest, models_user
+from stellar_sdk import Keypair as StellarKeypair
 
 DEPLOYED = 2
 
@@ -82,6 +83,11 @@ def main() -> int:
             # The invest payload resolves its round from the phases, and only a
             # phase whose window contains "now" counts as current, so the demo
             # phase opens yesterday and closes in a month.
+            #
+            # `mint_pk` is the Ed25519 key the backend signs user mints with, and
+            # `invest_phases` normally generates it; this seed writes the phase
+            # directly, so it has to do the same.
+            mint_keypair = StellarKeypair.random()
             db.add(
                 models_invest.InvestMintPhases(
                     invest_id=invest.id,
@@ -92,6 +98,21 @@ def main() -> int:
                     symbol_fiat="EUR",
                     date_start=now - timedelta(days=1),
                     date_end=now + timedelta(days=30),
+                    mint_address=mint_keypair.public_key,
+                    mint_pk=mint_keypair.secret,
+                )
+            )
+
+            # Payment token for the purchase flow. `invest_phases` seeds this row
+            # on the API path; writing the phase directly here means seeding it
+            # too. 'native' marks XLM, which the backend resolves to its Stellar
+            # Asset Contract address before signing.
+            db.add(
+                models_invest.InvestMintERC20Tokens(
+                    invest_id=invest.id,
+                    token_symbol="XLM",
+                    token_address="native",
+                    token_decimals=7,
                 )
             )
             created += 1
