@@ -51,11 +51,13 @@ make build                                   # from contracts/<name>/ -> stellar
 
 ```bash
 cd apitokenStellar
-python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --reload        # NOT `python app.py` (that is stale README text)
+uv sync                          # creates .venv from uv.lock (dev tooling included)
+uv run uvicorn main:app --reload  # NOT `python app.py` (that is stale README text)
+uv sync --no-dev                 # production deps only
 ```
 
+- Dependencies are declared in `pyproject.toml` and pinned by `uv.lock`. `uv` is required: there is no `requirements.txt` any more.
+- The `[tool.uv] constraint-dependencies` block in `pyproject.toml` looks redundant against `uv.lock`, and it is not. Regenerating the lock from scratch without it bumps ~59 transitive packages, including major jumps. This backend has no tests to catch that, so do not delete it casually.
 - `config.py` uses pydantic-settings and **fails at import** if `SQLALCHEMY_DATABASE_URL` or `JWT_SECRET_KEY` is missing. Copy `.env.example` → `.env` first.
 - `main.py` calls `Base.metadata.create_all()` at import for all model modules, so the DB must be reachable before the app starts.
 - Stellar logic is isolated in `blockchain/stellar/stellar_utils.py` (Horizon/Soroban clients, `set_compliance`, `is_compliant`, `is_trusted_issuer`, `invoke_and_wait`). Endpoints consume it from `api/v1/endpoints/private/private_stellar.py`.

@@ -1,28 +1,25 @@
 
+## Install uv
 
-## Create the venc
-
-```bash
-python -m venv venv
-```
-
-## Activate the virtual environment
+Dependencies are managed with [uv](https://docs.astral.sh/uv/).
 
 ```bash
-# On Windows
-venv\Scripts\activate   
-# On Unix or MacOS
-source venv/bin/activate
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
 ## Install dependencies
 
 ```bash
-pip install -r requirements.txt
-``` 
+uv sync
+```
+
+This creates `.venv` and installs the exact versions pinned in `uv.lock`.
 
 ## Run the application
 
 ```bash
-python app.py
+uv run uvicorn main:app --reload
 ```
+
+See the repository `AGENTS.md` for the required environment variables: `config.py` fails at
+import without `SQLALCHEMY_DATABASE_URL` and `JWT_SECRET_KEY`.

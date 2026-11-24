@@ -308,7 +308,7 @@ eara-stellar-suite/
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) + [Soroban CLI](https://developers.stellar.org/docs/tools/developer-tools/cli/stellar-cli)
-- Python 3.10+
+- Python 3.10+ and [uv](https://docs.astral.sh/uv/)
 - A funded Stellar Testnet account ([Friendbot](https://friendbot.stellar.org/))
 
 ### Installation
@@ -319,8 +319,8 @@ git clone <https://github.com/eara-labs/eara-stellar-suite.git>
 cd eara-stellar-suite
 
 # Install backend dependencies
-cd backend
-pip install -r requirements.txt
+cd apitokenStellar
+uv sync
 cd ..
 ```
 

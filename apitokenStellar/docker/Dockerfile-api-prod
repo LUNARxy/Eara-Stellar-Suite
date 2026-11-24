@@ -1,3 +1,9 @@
+# NOTA: este Dockerfile está obsoleto y roto, no lo uses.
+#   - `cp config_docker_pro.py config.py` falla: ese fichero no está en el repo.
+#   - `requirements.txt` ya no existe; las dependencias se gestionan con
+#     pyproject.toml + uv.lock (ver docker/backend.Dockerfile).
+# Se deja como referencia histórica. La imagen real es docker/backend.Dockerfile.
+
 # Utiliza una imagen base de Python
 FROM python:3.10-slim
 
