@@ -10,6 +10,4 @@ export const stellarConfig: StellarNetworkConfig = {
   name: 'testnet',
   assetCode: process.env.VUE_APP_STELLAR_ASSET_CODE || 'XLM',
   assetIssuer: process.env.VUE_APP_STELLAR_ASSET_ISSUER || undefined,
-  paymentTokenContract: process.env.VUE_APP_STELLAR_PAYMENT_TOKEN_CONTRACT || '',
-  mainContract: process.env.VUE_APP_STELLAR_MAIN_CONTRACT || '',
 }

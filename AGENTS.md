@@ -76,7 +76,8 @@ yarn install && yarn serve    # yarn build, yarn desa, yarn lint
 ```
 
 - The two apps are **forks of the same Vue codebase** (~90% identical `src/`). A shared component/API change usually has to be applied twice; when you change only one, say so explicitly.
-- Both ship committed `.env`, `.env.development`, `.env.desa` files that carry **build-time** `VUE_APP_*` values, including deployed testnet contract IDs (`VUE_APP_STELLAR_MAIN_CONTRACT`, `VUE_APP_COMPLIANT_ID_CONTRACT_ADDRESS`, `VUE_APP_LUNARXY_CONTRACT_ADDRESS`). Redeploying a contract means updating those files in both apps; values are baked at build time, not read at runtime.
+- Both ship committed `.env`, `.env.development`, `.env.desa` files that carry **build-time** `VUE_APP_*` values. The only contract address still baked in is `VUE_APP_COMPLIANT_ID_CONTRACT_ADDRESS`, because that registry really is global. Per-invest LunarXY contracts and the payment token are resolved at runtime, so redeploying one of those needs no rebuild and no env edit; redeploying the Compliant-ID contract does.
+- Investor app: the two contract addresses used by the mint flow come from the backend signature response (`contract` and `payment_token`), never from config. Both are part of the signed message, so substituting either one makes the on-chain signature invalid.
 - Admin app is built under `/earastellaradmin/` in dev, investor app under `/earastellarapp/` (see each `vue.config.js`). Production assumes hosting at `/`.
 - Both `package-lock.json` and `yarn.lock` are committed. Use yarn (that is what the READMEs and `yarn.lock` reflect); mixing package managers will drift the lockfiles.
 

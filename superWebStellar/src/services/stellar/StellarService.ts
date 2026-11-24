@@ -211,13 +211,16 @@ class StellarService {
 
   /**
    * Two-step Soroban mint flow:
-   *  Step 1 — approve(caller, mainContract, paymentAmount, expirationLedger)
-   *           on the payment token contract (so the main contract can pull funds)
+   *  Step 1 — approve(caller, contract, paymentAmount, expirationLedger)
+   *           on the payment token contract (so the LunarXY contract can pull funds)
    *  Step 2 — user_mint_with_token(caller, amount, paymentToken,
    *            paymentAmount, nonce, uid, signature)
-   *           on the main LunarXY contract
+   *           on the LunarXY contract
    *
-   * All numeric/signature parameters come from the backend response.
+   * Every parameter comes from the backend response, including both contract
+   * addresses: the invest has its own LunarXY contract, and the payment token
+   * is chosen per invest too. Both addresses are part of the signed message,
+   * so using anything else invalidates the signature on chain.
    */
   async mintWithToken(
     sigResponse: StellarSignatureResponse,
@@ -228,10 +231,10 @@ class StellarService {
     }
 
     const callerAddress = this.publicKey
-    const { paymentTokenContract, mainContract } = stellarConfig
+    const { contract: mainContract, payment_token: paymentTokenContract } = sigResponse
 
     if (!paymentTokenContract || !mainContract) {
-      throw new Error('Stellar contract addresses not configured')
+      throw new Error('Backend signature response is missing the contract addresses')
     }
 
     // Convert string/number values to BigInt (avoids JS precision issues for i128/u64)

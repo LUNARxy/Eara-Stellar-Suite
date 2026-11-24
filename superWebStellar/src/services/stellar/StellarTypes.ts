@@ -7,10 +7,6 @@ export interface StellarNetworkConfig {
   name: 'testnet' | 'mainnet'
   assetCode?: string
   assetIssuer?: string
-  /** Payment token contract address (SEP-41 / Soroban) */
-  paymentTokenContract: string
-  /** Main LunarXY token contract address */
-  mainContract: string
 }
 
 export interface StellarWalletConnection {
