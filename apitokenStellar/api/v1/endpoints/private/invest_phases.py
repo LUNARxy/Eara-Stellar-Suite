@@ -36,14 +36,44 @@ def read_invest_phases_list(
         invest_id: int
 ):
     """
-    Se recupera la lista de fases de una inversion
+    Se recupera la lista de fases de una inversion.
+
+    La respuesta se construye campo a campo a propósito: `mint_pk` es la clave
+    privada Ed25519 de la fase y nunca debe salir de la base de datos, ni
+    siquiera para un admin. Serializar el modelo ORM directamente la exponía.
+    `mint_address` sí se devuelve: es la parte pública y sirve para verificar
+    qué clave tiene registrada la fase.
     """
-    q = db.query(models_invest.InvestMintPhases)
-    q = q.filter(models_invest.InvestMintPhases.invest_id == models_invest.Invest.id)
-    q = q.filter(models_invest.InvestMintPhases.invest_id == invest_id)
-    
-    q = q.order_by(models_invest.InvestMintPhases.date_start)
-    return q.all()
+    phases = (
+        db.query(models_invest.InvestMintPhases)
+        .filter(models_invest.InvestMintPhases.invest_id == invest_id)
+        .order_by(models_invest.InvestMintPhases.date_start)
+        .all()
+    )
+
+    return [
+        {
+            "invest_id": p.invest_id,
+            "phase": p.phase,
+            "is_private": p.is_private,
+            "create_active": p.create_active,
+            "max_tokens": p.max_tokens,
+            "pay_with_eth": p.pay_with_eth,
+            "mint_address": p.mint_address,
+            "price_eth_wey": p.price_eth_wey,
+            "price_fiat": p.price_fiat,
+            "symbol_fiat": p.symbol_fiat,
+            "num_tokens_min_to_buy": p.num_tokens_min_to_buy,
+            "date_start": p.date_start,
+            "date_end": p.date_end,
+            "date_created": p.date_created,
+            "is_email_on_funding": p.is_email_on_funding,
+            "is_email_on_funding_back": p.is_email_on_funding_back,
+            "is_email_in_course": p.is_email_in_course,
+            "fee_percent": p.fee_percent,
+        }
+        for p in phases
+    ]
 
 
 #########################################################################################################
@@ -108,9 +138,11 @@ def create_invest_phases(
     obj.date_end = date_end
     obj.symbol_fiat = symbol_fiat
 
+    # `mint_address` es la parte pública de la clave de la fase. No se guarda
+    # la privada: desde que la firma de mints usa `invest.sign_secret`, la clave
+    # de fase no firma nada y guardarla solo añadía un secreto en reposo.
     stellar_kp = StellarKeypair.random()
     obj.mint_address = stellar_kp.public_key
-    obj.mint_pk = stellar_kp.secret
     q = db.query(InvestMintERC20Tokens).filter(InvestMintERC20Tokens.invest_id == invest_id).filter(InvestMintERC20Tokens.token_symbol == 'XLM')
     if not q.first():
         invest_mint_token = InvestMintERC20Tokens(invest_id=invest_id, token_symbol='XLM', token_address='native', token_decimals=7)

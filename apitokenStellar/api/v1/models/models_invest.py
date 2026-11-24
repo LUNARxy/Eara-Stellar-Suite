@@ -189,7 +189,6 @@ class InvestMintPhases(Base):
     max_tokens = Column(Integer, nullable=False, default=0)
     pay_with_eth = Column(Boolean, nullable=False, default=False)
     mint_address = Column(String(200), nullable=True)
-    mint_pk = Column(String(200), nullable=True)
     price_eth_wey = Column(String(100), nullable=False, default=0)
     price_fiat = Column(Float, nullable=True, default=None)
     symbol_fiat = Column(String(10), nullable=True, default=None)

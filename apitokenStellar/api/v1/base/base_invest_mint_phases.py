@@ -68,7 +68,7 @@ def _get_actual_phase_or_next(
                  models_invest.InvestMintPhases.price_fiat, models_invest.InvestMintPhases.max_tokens,
                  models_invest.InvestMintPhases.num_tokens_min_to_buy, models_invest.InvestMintPhases.pay_with_eth,
                  models_invest.InvestMintPhases.price_eth_wey, models_invest.InvestMintPhases.is_private,
-                 models_invest.InvestMintPhases.symbol_fiat, models_invest.InvestMintPhases.mint_pk, models_invest.InvestMintPhases.fee_percent,
+                 models_invest.InvestMintPhases.symbol_fiat, models_invest.InvestMintPhases.fee_percent,
                  (models_invest.InvestMintPhases.price_fiat * models_invest.InvestMintPhases.max_tokens).label("value_round"))
     q = q.filter(models_invest.InvestMintPhases.invest_id == invest_id)
     q = q.filter(models_invest.InvestMintPhases.date_start <= datetime.today().strftime('%Y-%m-%d %H:%M'))
@@ -82,7 +82,7 @@ def _get_actual_phase_or_next(
         q = db.query(models_invest.InvestMintPhases.phase, models_invest.InvestMintPhases.date_end, models_invest.InvestMintPhases.date_start,
                      models_invest.InvestMintPhases.price_fiat, models_invest.InvestMintPhases.max_tokens, literal_column("'0'").label('num_tokens_min_to_buy'),
                      (models_invest.InvestMintPhases.price_fiat * models_invest.InvestMintPhases.max_tokens).label("value_round"),
-                     models_invest.InvestMintPhases.symbol_fiat,models_invest.InvestMintPhases.mint_pk, models_invest.InvestMintPhases.fee_percent,
+                     models_invest.InvestMintPhases.symbol_fiat,models_invest.InvestMintPhases.fee_percent,
                      models_invest.InvestMintPhases.price_eth_wey, models_invest.InvestMintPhases.pay_with_eth, models_invest.InvestMintPhases.is_private)
         q = q.filter(models_invest.InvestMintPhases.invest_id == invest_id)
         q = q.filter(models_invest.InvestMintPhases.date_start > datetime.today().strftime(' %Y-%m-%d %H:%M'))
@@ -111,7 +111,7 @@ def _get_actual_phase_or_next(
                              models_invest.InvestMintPhases.price_fiat, models_invest.InvestMintPhases.max_tokens,
                              models_invest.InvestMintPhases.num_tokens_min_to_buy, models_invest.InvestMintPhases.pay_with_eth,
                              models_invest.InvestMintPhases.price_eth_wey, models_invest.InvestMintPhases.is_private,
-                             models_invest.InvestMintPhases.symbol_fiat,models_invest.InvestMintPhases.mint_pk, models_invest.InvestMintPhases.fee_percent,
+                             models_invest.InvestMintPhases.symbol_fiat,models_invest.InvestMintPhases.fee_percent,
                              (models_invest.InvestMintPhases.price_fiat * models_invest.InvestMintPhases.max_tokens).label("value_round"))
                 q = q.filter(models_invest.InvestMintPhases.invest_id == invest_id)
                 q = q.filter(models_invest.InvestMintPhases.phase == last_phase.phase)
@@ -133,7 +133,6 @@ def _get_actual_phase_or_next(
         aux.is_private = phase.is_private
         aux.symbol_fiat = phase.symbol_fiat
         aux.price_fiat = phase.price_fiat
-        aux.mint_pk = phase.mint_pk
         aux.fee_percent = phase.fee_percent
     else:
         aux.phase = None
@@ -148,7 +147,6 @@ def _get_actual_phase_or_next(
         aux.is_private = 0
         aux.symbol_fiat = None
         aux.price_fiat = 0
-        aux.mint_pk = None
         aux.fee_percent = 0
 
     if is_obligatory and not aux.phase:
