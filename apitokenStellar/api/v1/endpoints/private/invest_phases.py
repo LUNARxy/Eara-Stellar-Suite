@@ -16,6 +16,7 @@ from api.v1.base.base_user import _get_user_by_id
 from api.v1.deps import _get_db
 from api.v1.emails import emails
 from blockchain.stellar.stellar_deploy import deploy_lunarxy_contract
+from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
 from stellar_sdk import Keypair as StellarKeypair, StrKey
 from api.v1.models import models_invest, models_user
 from api.v1.models.models_invest import InvestMintERC20Tokens
@@ -139,8 +140,9 @@ def create_invest_phases(
     obj.symbol_fiat = symbol_fiat
 
     # `mint_address` es la parte pública de la clave de la fase. No se guarda
-    # la privada: desde que la firma de mints usa `invest.sign_secret`, la clave
-    # de fase no firma nada y guardarla solo añadía un secreto en reposo.
+    # la privada: desde que la firma de mints usa la clave del invest (en Vault),
+    # la clave de fase no firma nada y guardarla solo añadía un secreto en
+    # reposo.
     stellar_kp = StellarKeypair.random()
     obj.mint_address = stellar_kp.public_key
     q = db.query(InvestMintERC20Tokens).filter(InvestMintERC20Tokens.invest_id == invest_id).filter(InvestMintERC20Tokens.token_symbol == 'XLM')
@@ -424,11 +426,20 @@ async def deploy_contract(
             detail="server.Invest already has a deployed contract",
         )
 
-    if not config.STELLAR_DEPLOY_SECRET_KEY:
+    # La clave de despliegue vive en Vault, no en el entorno. Se comprueba aquí
+    # para responder 503 con un mensaje claro antes de gastar una transacción.
+    try:
+        get_vault_client().get_platform_deploy()
+    except SecretNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="server.STELLAR_DEPLOY_SECRET_KEY is not configured",
-        )
+            detail="server.Deploy key is not provisioned in Vault",
+        ) from exc
+    except SecretBackendError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Vault is unreachable",
+        ) from exc
 
     try:
         admins_list = json.loads(admins)
@@ -458,11 +469,23 @@ async def deploy_contract(
     # Clave de firmante del invest: el contrato guarda una sola SignerKey, así
     # que todas las fases comparten firmante. Se genera aquí para que exista
     # antes de que el operador la registre on-chain desde la consola.
+    #
+    # La clave privada va a Vault, no a la base de datos: es el secreto que
+    # firma los mints y no debe salir de un dump de MySQL.
     signer_keypair = StellarKeypair.random()
+    try:
+        get_vault_client().store_invest_signer(invest_id, signer_keypair.secret)
+    except SecretBackendError as exc:
+        # El contrato ya está desplegado y esta es la única copia de la clave:
+        # abortar ahora evita dejarla sin custodia.
+        logging.exception("Could not store the signer key for invest %s", invest_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Contract deployed but the signer key could not be stored in Vault",
+        ) from exc
 
     invest_project.contract_address = contract_id
     invest_project.sign_address = signer_keypair.public_key
-    invest_project.sign_secret = signer_keypair.secret
     invest_project.deploy_state = const.DEPLOY_STATUS_DEPLOYED
     db.add(invest_project)
     db.commit()

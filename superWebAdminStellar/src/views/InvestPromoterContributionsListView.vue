@@ -25,6 +25,10 @@
                 <p>{{ $t('views.Número de participaciones en venta') }}: {{data_item.actual_remaining_tokens}}</p>
                 <p>{{ $t('views.Número mínimo de participaciones a comprar') }}: {{data_item.num_tokens_min_to_buy}}</p>
                 <p>{{ $t('views.Precio de la participación') }}: {{data_item.actual_price_token}}{{VUE_APP_WHITE_LABEL_CURRENCY}}</p>
+                <p v-if="data_item.treasury_wallet" class="grey-text text-darken-1">
+                  {{ $t('views.Los tokens se acumulan en la tesorería del proyecto') }}:
+                  <span class="treasury-address">{{data_item.treasury_wallet}}</span>
+                </p>
                 <div class="row mt-3">
                   <div class="col s12">
                     <button type="button" class="btn-secondary mr-2" @click="changePrice(-1)">
@@ -194,3 +198,11 @@ export default class InvestPromoterContributionsListView extends Vue {
 
 
 </script>
+
+<style scoped>
+.treasury-address {
+  font-family: monospace;
+  word-break: break-all;
+}
+</style>
+

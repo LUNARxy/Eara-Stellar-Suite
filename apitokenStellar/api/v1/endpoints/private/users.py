@@ -617,16 +617,16 @@ async def update_kyc_status(
 
     # Si se aprueba el KYC para EARASTELLAR, registrar la wallet como trusted issuer en el contrato
     if (type_validate == 1):
-        if (
-            db_user.wallet_address
-            and config.COMPLIANT_ID_CONTRACT_ID
-            and config.STELLAR_COMPLIANCE_ADMIN_SECRET_KEY
-        ):
+        if db_user.wallet_address and config.COMPLIANT_ID_CONTRACT_ID:
             try:
                 from blockchain.stellar.stellar_utils import add_trusted_issuer
+                from vault.vault_client import get_vault_client
 
+                # La clave de admin del registro global vive en Vault, separada
+                # de la clave de despliegue: puede suspender usuarios, así que no
+                # debe compartir almacén con la que solo paga fees.
                 add_trusted_issuer(
-                    admin_secret_key=config.STELLAR_COMPLIANCE_ADMIN_SECRET_KEY,
+                    admin_secret_key=get_vault_client().get_platform_compliance_admin(),
                     contract_id=config.COMPLIANT_ID_CONTRACT_ID,
                     issuer_public_key=db_user.wallet_address,
                 )

@@ -16,6 +16,31 @@
 name: eara-stellar-suite
 
 services:
+  # Vault: custodies the keys that sign token mints and the contract admin keys.
+  # Server mode with file storage, NOT `-dev`, because a restart would otherwise
+  # destroy keys whose on-chain signer_key is already registered.
+  vault:
+    image: hashicorp/vault:1.18
+    container_name: eara-vault
+    entrypoint: ["/bin/sh", "/vault/scripts/entrypoint.sh"]
+    environment:
+      VAULT_ADDR: http://127.0.0.1:8200
+      # Fixed id so compose can pass the same token to the seed and the API
+      # through ${VAULT_DEV_TOKEN} instead of sharing the data volume.
+      VAULT_DEV_TOKEN: ${VAULT_DEV_TOKEN:-eara-dev-root-token}
+    ports:
+      - "8200:8200"
+    volumes:
+      - ./docker/vault/vault.hcl:/vault/config/vault.hcl:ro
+      - ./docker/vault/entrypoint.sh:/vault/scripts/entrypoint.sh:ro
+      - vault-data:/vault/data
+    healthcheck:
+      test: ["CMD-SHELL", "vault status >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
   mysql:
     image: mysql:8.0
     container_name: eara-mysql
@@ -54,9 +79,12 @@ services:
       STELLAR_HORIZON_URL: ${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
       STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
       STELLAR_NETWORK_PASSPHRASE: ${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}
-      STELLAR_DEPLOY_SECRET_KEY: ${STELLAR_DEPLOY_SECRET_KEY:-}
-      STELLAR_COMPLIANCE_ADMIN_SECRET_KEY: ${STELLAR_COMPLIANCE_ADMIN_SECRET_KEY:-}
+      # Signing keys are NOT passed through the environment any more: the
+      # backend reads them from Vault. The deploy and compliance keys only reach
+      # vault-seed, which copies them into Vault once.
       COMPLIANT_ID_CONTRACT_ID: ${COMPLIANT_ID_CONTRACT_ID:-CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC}
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_DEV_TOKEN:-eara-dev-root-token}
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
     command: ["python", "-m", "docker.seed_admin"]
@@ -83,6 +111,31 @@ services:
         condition: service_completed_successfully
     restart: "no"
 
+  # One-shot: copies the signing keys into Vault. Runs after api-seed because it
+  # provisions one signer and one relayer per invest, and those rows have to
+  # exist first.
+  vault-seed:
+    build:
+      # Root context: the image also compiles the LunarXY contract wasm from
+      # stellar_contracts/, which lives outside apitokenStellar/.
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment:
+      <<: *backend-env
+      # The compliance admin key is read here and nowhere else: the live
+      # Compliant-ID contract was built with that address, so it cannot be
+      # generated. Deliberately not part of *backend-env.
+      STELLAR_COMPLIANCE_ADMIN_SECRET_KEY: ${STELLAR_COMPLIANCE_ADMIN_SECRET_KEY:-}
+    command: ["python", "-m", "docker.seed_vault"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+      api-seed:
+        condition: service_completed_successfully
+    restart: "no"
+
   api:
     build:
       # Root context: the image also compiles the LunarXY contract wasm from
@@ -106,6 +159,8 @@ services:
       api-init:
         condition: service_completed_successfully
       api-seed:
+        condition: service_completed_successfully
+      vault-seed:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/docs"]
@@ -152,5 +207,6 @@ services:
 
 volumes:
   mysql-data:
+  vault-data:
   admin-node-modules:
   investor-node-modules:

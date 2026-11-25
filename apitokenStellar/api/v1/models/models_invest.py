@@ -25,12 +25,12 @@ class Invest(Base):
     # de la API; no se usa ninguna dirección global por defecto en su lugar.
     contract_address = Column(String(200), nullable=True)
 
-    # Clave Ed25519 con la que el backend firma los mensajes de user_mint y
-    # user_mint_with_token de ESTE invest. El contrato guarda una sola
-    # SignerKey, así que tiene que ser una clave por invest y no una por fase.
-    # sign_address es la pública (Strkey G...) y sign_secret la privada (S...).
+    # Dirección pública (Strkey G...) del firmante Ed25519 de ESTE invest. La
+    # clave privada vive en Vault (`eara/invests/{id}/signer`), no en la base de
+    # datos: es el secreto que firma los mints y no debe salir de un dump.
+    # El contrato guarda una sola SignerKey, así que es una clave por invest y
+    # no una por fase.
     sign_address = Column(String(200), nullable=True)
-    sign_secret = Column(String(200), nullable=True)
     token_id = Column(String(200), nullable=True)
     token_abbreviation = Column(String(10), nullable=True)
 
@@ -69,8 +69,6 @@ class Invest(Base):
     deploy_state = Column(SmallInteger, nullable=False, default=0, comment="0->no desplegado 1->marcado para deplegasr 2->desplegado")
 
     payment_wallet = Column(String(200), nullable=True)
-    pooled_wallet = Column(String(200), nullable=True)
-    pooled_wallet_key = Column(String(200), nullable=True)
     blockchain_network = Column(String(50), nullable=True)
 
     token_type = Column(String(length=20), nullable=False, server_default='stellar')

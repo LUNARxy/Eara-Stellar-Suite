@@ -85,8 +85,8 @@ def main() -> int:
             # phase opens yesterday and closes in a month.
             #
             # Only the public half of the phase key is stored. Signed mints use
-            # the per-invest `invest.sign_secret`, which only exists once a
-            # contract is deployed, so the phase private key signed nothing.
+            # the per-invest signer key held in Vault, so the phase private key
+            # signed nothing and is no longer written.
             mint_keypair = StellarKeypair.random()
             db.add(
                 models_invest.InvestMintPhases(

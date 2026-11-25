@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     HVAC_URL: str = "http://localhost:8200"
     HVAC_USER: str = "api"
     HVAC_PASSWORD: str = ""
+    # Token auth for the local dev stack. In a real deployment use userpass
+    # (HVAC_USER/HVAC_PASSWORD) and leave this empty.
+    HVAC_TOKEN: str = ""
 
     SLUG_PORJECT_RESIGN: str = ""
 
@@ -26,8 +29,10 @@ class Settings(BaseSettings):
     COMPLIANT_ID_CONTRACT_ID: str = (
         "CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC"
     )
-    STELLAR_DEPLOY_SECRET_KEY: str = ""
-    STELLAR_COMPLIANCE_ADMIN_SECRET_KEY: str = ""
+
+    # The Stellar signing keys are NOT environment variables: they live in Vault
+    # (see vault/vault_client.py). Keeping them here as well would mean two
+    # sources of truth for the same secret.
 
     JWT_SECRET_KEY: str
 
@@ -63,14 +68,13 @@ SQLALCHEMY_DATABASE_URL = settings.SQLALCHEMY_DATABASE_URL
 HVAC_URL = settings.HVAC_URL
 HVAC_USER = settings.HVAC_USER
 HVAC_PASSWORD = settings.HVAC_PASSWORD
+HVAC_TOKEN = settings.HVAC_TOKEN
 SLUG_PORJECT_RESIGN = settings.SLUG_PORJECT_RESIGN
 
 STELLAR_HORIZON_URL = settings.STELLAR_HORIZON_URL
 STELLAR_RPC_URL = settings.STELLAR_RPC_URL
 STELLAR_NETWORK_PASSPHRASE = settings.STELLAR_NETWORK_PASSPHRASE
 COMPLIANT_ID_CONTRACT_ID = settings.COMPLIANT_ID_CONTRACT_ID
-STELLAR_DEPLOY_SECRET_KEY = settings.STELLAR_DEPLOY_SECRET_KEY
-STELLAR_COMPLIANCE_ADMIN_SECRET_KEY = settings.STELLAR_COMPLIANCE_ADMIN_SECRET_KEY
 
 JWT_SECRET_KEY = settings.JWT_SECRET_KEY
 

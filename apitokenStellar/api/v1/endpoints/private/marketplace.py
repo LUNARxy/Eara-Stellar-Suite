@@ -20,6 +20,7 @@ from api.v1.deps import _get_db
 from api.v1.emails import emails
 from api.v1.models import models_user, models_invest
 from config import EARASTELLAR_PROMOTER
+from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
 
 router = APIRouter()
 
@@ -64,6 +65,17 @@ def read_invest_promoter_contribution_list(
     # se recuperan los tokens comprados por los usuarios para ver el maximo de token que quedan
     sold_tokens_phase = _get_num_tokens_in_date(db=db,  phase=data_phase.phase, invest_id=invest_id)['num_tokens']
 
+    # Custodial mints credit the invest treasury, not the promoter's wallet, so
+    # the console has to show where the tokens actually are. The address is
+    # derived from the relayer key in Vault; a missing key means no mint can
+    # happen, hence treasury_wallet stays null instead of raising here.
+    treasury_wallet = None
+    if invest_project.contract_address:
+        try:
+            treasury_wallet = get_vault_client().get_invest_relayer_address(invest_id)
+        except (SecretNotFoundError, SecretBackendError):
+            treasury_wallet = None
+
     return {
         'is_completed': invest_project.is_completed,
         'list_contributions': list_contributions_out,
@@ -73,7 +85,8 @@ def read_invest_promoter_contribution_list(
         'actual_price_token': data_phase.price_token,
         'actual_num_tokens': data_phase.num_tokens,
         'num_tokens_min_to_buy': data_phase.num_tokens_min_to_buy,
-        'actual_remaining_tokens': (data_phase.num_tokens - sold_tokens_phase)
+        'actual_remaining_tokens': (data_phase.num_tokens - sold_tokens_phase),
+        'treasury_wallet': treasury_wallet,
     }
 
 

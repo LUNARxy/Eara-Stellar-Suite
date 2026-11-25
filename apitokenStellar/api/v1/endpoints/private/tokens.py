@@ -30,6 +30,7 @@ from blockchain.stellar.stellar_utils import (
     get_user_nonce,
     resolve_payment_token_address,
 )
+from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
 
 router = APIRouter()
 
@@ -174,14 +175,23 @@ def mint_signature_token_stellar(
     #   SHA-256( amount(16 LE) | price(16 LE) | nonce(8 LE) | uid(8 LE) | contract_addr_xdr )
     # La clave es la del invest, no la de la fase: el contrato guarda una única
     # SignerKey, así que todas las fases de un invest comparten firmante.
-    if not invest.sign_secret:
+    # Vive en Vault y se lee en modo estricto: sin clave no se firma nada.
+    try:
+        signer_secret = get_vault_client().get_invest_signer(invest.id)
+    except SecretNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="server.Invest signer key not configured",
-        )
+            detail="server.Invest signer key not provisioned in Vault",
+        ) from exc
+    except SecretBackendError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Vault is unreachable",
+        ) from exc
+
     try:
         sig_bytes = sign_user_mint_with_token(
-            secret_key=str(invest.sign_secret),
+            secret_key=str(signer_secret),
             contract_id=str(invest.contract_address),
             amount=amount,
             payment_amount=price_token_unit,
@@ -189,7 +199,7 @@ def mint_signature_token_stellar(
             uid=current_user.id,
             payment_token_id=payment_token_address,
         )
-        signer_public_key = stellar_get_public_key(str(invest.sign_secret))
+        signer_public_key = stellar_get_public_key(str(signer_secret))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

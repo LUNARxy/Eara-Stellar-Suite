@@ -444,6 +444,7 @@
     "Guarda esta clave p\u00fablica: hay que registrarla en el contrato desde la consola de gobernanza": "Keep this public key: register it on the contract from the governance console",
     "Clave p\u00fablica del firmante": "Signer public key",
     "Ir a la gobernanza": "Go to governance",
+    "Los tokens se acumulan en la tesorería del proyecto": "Tokens accumulate in the project treasury",
     "El proyecto no existe": "The project does not exist",
     "Error al cargar el proyecto": "Could not load the project",
     "Error al desplegar el contrato": "Could not deploy the contract",

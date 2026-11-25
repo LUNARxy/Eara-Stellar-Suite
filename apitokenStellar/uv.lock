@@ -233,6 +233,7 @@ dependencies = [
     { name = "cachetools" },
     { name = "fastapi" },
     { name = "fastapi-mail" },
+    { name = "hvac" },
     { name = "jinja2" },
     { name = "numpy" },
     { name = "pandas" },
@@ -272,6 +273,7 @@ requires-dist = [
     { name = "cachetools", specifier = "==5.3.1" },
     { name = "fastapi", specifier = "==0.127.0" },
     { name = "fastapi-mail", specifier = "==1.6.1" },
+    { name = "hvac", specifier = "==2.1.0" },
     { name = "jinja2", specifier = "==3.1.6" },
     { name = "numpy", specifier = "==2.0.0" },
     { name = "pandas", specifier = "==2.2.2" },
@@ -736,6 +738,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/78/82/08f8c936781f67d9e6b9eeb8a0c8b4e406136ea4c3d1f89a5db71d42e0e6/httpx-0.27.2.tar.gz", hash = "sha256:f7c2be1d2f3c3c3160d441802406b206c2b76f5947b11115e6df10c6c65e66c2", size = 144189, upload-time = "2024-08-27T12:54:01.334Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/56/95/9377bcb415797e44274b51d46e3249eba641711cf3348050f76ee7b15ffc/httpx-0.27.2-py3-none-any.whl", hash = "sha256:7bb2708e112d8fdd7829cd4243970f0c223274051cb35ee80c03301ee29a3df0", size = 76395, upload-time = "2024-08-27T12:53:59.653Z" },
+]
+
+[[package]]
+name = "hvac"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9a/d1/b4b06bd69d541b9650646c930cab6b1d2ea02199c914c8fe8666d075a596/hvac-2.1.0.tar.gz", hash = "sha256:b48bcda11a4ab0a7b6c47232c7ba7c87fda318ae2d4a7662800c465a78742894", size = 325532, upload-time = "2024-01-03T16:36:11.434Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8a/25/caafbb897518d08488daf6f43c49ffabcacbc6f9bae2de2dc99843988a31/hvac-2.1.0-py3-none-any.whl", hash = "sha256:73bc91e58c3fc7c6b8107cdaca9cb71fa0a893dfd80ffbc1c14e20f24c0c29d7", size = 152093, upload-time = "2024-01-03T16:36:09.266Z" },
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ from starlette import status
 from api.v1.models import models_invest
 from blockchain.stellar.stellar_keypair import sign_user_mint
 from blockchain.stellar.stellar_utils import invoke_and_wait, get_user_nonce
+from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
 
 _COINBASE_SPOT_URL = "https://api.coinbase.com/v2/prices/{base}-{quote}/spot"
 
@@ -78,22 +79,39 @@ def _mint_tokens_stellar(
     """
     Custodial mint of LunarXY tokens on Stellar/Soroban via user_mint.
 
-    The backend acts as `caller` using invest.pooled_wallet (signs the Soroban tx
-    with invest.pooled_wallet_key) and generates the Ed25519 off-chain signature
-    (with invest.sign_secret) that the contract verifies.
+    The backend acts as `caller` using a per-invest relayer key kept in Vault
+    (it signs the Soroban tx and pays the fee) and generates the Ed25519
+    off-chain signature with the invest signer key, also in Vault, which the
+    contract verifies.
+
+    **The tokens land in the relayer account, and that is intended.** The
+    contract has no recipient parameter: `user_mint` does `caller.require_auth()`
+    and then `receive_balance(&caller, amount)`, so the account that signs is
+    the account that receives. For this flow the relayer is the invest treasury
+    (what the old `pooled_wallet` column used to be): funds contributed by the
+    promoter are held in a pool the platform controls, not credited to an
+    investor wallet. Delivering tokens to an investor is a later, separate
+    `transfer` from that pool.
+
+    Do not "fix" this by calling the admin-only `mint(admin, to, amount)`: its
+    `require_admin` checks set membership only, ignoring the M-of-N threshold,
+    so handing that authority to the backend would let a single compromised
+    process inflate the token without limit and defeat the multisig the
+    contract exists to provide.
 
     Flow:
         1. Get active phase (if not provided)
         2. Calculate price in XLM base units from phase fiat price + exchange rate
-        3. Fetch the on-chain nonce for invest.pooled_wallet
-        4. Sign the user_mint message with invest.sign_secret (off-chain Ed25519)
-        5. Invoke user_mint on the contract, signing the tx with invest.pooled_wallet_key
+        3. Fetch the on-chain nonce for the relayer (address derived from its key)
+        4. Sign the user_mint message with the invest signer key (off-chain Ed25519)
+        5. Invoke user_mint on the contract, signing the tx with the relayer key
 
     Args:
-        invest: Invest record; invest.pooled_wallet is the Stellar caller (G...),
-                invest.pooled_wallet_key is its secret key (S...)
+        invest: Invest record. The relayer and signer keys are read from Vault
+                by invest id, never from this row.
         amount: Number of tokens to mint (i128)
-        uid:    User ID in the database (u64)
+        uid:    User ID in the database (u64). Recorded on-chain in the mint
+                event for auditability; it is not a recipient.
         db:     SQLAlchemy session
         phase:  Active mint phase (or None to look it up)
 
@@ -101,6 +119,7 @@ def _mint_tokens_stellar(
         {"status": bool, "message": str, "result": ..., "transaction_hash": str}
     """
     from stellar_sdk import scval
+    from stellar_sdk import Keypair
 
     # 1. Get active phase
     if not phase:
@@ -141,8 +160,27 @@ def _mint_tokens_stellar(
     if phase.fee_percent > 0:
         price = int(price * (1 + (phase.fee_percent / 100)))
 
-    # 3. Get on-chain nonce for the caller (invest.pooled_wallet)
-    caller_address = str(invest.pooled_wallet)
+    # 3. The relayer is the `caller`, and `user_mint` credits the caller, so the
+    # tokens end up in this account (the invest treasury). See the docstring:
+    # that is the intended behaviour, not a missing recipient parameter.
+    # Deriving the address from the key instead of reading a column makes it
+    # impossible for the two to drift apart (a NULL legacy wallet column used
+    # to reach `Address('None')` and fail with "Unsupported address type").
+    try:
+        relayer_secret = get_vault_client().get_invest_relayer(invest.id)
+    except SecretNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Invest relayer key not provisioned in Vault",
+        ) from exc
+    except SecretBackendError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Vault is unreachable",
+        ) from exc
+
+    relayer_keypair = Keypair.from_secret(relayer_secret)
+    caller_address = relayer_keypair.public_key
     nonce = get_user_nonce(
         caller_public_key=caller_address,
         contract_id=str(invest.contract_address),
@@ -151,13 +189,21 @@ def _mint_tokens_stellar(
     # 4. Generate Ed25519 off-chain signature with the invest signer key.
     # The contract stores a single SignerKey, so every phase of an invest
     # shares the same signer; a per-phase key would only work for one of them.
-    if not invest.sign_secret:
+    try:
+        signer_secret = get_vault_client().get_invest_signer(invest.id)
+    except SecretNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="server.Invest signer key not configured",
-        )
+            detail="server.Invest signer key not provisioned in Vault",
+        ) from exc
+    except SecretBackendError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Vault is unreachable",
+        ) from exc
+
     sig_bytes = sign_user_mint(
-        secret_key=str(invest.sign_secret),
+        secret_key=signer_secret,
         contract_id=str(invest.contract_address),
         amount=amount,
         price=price,
@@ -175,17 +221,16 @@ def _mint_tokens_stellar(
         scval.to_bytes(sig_bytes),         # signature: BytesN<64>
     ]
 
-    # 6. Invoke user_mint — tx signed by invest.pooled_wallet_key
-    caller_secret_key = str(invest.pooled_wallet_key)
+    # 6. Invoke user_mint — tx signed by the relayer key from Vault
     result = invoke_and_wait(
-        secret_key=caller_secret_key,
+        secret_key=relayer_secret,
         contract_id=str(invest.contract_address),
         function_name="user_mint",
         args=args,
     )
 
     logging.info(
-        f"Stellar user_mint for user {uid} -> {caller_address}: "
+        f"Stellar user_mint for user {uid} -> treasury {caller_address}: "
         f"{amount} tokens, price={price}, tx={result.get('transaction_hash')}"
     )
 
@@ -199,6 +244,12 @@ def mint_tokens_to_pooled_wallets(
     db: Session,
     phase,
 ):
+    """Mint into the invest treasury pool (the relayer account).
+
+    Named after the old `pooled_wallet` column: the pool still exists, it just
+    lives in Vault now. See `_mint_tokens_stellar` for why the recipient is the
+    signing account and why the admin-only `mint` must not be used instead.
+    """
     return _mint_tokens_stellar(invest, amount, uid, db, phase)
 
 
