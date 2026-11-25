@@ -28,8 +28,12 @@ services:
       # Fixed id so compose can pass the same token to the seed and the API
       # through ${VAULT_DEV_TOKEN} instead of sharing the data volume.
       VAULT_DEV_TOKEN: ${VAULT_DEV_TOKEN:-eara-dev-root-token}
+    # Bound to loopback on purpose: only the API and the seed talk to Vault, and
+    # they do it over the compose network as http://vault:8200. Publishing on
+    # 0.0.0.0 would expose the secrets to every host on the LAN, with a token
+    # everyone can read from this file.
     ports:
-      - "8200:8200"
+      - "127.0.0.1:8200:8200"
     volumes:
       - ./docker/vault/vault.hcl:/vault/config/vault.hcl:ro
       - ./docker/vault/entrypoint.sh:/vault/scripts/entrypoint.sh:ro
@@ -50,8 +54,10 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-apitoken}
+    # Loopback only: the backend reaches it as mysql:3306. This keeps a local
+    # client working without handing root/root to the rest of the network.
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
