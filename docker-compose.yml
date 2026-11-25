@@ -182,8 +182,11 @@ services:
     container_name: eara-admin
     environment:
       # Beats the values baked into .env.development, which point at the remote
-      # test environment.
-      VUE_APP_BASEURL: http://127.0.0.1:8123/
+      # test environment. Defaults to loopback so the bundles work as-is on the
+      # machine running this stack; set VUE_APP_BASEURL in your shell to expose
+      # the API to another host on the LAN. The browser resolves this value, so
+      # it must be an address that host can reach, not the container name.
+      VUE_APP_BASEURL: ${VUE_APP_BASEURL:-http://127.0.0.1:8123/}
       CHOKIDAR_USEPOLLING: "true"
     ports:
       - "8081:8080"
@@ -200,7 +203,7 @@ services:
       dockerfile: ../docker/frontend.Dockerfile
     container_name: eara-investor
     environment:
-      VUE_APP_BASEURL: http://127.0.0.1:8123/
+      VUE_APP_BASEURL: ${VUE_APP_BASEURL:-http://127.0.0.1:8123/}
       CHOKIDAR_USEPOLLING: "true"
     ports:
       - "8082:8080"
