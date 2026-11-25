@@ -29,6 +29,11 @@
                   {{ $t('views.Los tokens se acumulan en la tesorería del proyecto') }}:
                   <span class="treasury-address">{{data_item.treasury_wallet}}</span>
                 </p>
+                <p v-if="data_item.treasury_is_funded === false" class="treasury-warning">
+                  {{ $t('views.La tesorería no tiene XLM suficiente para pagar las comisiones') }}
+                  ({{ data_item.treasury_spendable_xlm }} XLM).
+                  {{ $t('views.Hay que enviarle XLM antes de hacer aportaciones') }}
+                </p>
                 <div class="row mt-3">
                   <div class="col s12">
                     <button type="button" class="btn-secondary mr-2" @click="changePrice(-1)">
@@ -203,6 +208,10 @@ export default class InvestPromoterContributionsListView extends Vue {
 .treasury-address {
   font-family: monospace;
   word-break: break-all;
+}
+.treasury-warning {
+  color: #c62828;
+  font-weight: 500;
 }
 </style>
 

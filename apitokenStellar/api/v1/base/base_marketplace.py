@@ -137,6 +137,11 @@ def _buy_user_invest_tokens(
                     if result['status'] != 1 and result['status'] != True:
                         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.fallo al realizar el mint de los tokens")
                     user_tokens.tx = result['tx']
+            except HTTPException:
+                # El mint ya explica qué falla (Vault sin clave, tesorería sin
+                # XLM, precio no disponible). Convertirlo en un 403 genérico
+                # dejaba al operador sin forma de saber la causa.
+                raise
             except Exception as e:
                 print(traceback.format_exc())
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="server.error in buy")
@@ -157,6 +162,10 @@ def _buy_user_invest_tokens(
         aux.contract_address = item_invest.contract_address
         return aux
 
+    except HTTPException:
+        # Un error de negocio ya lleva su código y su mensaje; envolverlo en un
+        # 403 genérico borraba la causa (Vault sin clave, tesorería sin XLM...).
+        raise
     except Exception as e:
         print(e)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="server.error in buy")

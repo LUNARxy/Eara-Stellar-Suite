@@ -2,16 +2,28 @@ import logging
 import requests
 from cachetools import cached, TTLCache
 from datetime import datetime
+from decimal import Decimal
 from threading import Lock
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from starlette import status
+from stellar_sdk.exceptions import NotFoundError
 
 from api.v1.models import models_invest
 from blockchain.stellar.stellar_keypair import sign_user_mint
-from blockchain.stellar.stellar_utils import invoke_and_wait, get_user_nonce
+from blockchain.stellar.stellar_utils import (
+    get_spendable_xlm_balance,
+    get_user_nonce,
+    invoke_and_wait,
+)
 from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
+
+# A Soroban transaction costs ~100 stroops of base fee plus a resource fee that
+# is usually well under 0.01 XLM. 0.5 XLM leaves a wide margin (it is also the
+# base reserve, so this is the floor below which an account is effectively
+# unusable) while still catching a relayer that was never funded.
+MIN_RELAYER_XLM = Decimal("0.5")
 
 _COINBASE_SPOT_URL = "https://api.coinbase.com/v2/prices/{base}-{quote}/spot"
 
@@ -67,6 +79,53 @@ def get_api_crypto_fiat_price(crypto: str, fiat: str):
         ) from exc
 
     return float(amount)
+
+
+def _require_relayer_funds(caller_address: str) -> None:
+    """Fail early when the invest treasury cannot pay a mint fee.
+
+    The relayer signs every custodial mint, so it pays the fee. Without spendable
+    XLM the invoke fails on-chain with a fee error, which is confusing because
+    the failure happens *after* the mint message was already signed. Checking
+    here turns that into a clear 409 that names the account and its balance.
+
+    A funding problem is an operator error, not a transient one, so this raises
+    rather than degrading: minting against an unfunded treasury would only queue
+    up purchases that cannot settle.
+    """
+    try:
+        spendable = get_spendable_xlm_balance(caller_address)
+    except NotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "server.Invest relayer account is not funded on the network"
+                f" ({caller_address})"
+            ),
+        ) from exc
+    except Exception as exc:
+        # Horizon unreachable. Do not block a mint on a monitoring failure: the
+        # transaction itself will surface a genuine fee problem, and the relayer
+        # balance is not something this code can repair.
+        logging.warning(
+            "Could not read relayer balance for %s: %s", caller_address, exc
+        )
+        return
+
+    if spendable < MIN_RELAYER_XLM:
+        logging.error(
+            "Relayer %s has %s spendable XLM, below the %s required to pay mint fees",
+            caller_address,
+            spendable,
+            MIN_RELAYER_XLM,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "server.Invest relayer has insufficient XLM to pay the mint fee"
+                f" ({caller_address}: {spendable} spendable XLM)"
+            ),
+        )
 
 
 def _mint_tokens_stellar(
@@ -181,6 +240,12 @@ def _mint_tokens_stellar(
 
     relayer_keypair = Keypair.from_secret(relayer_secret)
     caller_address = relayer_keypair.public_key
+
+    # A relayer with no spendable XLM cannot pay the fee, and the failure would
+    # otherwise surface as an opaque transaction error after the Ed25519
+    # signature has already been produced. Check first and say what is wrong.
+    _require_relayer_funds(caller_address)
+
     nonce = get_user_nonce(
         caller_public_key=caller_address,
         contract_id=str(invest.contract_address),

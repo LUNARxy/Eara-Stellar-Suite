@@ -445,6 +445,8 @@
     "Clave p\u00fablica del firmante": "Signer public key",
     "Ir a la gobernanza": "Go to governance",
     "Los tokens se acumulan en la tesorería del proyecto": "Tokens accumulate in the project treasury",
+    "La tesorería no tiene XLM suficiente para pagar las comisiones": "The treasury does not hold enough XLM to pay the fees",
+    "Hay que enviarle XLM antes de hacer aportaciones": "Send it XLM before making contributions",
     "El proyecto no existe": "The project does not exist",
     "Error al cargar el proyecto": "Could not load the project",
     "Error al desplegar el contrato": "Could not deploy the contract",

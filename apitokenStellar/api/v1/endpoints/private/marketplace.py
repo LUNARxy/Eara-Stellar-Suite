@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File
@@ -19,7 +20,10 @@ from api.v1.base.base_user import _get_user_by_id
 from api.v1.deps import _get_db
 from api.v1.emails import emails
 from api.v1.models import models_user, models_invest
+from blockchain.nft_utils import MIN_RELAYER_XLM
+from blockchain.stellar.stellar_utils import get_spendable_xlm_balance
 from config import EARASTELLAR_PROMOTER
+from stellar_sdk.exceptions import NotFoundError
 from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
 
 router = APIRouter()
@@ -70,11 +74,30 @@ def read_invest_promoter_contribution_list(
     # derived from the relayer key in Vault; a missing key means no mint can
     # happen, hence treasury_wallet stays null instead of raising here.
     treasury_wallet = None
+    treasury_spendable_xlm = None
+    treasury_is_funded = None
     if invest_project.contract_address:
         try:
             treasury_wallet = get_vault_client().get_invest_relayer_address(invest_id)
         except (SecretNotFoundError, SecretBackendError):
             treasury_wallet = None
+
+        # Surface the balance up front: an unfunded treasury makes every mint
+        # fail, and finding out at submission time wastes an operator click and
+        # a signed message. This is informational only — the mint re-checks it.
+        if treasury_wallet:
+            try:
+                treasury_spendable_xlm = float(get_spendable_xlm_balance(treasury_wallet))
+                treasury_is_funded = treasury_spendable_xlm >= float(MIN_RELAYER_XLM)
+            except NotFoundError:
+                # The account was never funded, which is the clearest case of
+                # "cannot pay a fee": report it as unfunded, not as unknown.
+                treasury_spendable_xlm = 0.0
+                treasury_is_funded = False
+            except Exception as exc:
+                # Horizon down is not a mint-blocking condition here; just leave
+                # the fields null and let the console omit the warning.
+                logging.warning("Could not read treasury balance for %s: %s", treasury_wallet, exc)
 
     return {
         'is_completed': invest_project.is_completed,
@@ -87,6 +110,8 @@ def read_invest_promoter_contribution_list(
         'num_tokens_min_to_buy': data_phase.num_tokens_min_to_buy,
         'actual_remaining_tokens': (data_phase.num_tokens - sold_tokens_phase),
         'treasury_wallet': treasury_wallet,
+        'treasury_spendable_xlm': treasury_spendable_xlm,
+        'treasury_is_funded': treasury_is_funded,
     }
 
 

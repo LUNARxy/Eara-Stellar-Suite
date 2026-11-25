@@ -8,6 +8,7 @@ Proporciona funciones para:
 """
 
 import logging
+from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from stellar_sdk import (
@@ -21,6 +22,10 @@ from stellar_sdk.soroban_rpc import GetTransactionStatus
 from stellar_sdk.xdr import ContractEventType
 
 from config import STELLAR_HORIZON_URL, STELLAR_RPC_URL, STELLAR_NETWORK_PASSPHRASE
+
+# Reserva mínima por entrada de la ledger. Es 0.5 XLM desde el protocolo 12 y no
+# es configurable por red, así que se fija aquí en vez de leerla de cada cuenta.
+_STELLAR_BASE_RESERVE = Decimal("0.5")
 
 
 # ============================================================================
@@ -120,6 +125,42 @@ def get_xlm_balance(public_key: str) -> str:
         if balance.get("asset_type") == "native":
             return balance.get("balance", "0.0000000")
     return "0.0000000"
+
+
+def get_spendable_xlm_balance(public_key: str) -> Decimal:
+    """XLM que la cuenta puede gastar de verdad (saldo menos reserva mínima).
+
+    Horizon devuelve el saldo bruto, pero una cuenta Stellar no puede bajar de su
+    reserva mínima: 2 entries base (la cuenta y sus datos) más una por subentry,
+    más las entradas patrocinadas y menos las patrocinadas por terceros. Pagar
+    una fee con el saldo bruto "disponible" haría fallar la transacción igual que
+    no tener fondos, así que aquí se descuenta todo eso de antemano.
+
+    También se restan las `selling_liabilities`, porque ese XLM está comprometido
+    en ofertas abiertas y tampoco se puede usar.
+
+    Raises:
+        NotFoundError: si la cuenta no existe en la red (nunca se fondeó).
+    """
+    account_data = get_account_info(public_key)
+
+    native = None
+    for balance in account_data.get("balances", []):
+        if balance.get("asset_type") == "native":
+            native = balance
+            break
+    if native is None:
+        return Decimal(0)
+
+    total = Decimal(str(native.get("balance", "0")))
+    liabilities = Decimal(str(native.get("selling_liabilities", "0")))
+
+    subentries = int(account_data.get("subentry_count") or 0)
+    sponsoring = int(account_data.get("num_sponsoring") or 0)
+    sponsored = int(account_data.get("num_sponsored") or 0)
+    minimum = (2 + subentries + sponsoring - sponsored) * _STELLAR_BASE_RESERVE
+
+    return total - liabilities - minimum
 
 
 # ============================================================================

@@ -445,6 +445,8 @@
     "Clave p\u00fablica del firmante": "Clave p\u00fablica del firmante",
     "Ir a la gobernanza": "Ir a la gobernanza",
     "Los tokens se acumulan en la tesorería del proyecto": "Los tokens se acumulan en la tesorería del proyecto",
+    "La tesorería no tiene XLM suficiente para pagar las comisiones": "La tesorería no tiene XLM suficiente para pagar las comisiones",
+    "Hay que enviarle XLM antes de hacer aportaciones": "Hay que enviarle XLM antes de hacer aportaciones",
     "El proyecto no existe": "El proyecto no existe",
     "Error al cargar el proyecto": "Error al cargar el proyecto",
     "Error al desplegar el contrato": "Error al desplegar el contrato",
