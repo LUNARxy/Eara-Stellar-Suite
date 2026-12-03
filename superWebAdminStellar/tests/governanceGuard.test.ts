@@ -34,6 +34,13 @@ const WASM_HASH = '01'.repeat(32)
 const NEW_SIGNER = '09'.repeat(32)
 
 const FIXED_NOW = 1_800_000_000
+// Recovery binds its review window into digest kind 9; the contract pins the
+// same pair in `test_golden_proposal_digests` (proposal time + 72 h / 7 d).
+const RECOVERY_EXECUTE_AFTER = 259_200
+const RECOVERY_EXPIRES_AT = 604_800
+// Absolute window used by the state/review tests, so `FIXED_NOW` sits inside it.
+const STATE_WINDOW_START = FIXED_NOW + 72 * 60 * 60
+const STATE_WINDOW_END = FIXED_NOW + 7 * 24 * 60 * 60
 
 function emptyState(overrides: Partial<LunarxyContractState> = {}): LunarxyContractState {
   return {
@@ -93,10 +100,10 @@ describe('canonical proposal digest', () => {
       // kind 8 — pinned on both sides: `test::test_golden_proposal_digests` uses
       // a [9u8; 32] signer key.
       [{ kind: 'signer_rotation', newSigner: NEW_SIGNER }, 'e9cab53cdc128d9dcae97ecf4bf089abcb96fa853c1ca928b0d7e4a72ae7be5b'],
-      // kind 9 — derived with an independent XDR encoder validated against the
-      // eight vectors above (the Rust suite does not pin recovery yet).
-      [{ kind: 'recovery', recoveryKind: 'burn', target: ACCOUNT_A, amount: '1000' }, '883a7109e1ca1c2f73e2dbd5c8ac0d1e81f80dff62853d819bd26b4c69053599'],
-      [{ kind: 'recovery', recoveryKind: 'sweep', target: ACCOUNT_B, amount: '500' }, 'e23d257624508cf4aff1e9075fbce6673d506e9de752878f5d348fe27bb10bb0'],
+      // kind 9 — pinned on both sides: `test::test_golden_proposal_digests`
+      // asserts the same window (72 h / 7 d) with the same golden value.
+      [{ kind: 'recovery', recoveryKind: 'burn', target: ACCOUNT_A, amount: '1000', executeAfter: RECOVERY_EXECUTE_AFTER, expiresAt: RECOVERY_EXPIRES_AT }, '09b56a348a0bdfb734388d77363f409289b103b68ed674e169b4154f0e09cb17'],
+      [{ kind: 'recovery', recoveryKind: 'sweep', target: ACCOUNT_B, amount: '500', executeAfter: RECOVERY_EXECUTE_AFTER, expiresAt: RECOVERY_EXPIRES_AT }, 'bc43695f8dbaa1e7300dcf24b9331097ff332d025a6f77a51dd6d99734bb4663'],
       // kind 10 — pinned on both sides: `test::test_golden_proposal_digests`
       // asserts `compliance_registry_hash(GOLDEN_ACCOUNT_B)`.
       [{ kind: 'compliance_registry', newRegistry: ACCOUNT_B }, '6e2a8b2aa401f3f003127e0f9bd7a985cddc571395b67932a587c013340bbcbf'],
@@ -180,24 +187,35 @@ describe('canonical proposal digest', () => {
       computeProposalDigest({ kind: 'signer_rotation', newSigner: '0a'.repeat(32) }),
     )
 
-    // kind 9: action, target and amount all change what executes.
+    // kind 9: action, target, amount and the execution window all change what
+    // executes, and all are bound into the digest.
     const burn = computeProposalDigest({
       kind: 'recovery',
       recoveryKind: 'burn',
       target: ACCOUNT_A,
       amount: '1000',
+      executeAfter: RECOVERY_EXECUTE_AFTER,
+      expiresAt: RECOVERY_EXPIRES_AT,
     })
     assert.notEqual(
       burn,
-      computeProposalDigest({ kind: 'recovery', recoveryKind: 'sweep', target: ACCOUNT_A, amount: '1000' }),
+      computeProposalDigest({ kind: 'recovery', recoveryKind: 'sweep', target: ACCOUNT_A, amount: '1000', executeAfter: RECOVERY_EXECUTE_AFTER, expiresAt: RECOVERY_EXPIRES_AT }),
     )
     assert.notEqual(
       burn,
-      computeProposalDigest({ kind: 'recovery', recoveryKind: 'burn', target: ACCOUNT_B, amount: '1000' }),
+      computeProposalDigest({ kind: 'recovery', recoveryKind: 'burn', target: ACCOUNT_B, amount: '1000', executeAfter: RECOVERY_EXECUTE_AFTER, expiresAt: RECOVERY_EXPIRES_AT }),
     )
     assert.notEqual(
       burn,
-      computeProposalDigest({ kind: 'recovery', recoveryKind: 'burn', target: ACCOUNT_A, amount: '1001' }),
+      computeProposalDigest({ kind: 'recovery', recoveryKind: 'burn', target: ACCOUNT_A, amount: '1001', executeAfter: RECOVERY_EXECUTE_AFTER, expiresAt: RECOVERY_EXPIRES_AT }),
+    )
+    assert.notEqual(
+      burn,
+      computeProposalDigest({ kind: 'recovery', recoveryKind: 'burn', target: ACCOUNT_A, amount: '1000', executeAfter: RECOVERY_EXECUTE_AFTER + 1, expiresAt: RECOVERY_EXPIRES_AT }),
+    )
+    assert.notEqual(
+      burn,
+      computeProposalDigest({ kind: 'recovery', recoveryKind: 'burn', target: ACCOUNT_A, amount: '1000', executeAfter: RECOVERY_EXECUTE_AFTER, expiresAt: RECOVERY_EXPIRES_AT + 1 }),
     )
   })
 
@@ -431,6 +449,8 @@ function recoveryState(
   amount: string,
   digest: string | null = null,
   approvals: string[] = [ACCOUNT_A],
+  executeAfter: number | null = STATE_WINDOW_START,
+  expiresAt: number | null = STATE_WINDOW_END,
 ) {
   return emptyState({
     recoveryProposal: {
@@ -440,8 +460,8 @@ function recoveryState(
       proposer: ACCOUNT_A,
       approvals,
       digest,
-      executeAfter: null,
-      expiresAt: null,
+      executeAfter,
+      expiresAt,
       thresholdSnapshot: 2,
       committeeEpoch: 1,
     },
@@ -488,14 +508,64 @@ describe('recovery review', () => {
     assert.equal(verdict.code, 'onchain-mismatch')
   })
 
-  it('has no timelock or expiry, and says execution is still explicit', () => {
+  it('shows the timelocked window the contract enforces', () => {
     const review = reviewOf(recoveryState('burn', ACCOUNT_A, '1000'), 'recovery')
+    const window = describeProposalWindow(review, FIXED_NOW)
+
+    assert.equal(review.executeAfter, STATE_WINDOW_START)
+    assert.equal(review.expiresAt, STATE_WINDOW_END)
+    assert.equal(window.state, 'blocked-early')
+    assert.match(window.label, /Timelocked/)
+    assert.doesNotMatch(window.label, /No timelock or expiry/)
+  })
+
+  it('binds the approval to the recovery window', () => {
+    const reviewed = reviewOf(recoveryState('burn', ACCOUNT_A, '1000'), 'recovery')
+    // A different window is a different proposal: the contract digest follows
+    // the substituted bounds, so the guard reports the mismatch.
+    const fresh = reviewOf(
+      recoveryState('burn', ACCOUNT_A, '1000', reviewed.digest, [ACCOUNT_A], STATE_WINDOW_START + 1, STATE_WINDOW_END),
+      'recovery',
+    )
+
+    const verdict = verifyProposalReview({ reviewed, fresh, nowSeconds: FIXED_NOW })
+
+    assert.equal(verdict.ok, false)
+    assert.equal(verdict.code, 'onchain-mismatch')
+    assert.notEqual(reviewed.digest, fresh.digest)
+  })
+
+  it('still describes a legacy proposal without timing fields as windowless', () => {
+    const review = reviewOf(recoveryState('burn', ACCOUNT_A, '1000', null, [ACCOUNT_A], null, null), 'recovery')
     const window = describeProposalWindow(review, FIXED_NOW)
 
     assert.equal(review.executeAfter, null)
     assert.equal(review.expiresAt, null)
     assert.equal(window.state, 'no-window')
     assert.match(window.label, /execute it explicitly/)
+  })
+
+  it('gates recovery execution on the threshold and the window', () => {
+    const review = reviewOf(
+      recoveryState('burn', ACCOUNT_A, '1000', null, [ACCOUNT_A, ACCOUNT_B]),
+      'recovery',
+    )
+
+    const early = describeExecutionReadiness(review, 2, STATE_WINDOW_START - 1)
+    assert.equal(early.ok, false)
+    assert.match(early.message, /timelock/)
+
+    const expired = describeExecutionReadiness(review, 2, STATE_WINDOW_END + 1)
+    assert.equal(expired.ok, false)
+    assert.match(expired.message, /propose it again/)
+
+    const unapproved = describeExecutionReadiness(review, 1, STATE_WINDOW_START + 1)
+    assert.equal(unapproved.ok, false)
+    assert.match(unapproved.message, /1 more approval/)
+
+    const open = describeExecutionReadiness(review, 2, STATE_WINDOW_START + 1)
+    assert.equal(open.ok, true)
+    assert.match(open.message, /inside the execution window/)
   })
 })
 
@@ -505,6 +575,8 @@ function complianceState(
   newRegistry: string,
   digest: string | null = null,
   approvals: string[] = [ACCOUNT_A],
+  executeAfter: number | null = STATE_WINDOW_START,
+  expiresAt: number | null = STATE_WINDOW_END,
 ) {
   return emptyState({
     complianceProposal: {
@@ -512,8 +584,8 @@ function complianceState(
       proposer: ACCOUNT_A,
       approvals,
       digest,
-      executeAfter: null,
-      expiresAt: null,
+      executeAfter,
+      expiresAt,
       thresholdSnapshot: 2,
       committeeEpoch: 1,
     },
@@ -521,21 +593,41 @@ function complianceState(
 }
 
 describe('compliance registry review', () => {
-  it('reviews the exact registry address and says the change applies at threshold', () => {
+  it('reviews the exact registry address and its execution window', () => {
     const review = reviewOf(complianceState(ACCOUNT_B), 'compliance_registry')
 
     assert.equal(review.fields.find(f => f.label === 'New registry')?.value, ACCOUNT_B)
     assert.equal(review.digest, '6e2a8b2aa401f3f003127e0f9bd7a985cddc571395b67932a587c013340bbcbf')
-    assert.equal(review.executeAfter, null)
-    assert.equal(review.expiresAt, null)
+    assert.equal(review.executeAfter, STATE_WINDOW_START)
+    assert.equal(review.expiresAt, STATE_WINDOW_END)
     assert.equal(review.threshold, 2)
 
-    // There is no execute entry point for this kind, so the copy must not claim
-    // that an administrator executes it separately.
+    // Approval no longer applies the change; execution is a separate step
+    // inside the timelocked window.
     const window = describeProposalWindow(review, FIXED_NOW)
-    assert.equal(window.state, 'no-window')
-    assert.match(window.label, /threshold is reached/)
-    assert.doesNotMatch(window.label, /execute it explicitly/)
+    assert.equal(window.state, 'blocked-early')
+    assert.match(window.label, /Timelocked/)
+    assert.doesNotMatch(window.label, /threshold is reached/)
+  })
+
+  it('offers execution only inside the window with the threshold reached', () => {
+    const review = reviewOf(complianceState(ACCOUNT_B, null, [ACCOUNT_A, ACCOUNT_B]), 'compliance_registry')
+
+    const before = describeExecutionReadiness(review, 2, STATE_WINDOW_START - 1)
+    assert.equal(before.ok, false)
+    assert.match(before.message, /timelock/)
+
+    const after = describeExecutionReadiness(review, 2, STATE_WINDOW_END + 1)
+    assert.equal(after.ok, false)
+    assert.match(after.message, /propose it again/)
+
+    const insufficient = describeExecutionReadiness(review, 1, STATE_WINDOW_START + 1)
+    assert.equal(insufficient.ok, false)
+    assert.match(insufficient.message, /1 more approval/)
+
+    const open = describeExecutionReadiness(review, 2, STATE_WINDOW_START + 1)
+    assert.equal(open.ok, true)
+    assert.match(open.message, /inside the execution window/)
   })
 
   it('refuses an approval for a registry substituted after it was displayed', () => {
@@ -593,6 +685,57 @@ describe('compliance registry review', () => {
   })
 })
 
+// ─── Required execution window (D-10 ABI) ───────────────────────────────────
+describe('required execution window', () => {
+  it('refuses a registry approval when the contract reports no window', () => {
+    // Old contract: kind 10 digest still matches, so only the window check
+    // stops an approval that the old contract would auto-execute.
+    const review = reviewOf(complianceState(ACCOUNT_B, null, [ACCOUNT_A], null, null), 'compliance_registry')
+
+    const verdict = verifyProposalReview({
+      reviewed: review,
+      fresh: review,
+      nowSeconds: FIXED_NOW,
+      requireWindow: true,
+    })
+
+    assert.equal(verdict.ok, false)
+    assert.equal(verdict.code, 'window-unavailable')
+    assert.match(verdict.message, /deploy the console and the contract together/)
+  })
+
+  it('refuses a recovery approval when the contract reports no window', () => {
+    const review = reviewOf(
+      recoveryState('burn', ACCOUNT_A, '1000', null, [ACCOUNT_A], null, null),
+      'recovery',
+    )
+
+    const verdict = verifyProposalReview({
+      reviewed: review,
+      fresh: review,
+      nowSeconds: FIXED_NOW,
+      requireWindow: true,
+    })
+
+    assert.equal(verdict.ok, false)
+    assert.equal(verdict.code, 'window-unavailable')
+  })
+
+  it('accepts a registry approval once both window bounds are reported', () => {
+    const digest = reviewOf(complianceState(ACCOUNT_B), 'compliance_registry').digest
+    const review = reviewOf(complianceState(ACCOUNT_B, digest), 'compliance_registry')
+
+    const verdict = verifyProposalReview({
+      reviewed: review,
+      fresh: review,
+      nowSeconds: FIXED_NOW,
+      requireWindow: true,
+    })
+
+    assert.equal(verdict.ok, true)
+  })
+})
+
 // ─── Execution readiness ────────────────────────────────────────────────────
 describe('execution readiness', () => {
   function upgradeReview(executeAfter: number | null, expiresAt: number | null): ProposalReview {
@@ -640,7 +783,10 @@ describe('execution readiness', () => {
   })
 
   it('allows execution of a windowless proposal once the threshold is reached', () => {
-    const review = reviewOf(recoveryState('sweep', ACCOUNT_B, '500', null, [ACCOUNT_A, ACCOUNT_B]), 'recovery')
+    const review = reviewOf(
+      recoveryState('sweep', ACCOUNT_B, '500', null, [ACCOUNT_A, ACCOUNT_B], null, null),
+      'recovery',
+    )
     const readiness = describeExecutionReadiness(review, 2, FIXED_NOW)
 
     assert.equal(readiness.ok, true)

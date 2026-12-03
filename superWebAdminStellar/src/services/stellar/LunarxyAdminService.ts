@@ -124,9 +124,8 @@ function toCount(value: unknown): number | undefined {
 }
 
 /**
- * Fields every proposal struct shares: the window the contract enforces (absent
- * on recovery proposals, which have no craftable timelock) and the committee
- * snapshot it revalidates at approval and execution.
+ * Fields every proposal struct shares: the execution window the contract
+ * enforces and the committee snapshot it revalidates at approval and execution.
  */
 function proposalTiming(native: Record<string, any>, digest: string | null) {
   return {
@@ -788,8 +787,8 @@ class LunarxyAdminService {
   // ─── Multi-sig: Recovery (burn during pause, sweep residue) ──────────────────
   //
   // These are the only value-moving paths available while the token is paused.
-  // They have no timelock or expiry: the contract executes them as soon as the
-  // threshold is met and an administrator explicitly calls `execute_recovery`.
+  // Reaching the threshold records the last approval; `execute_recovery` is the
+  // explicit step and only works inside `[execute_after, expires_at]`.
 
   /**
    * propose_recovery_burn(env, proposer, target, amount)
@@ -878,9 +877,9 @@ class LunarxyAdminService {
   // ─── Multi-sig: Compliance registry ──────────────────────────────────────────
   //
   // The registry address is what makes `transfer`, `transfer_from` and every
-  // mint fail closed, so it is not a single-admin write. The contract has no
-  // execute entry point for it: `maybe_execute_registry_proposal` applies the
-  // change as soon as the approval threshold is reached.
+  // mint fail closed, so it is not a single-admin write. Approvals only record
+  // consent: `execute_compliance_registry` applies the change inside
+  // `[execute_after, expires_at]`, after the governance timelock.
 
   /** propose_compliance_registry(env, proposer, new_registry) */
   async proposeComplianceRegistry(
@@ -903,6 +902,22 @@ class LunarxyAdminService {
       proposalHashScVal(proposalHashHex),
     ]
     return this.callContract('approve_compliance_registry', args, approverAddress)
+  }
+
+  /**
+   * execute_compliance_registry(env, caller, proposal_hash)
+   * Approval no longer applies the change: this is the explicit step that
+   * replaces the registry, inside `[execute_after, expires_at]`.
+   */
+  async executeComplianceRegistry(
+    callerAddress: string,
+    proposalHashHex: string,
+  ): Promise<StellarTxResult> {
+    const args: xdr.ScVal[] = [
+      new Address(callerAddress).toScVal(),
+      proposalHashScVal(proposalHashHex),
+    ]
+    return this.callContract('execute_compliance_registry', args, callerAddress)
   }
 
   /** cancel_compliance_registry(env, caller) — only the proposer may cancel. */

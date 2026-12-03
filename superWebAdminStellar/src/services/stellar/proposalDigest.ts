@@ -22,16 +22,17 @@
  *   | seizure       | 6  | target Address, destination Address, amount i128      |
  *   | payment_token | 7  | action u32 (1 add, 2 remove), token Address           |
  *   | signer_rotation | 8 | new_signer BytesN<32>                               |
- *   | recovery      | 9  | kind u32 (1 burn, 2 sweep), target Address, amount i128 |
+ *   | recovery      | 9  | kind u32 (1 burn, 2 sweep), target Address, amount i128, execute_after u64, expires_at u64 |
  *   | compliance_registry | 10 | new_registry Address                          |
  *
  * Proposer and approvals are excluded: approvals are appended as the proposal
  * advances, so the digest must stay stable across them.
  *
- * The window fields (`execute_after`, `expires_at`) are excluded for the same
- * reason they exist: they are set once at proposal time and never mutated, and
- * they are not what the approver authorizes — the content is. `RecoveryProposal`
- * has no window at all.
+ * The window fields are bound only for recovery (kind 9). They are set once at
+ * proposal time and never mutated, but they decide whether the action can ever
+ * execute, so an approval has to cover them. The other kinds keep their body
+ * unchanged: kinds 1-8 and 10 are byte-for-byte stable, and the registry
+ * revalidates its window at execution instead of binding it.
  */
 import { Address, hash as sha256, nativeToScVal, xdr } from '@stellar/stellar-sdk'
 
@@ -56,7 +57,16 @@ export type ProposalDigestInput =
   | { kind: 'seizure'; target: string; destination: string; amount: string }
   | { kind: 'payment_token'; action: 'add' | 'remove'; token: string }
   | { kind: 'signer_rotation'; newSigner: string }
-  | { kind: 'recovery'; recoveryKind: 'burn' | 'sweep'; target: string; amount: string }
+  | {
+      kind: 'recovery'
+      recoveryKind: 'burn' | 'sweep'
+      target: string
+      amount: string
+      /** Unix seconds; part of the digest the approver signs. */
+      executeAfter: number
+      /** Unix seconds; part of the digest the approver signs. */
+      expiresAt: number
+    }
   | { kind: 'compliance_registry'; newRegistry: string }
 
 /** ASCII domain separator; must match `governance::DOMAIN`. */
@@ -102,6 +112,10 @@ function encodeAddress(address: string): Buffer {
 
 function encodeU32(value: number): Buffer {
   return xdr.ScVal.scvU32(value >>> 0).toXDR()
+}
+
+function encodeU64(value: number): Buffer {
+  return nativeToScVal(BigInt(value), { type: 'u64' }).toXDR()
 }
 
 function encodeI128(value: string): Buffer {
@@ -156,6 +170,8 @@ export function buildProposalDigestPreimage(input: ProposalDigestInput): Buffer 
         encodeU32(RECOVERY_KIND_ID[input.recoveryKind]),
         encodeAddress(input.target),
         encodeI128(input.amount),
+        encodeU64(input.executeAfter),
+        encodeU64(input.expiresAt),
       )
       break
     case 'compliance_registry':

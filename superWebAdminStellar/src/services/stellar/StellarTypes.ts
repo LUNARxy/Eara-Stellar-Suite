@@ -10,9 +10,9 @@ export interface StellarWalletConnection {
 // ─── Proposal Types (mirror of Soroban contract storage_types.rs) ─────────────
 
 /**
- * Fields a proposal may carry beyond its content. They are null when the
- * deployed contract version does not provide them (the current one does not):
- * the console then says so instead of inventing a window.
+ * Fields a proposal may carry beyond its content. They are null only when the
+ * deployed contract version does not provide them: the console then says so
+ * instead of inventing a window, and the digest guard fails closed.
  */
 export interface ProposalTiming {
   /** Unix seconds before which execution is not allowed. */
@@ -97,8 +97,10 @@ export type RecoveryAction = 'burn' | 'sweep'
 
 /**
  * M-of-N recovery action. The only value-moving path available while the token
- * is paused. The contract has no timelock or expiry for it: it executes as soon
- * as the threshold is met and an administrator calls `execute_recovery`.
+ * is paused. Reaching the threshold only records the last approval: the action
+ * becomes executable after the governance timelock, is refused once it expires,
+ * and always needs an explicit `execute_recovery`. Both window fields are part
+ * of the kind-9 digest, so an approval covers exactly when it can run.
  */
 export interface RecoveryProposal extends ProposalTiming {
   kind: RecoveryAction
@@ -113,8 +115,10 @@ export interface RecoveryProposal extends ProposalTiming {
 /**
  * M-of-N compliance registry change. The registry address is what makes
  * `transfer`, `transfer_from` and every mint fail closed, so replacing it needs
- * the threshold. The contract applies it as soon as the threshold is reached
- * (`maybe_execute_registry_proposal`), so there is no execute entry point.
+ * the threshold plus the governance timelock and an explicit
+ * `execute_compliance_registry` inside `[executeAfter, expiresAt]`. Reaching the
+ * threshold no longer changes the registry. The window is revalidated at
+ * execution, not bound in the kind-10 digest.
  */
 export interface ComplianceRegistryProposal extends ProposalTiming {
   /** Address of the Compliant-ID registry that would replace the current one. */

@@ -888,8 +888,8 @@
           The registry decides who may hold or receive tokens: <code>transfer</code>,
           <code>transfer_from</code> and both mint paths are denied unless it reports the account
           as compliant, and they are denied when no registry is configured. Replacing it needs
-          {{ contractState.threshold }} admin approval(s), and the change is applied on-chain as
-          soon as the threshold is reached — there is no separate execute step.
+          {{ contractState.threshold }} admin approval(s), then {{ timelockNoun }}, and an
+          administrator must execute the change inside its window before it expires.
         </p>
 
         <div class="registry-status-block">
@@ -922,11 +922,19 @@
               v-if="!contractState.complianceProposal.approvals.includes(connectedAddress)"
               @click="handleApproveComplianceRegistry"
               class="btn-danger"
-              :disabled="isSubmitting"
+              :disabled="isSubmitting || isWindowClosed(reviews.compliance_registry) || missingRequiredWindow('compliance_registry', reviews.compliance_registry)"
             >
               Approve Registry Change
             </button>
             <span v-else class="already-approved">You have already approved</span>
+
+            <button
+              @click="handleExecuteComplianceRegistry"
+              class="btn-danger"
+              :disabled="isSubmitting || !canExecute(reviews.compliance_registry, contractState.complianceProposal.approvals.length, 'compliance_registry')"
+            >
+              Execute Registry Change
+            </button>
 
             <button
               v-if="contractState.complianceProposal.proposer === connectedAddress"
@@ -938,10 +946,8 @@
             </button>
           </div>
           <p class="execution-readiness">
-            The change is applied on-chain as soon as
-            {{ contractState.complianceProposal.thresholdSnapshot ?? contractState.threshold }}
-            approval(s) are recorded; the last approval both signs and applies it. Every approval
-            is bound to the proposal digest, so a substituted proposal is rejected.
+            {{ executionHint(reviews.compliance_registry, contractState.complianceProposal.approvals.length, 'compliance_registry') }}
+            Approvals are bound to the proposal digest, so a substituted proposal is rejected.
           </p>
         </div>
 
@@ -984,9 +990,9 @@
               </dd>
               <dt>Execution</dt>
               <dd>
-                Immediate on approval:
-                {{ contractState.threshold }}-of-{{ contractState.admins.length }} approvals apply
-                the change. There is no execute step and no timelock.
+                Timelocked: {{ timelockLabel }}, an administrator must execute the change inside
+                the proposal's window before it expires. Reaching the threshold only records the
+                last approval; it does not change the registry.
               </dd>
             </dl>
           </div>
@@ -1028,9 +1034,9 @@
         <h2>Multi-sig: Recovery (Burn / Sweep)</h2>
         <p class="description">
           The only value-moving path available while the token is paused, and the only way to burn
-          during a pause. Needs {{ contractState.threshold }} admin approval(s) and an explicit
-          execution. The contract sets no timelock or expiry on recovery: it becomes executable as
-          soon as the threshold is met.
+          during a pause. Needs {{ contractState.threshold }} admin approval(s), then
+          {{ timelockNoun }}, and an administrator must execute it inside its window before it
+          expires. Reaching the threshold only records the last approval.
         </p>
 
         <!-- Active proposal -->
@@ -1065,7 +1071,7 @@
               v-if="!contractState.recoveryProposal.approvals.includes(connectedAddress)"
               @click="handleApproveRecovery"
               class="btn-danger"
-              :disabled="isSubmitting || isWindowClosed(reviews.recovery)"
+              :disabled="isSubmitting || isWindowClosed(reviews.recovery) || missingRequiredWindow('recovery', reviews.recovery)"
             >
               Approve Recovery
             </button>
@@ -1074,7 +1080,7 @@
             <button
               @click="handleExecuteRecovery"
               class="btn-danger"
-              :disabled="isSubmitting || !canExecute(reviews.recovery, contractState.recoveryProposal.approvals.length)"
+              :disabled="isSubmitting || !canExecute(reviews.recovery, contractState.recoveryProposal.approvals.length, 'recovery')"
             >
               Execute Recovery
             </button>
@@ -1089,7 +1095,7 @@
             </button>
           </div>
           <p class="execution-readiness">
-            {{ executionHint(reviews.recovery, contractState.recoveryProposal.approvals.length) }}
+            {{ executionHint(reviews.recovery, contractState.recoveryProposal.approvals.length, 'recovery') }}
           </p>
         </div>
 
@@ -1168,7 +1174,9 @@ import {
   describeProposalWindow,
   describeReview,
   formatDuration,
+  isExecutionWindowMissing,
   proposalApprovalCount,
+  requiresExecutionWindow,
   verifyProposalReview,
   type GuardVerdict,
   type ProposalReview,
@@ -1459,15 +1467,42 @@ const timelockLabel = computed(() => {
   return `after a ${formatDuration(timelock)} timelock`
 })
 
+/** The timelock as a noun phrase, for sentences that already have a verb. */
+const timelockNoun = computed(() => {
+  const timelock = contractState.governanceTimelock
+  if (timelock === null || timelock === undefined) return 'the governance timelock'
+  return `a ${formatDuration(timelock)} timelock`
+})
+
 // ─── Execution readiness ──────────────────────────────────────────────────────
 
+/** True when a kind whose contract always reports a window is missing it (older ABI). */
+const missingRequiredWindow = (kind: ProposalKind, review?: ProposalReview): boolean =>
+  requiresExecutionWindow(kind) && !!review && isExecutionWindowMissing(review)
+
 /** True when the proposal is approved and inside its execution window. */
-const canExecute = (review: ProposalReview | undefined, approvals: number): boolean =>
-  !!review && describeExecutionReadiness(review, approvals, nowSeconds.value).ok
+const canExecute = (
+  review: ProposalReview | undefined,
+  approvals: number,
+  kind?: ProposalKind,
+): boolean =>
+  !!review &&
+  !(kind && missingRequiredWindow(kind, review)) &&
+  describeExecutionReadiness(review, approvals, nowSeconds.value).ok
 
 /** Why execution is or is not available, shown under the execute button. */
-const executionHint = (review: ProposalReview | undefined, approvals: number): string => {
+const executionHint = (
+  review: ProposalReview | undefined,
+  approvals: number,
+  kind?: ProposalKind,
+): string => {
   if (!review) return ''
+  if (kind && missingRequiredWindow(kind, review)) {
+    return (
+      'The contract did not report the execution window, so execution is blocked. ' +
+      'The console and the contract must be deployed together.'
+    )
+  }
   return describeExecutionReadiness(review, approvals, nowSeconds.value).message
 }
 
@@ -1543,6 +1578,7 @@ const signProposalApproval = async (
       reviewed: reviews[kind] ?? null,
       fresh,
       nowSeconds: Math.floor(Date.now() / 1000),
+      requireWindow: requiresExecutionWindow(kind),
     })
 
     if (!verdict.ok || !fresh) {
@@ -1606,6 +1642,7 @@ const signProposalExecution = async (
       reviewed: reviews[kind] ?? null,
       fresh,
       nowSeconds: now,
+      requireWindow: requiresExecutionWindow(kind),
     })
 
     if (!verdict.ok || !fresh) {
@@ -2042,8 +2079,9 @@ const handleProposeComplianceRegistry = async () => {
   }
   if (!confirm(
     `Propose this compliance registry change?\n\nNew registry: ${newRegistry}\n\n` +
-      'The registry decides whether transfers and mints are allowed. Once the approval threshold ' +
-      'is reached it is applied immediately, with no execute step.',
+      'The registry decides whether transfers and mints are allowed. Reaching the approval ' +
+      'threshold only records the last approval; the change takes effect after the governance ' +
+      'timelock, when an administrator executes it inside the proposal window.',
   )) return
   errorMessage.value = ''
   successMessage.value = ''
@@ -2068,6 +2106,11 @@ const handleApproveComplianceRegistry = () =>
     lunarxyAdminService.approveComplianceRegistry(connectedAddress.value, digest),
   )
 
+const handleExecuteComplianceRegistry = () =>
+  signProposalExecution('compliance_registry', 'compliance registry', digest =>
+    lunarxyAdminService.executeComplianceRegistry(connectedAddress.value, digest),
+  )
+
 const handleCancelComplianceRegistry = async () => {
   errorMessage.value = ''
   successMessage.value = ''
@@ -2089,7 +2132,8 @@ const handleProposeRecoveryBurn = async () => {
   if (!recoveryAmount.value || recoveryAmount.value <= 0) return
   if (!confirm(
     'Propose a BURN under recovery? This destroys tokens from the target balance and reduces ' +
-      'total supply. It needs the full admin threshold and an explicit execution.',
+      'total supply. It needs the full admin threshold, the governance timelock and an explicit ' +
+      'execution inside the proposal window.',
   )) return
   errorMessage.value = ''
   successMessage.value = ''

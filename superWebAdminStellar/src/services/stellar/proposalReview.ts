@@ -35,12 +35,6 @@ export interface ProposalReview {
   expiresAt: number | null
   /** Threshold this proposal is judged against (the snapshot taken when it opened). */
   threshold: number
-  /**
-   * True when reaching the threshold applies the change on-chain, so there is no
-   * separate execute step (the compliance registry proposal works this way).
-   * Undefined means execution is an explicit, separate transaction.
-   */
-  executesAtThreshold?: boolean
 }
 
 export interface ProposalFieldDiff {
@@ -53,6 +47,7 @@ export type GuardCode =
   | 'missing'
   | 'changed'
   | 'expired'
+  | 'window-unavailable'
   | 'digest-unavailable'
   | 'onchain-mismatch'
 
@@ -74,7 +69,6 @@ function approvalsLabel(approvals: string[], threshold: number): string {
 interface ProposalDescription {
   input: ProposalDigestInput
   fields: ProposalReviewField[]
-  executesAtThreshold?: boolean
 }
 
 /**
@@ -203,7 +197,17 @@ function describeProposal(
       const p = state.recoveryProposal
       if (!p) return null
       return {
-        input: { kind: 'recovery', recoveryKind: p.kind, target: p.target, amount: p.amount },
+        input: {
+          kind: 'recovery',
+          recoveryKind: p.kind,
+          target: p.target,
+          amount: p.amount,
+          // The contract always binds the window. A contract version that does
+          // not report it cannot match this digest, so the guard fails closed
+          // with `digest-unavailable` or `onchain-mismatch`.
+          executeAfter: p.executeAfter ?? 0,
+          expiresAt: p.expiresAt ?? 0,
+        },
         fields: [
           { label: 'Recovery action', value: p.kind },
           { label: p.kind === 'sweep' ? 'Sweep to' : 'Burn from', value: p.target },
@@ -218,7 +222,6 @@ function describeProposal(
       if (!p) return null
       return {
         input: { kind: 'compliance_registry', newRegistry: p.newRegistry },
-        executesAtThreshold: true,
         fields: [
           { label: 'New registry', value: p.newRegistry },
           { label: 'Proposer', value: p.proposer },
@@ -291,7 +294,6 @@ export function buildProposalReview(
     digest: computeProposalDigest(description.input),
     ...timingFor(state, kind),
     fields: description.fields,
-    executesAtThreshold: description.executesAtThreshold,
   }
 }
 
@@ -345,6 +347,8 @@ export interface ReviewableProposal {
   onChainDigest: string | null
   /** Exact values the administrator reviews, in display order. */
   fields: ProposalReviewField[]
+  /** Unix seconds; null when the contract version has no timelock. */
+  executeAfter: number | null
   /** Unix seconds; null when the contract version has no expiry. */
   expiresAt: number | null
 }
@@ -356,6 +360,22 @@ export interface VerifyProposalReviewArgs {
   fresh: ReviewableProposal | null
   /** Unix seconds. */
   nowSeconds: number
+  /**
+   * Refuse a proposal that reports neither window bound. Recovery and registry
+   * changes now always carry one; an older contract that does not is a
+   * different ABI, and its approval must not be signed.
+   */
+  requireWindow?: boolean
+}
+
+/** True for the kinds whose contract always stores an execution window. */
+export function requiresExecutionWindow(kind: ProposalKind): boolean {
+  return kind === 'recovery' || kind === 'compliance_registry'
+}
+
+/** True when a review is missing either window bound. */
+export function isExecutionWindowMissing(review: ProposalWindowFields): boolean {
+  return review.executeAfter === null || review.expiresAt === null
 }
 
 /**
@@ -369,6 +389,7 @@ export function verifyProposalReview({
   reviewed,
   fresh,
   nowSeconds,
+  requireWindow,
 }: VerifyProposalReviewArgs): GuardVerdict {
   if (!fresh) {
     return {
@@ -376,6 +397,18 @@ export function verifyProposalReview({
       code: 'missing',
       message:
         'The proposal is no longer active on-chain (it may have been cancelled or executed). Nothing was signed.',
+      differences: [],
+    }
+  }
+
+  if (requireWindow && isExecutionWindowMissing(fresh)) {
+    return {
+      ok: false,
+      code: 'window-unavailable',
+      message:
+        'The contract did not report the proposal execution window, so this console cannot tell when ' +
+        'the change is allowed to run. This is a different contract version: deploy the console and ' +
+        'the contract together. Nothing was signed.',
       differences: [],
     }
   }
@@ -441,11 +474,6 @@ export interface ProposalWindowFields {
   executeAfter: number | null
   /** Unix seconds; null when the contract version has no expiry. */
   expiresAt: number | null
-  /**
-   * True when reaching the threshold applies the change on-chain, so there is no
-   * separate execute step.
-   */
-  executesAtThreshold?: boolean
 }
 
 /** Human-readable window state for a proposal. */
@@ -476,11 +504,9 @@ export function describeProposalWindow(
 
   return {
     state: 'no-window',
-    label: review.executesAtThreshold
-      ? 'No timelock or expiry on this proposal — it is applied on-chain as soon as the approval ' +
-        'threshold is reached. There is no separate execute step.'
-      : 'No timelock or expiry on this proposal — reaching the threshold does not execute it. ' +
-        'An administrator must execute it explicitly.',
+    label:
+      'No timelock or expiry on this proposal — reaching the threshold does not execute it. ' +
+      'An administrator must execute it explicitly.',
   }
 }
 
