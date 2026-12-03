@@ -2,6 +2,7 @@ import M from "materialize-css";
 import JQuery from "jquery";
 import InvestServices from "@/services/InvestServices";
 import UserServices from "@/services/UserServices";
+import { appendIcon, resetElement, setText } from "@/services/domText";
 import store from "@/store";
 import { Locales } from "@/locales/locales";
 
@@ -12,8 +13,7 @@ export function showAlert(title, msg, isConfirm = false, functionOK: any = null)
 
     //se pone esto para eliminar los listener anteriores
     const aux = document.getElementById('modal_alert')
-    // eslint-disable-next-line no-self-assign
-    aux.outerHTML = aux.outerHTML
+    resetElement(aux)
 
     //init modals without dimissible onclick out
     const elems = document.querySelectorAll('.modal');
@@ -24,13 +24,9 @@ export function showAlert(title, msg, isConfirm = false, functionOK: any = null)
 
         const instance = M.Modal.getInstance(singleModalElem);
         const modal_alert_header = document.getElementById('modal_alert_header');
-        if (modal_alert_header != null) {
-            modal_alert_header.innerHTML = title;
-        }
+        setText(modal_alert_header, title);
         const alert_text = document.getElementById('modal_alert_text');
-        if (alert_text != null) {
-            alert_text.innerHTML = msg;
-        }
+        setText(alert_text, msg);
         const modal_alert_bt_cancel = document.getElementById('modal_alert_bt_cancel');
         if (modal_alert_bt_cancel != null) {
             if (isConfirm) {
@@ -82,6 +78,18 @@ export function showAlertError(error, _this, functionOK: any = null) {
     }
 }
 
+/**
+ * Segundos de espera que pide un 429 en la cabecera `Retry-After`.
+ * Devuelve 0 si la respuesta no la trae o no es un número válido.
+ */
+export function retryAfterSeconds(error): number {
+    const header = error && error.response && error.response.headers
+        ? error.response.headers['retry-after']
+        : undefined
+    const seconds = Math.ceil(Number(header))
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+}
+
 
 export function showAlertProgress(_this) {
     const elems = document.querySelectorAll('.modal');
@@ -116,7 +124,7 @@ export function showAlertLoading(msg = '') {
     const singleModalElem = document.querySelector('#modal_loading');
     if (singleModalElem != null) {
         if (msg != '') {
-            document.getElementById("msg_modal_loading").innerHTML = msg
+            setText(document.getElementById("msg_modal_loading"), msg)
         }
         const instance = M.Modal.getInstance(singleModalElem);
         instance.open();
@@ -202,17 +210,17 @@ export function countDown(myDate: string) {
     const seconds = Math.floor((distancia % (1000 * 60)) / 1000);
 
     // Muestra el resultado en un elemento
-    if (div_days != null) div_days.innerHTML = days.toString();
-    if (div_hours != null) div_hours.innerHTML = hours.toString();
-    if (div_minutes != null) div_minutes.innerHTML = minutes.toString();
-    if (div_seconds != null) div_seconds.innerHTML = seconds.toString();
+    setText(div_days, days.toString());
+    setText(div_hours, hours.toString());
+    setText(div_minutes, minutes.toString());
+    setText(div_seconds, seconds.toString());
 
     // Si la cuenta regresiva ha terminado, escribe un texto
     if (distancia < 0) {
-        if (div_days != null) div_days.innerHTML = "0";
-        if (div_hours != null) div_hours.innerHTML = "0";
-        if (div_minutes != null) div_minutes.innerHTML = "0";
-        if (div_seconds != null) div_seconds.innerHTML = "0";
+        setText(div_days, "0");
+        setText(div_hours, "0");
+        setText(div_minutes, "0");
+        setText(div_seconds, "0");
         if (document.getElementById("count_back") != null) {
             document.getElementById("count_back").style.display = "none";
         }
@@ -254,13 +262,13 @@ export function sortTable(myTable: string, n: number) {
                 /*check if the two rows should switch place,
                 based on the direction, asc or desc:*/
                 if (dir == "asc") {
-                    if (x.innerHTML.toLowerCase() > y.innerHTML.toLowerCase()) {
+                    if (x.textContent.toLowerCase() > y.textContent.toLowerCase()) {
                         //if so, mark as a switch and break the loop:
                         shouldSwitch = true;
                         break;
                     }
                 } else if (dir == "desc") {
-                    if (x.innerHTML.toLowerCase() < y.innerHTML.toLowerCase()) {
+                    if (x.textContent.toLowerCase() < y.textContent.toLowerCase()) {
                         //if so, mark as a switch and break the loop:
                         shouldSwitch = true;
                         break;
@@ -292,18 +300,21 @@ export function printStars(number, drawPlaceholder) {
     let counter = 0;
     const roundedNumber = Math.floor(number)
 
-    drawPlaceholder.innerHTML = "";
+    if (!drawPlaceholder) {
+        return
+    }
+    drawPlaceholder.textContent = "";
     for (let i = 0; i < roundedNumber; i++) {
-        drawPlaceholder?.insertAdjacentHTML('beforeend', '<i class="material-icons">star</i>');
+        appendIcon(drawPlaceholder, 'star');
         counter++;
     }
     if (Math.floor(number) !== number) {
-        drawPlaceholder?.insertAdjacentHTML('beforeend', '<i class="material-icons">star_half</i>');
+        appendIcon(drawPlaceholder, 'star_half');
         counter++;
     }
     if (counter < numMaxStars) {
         for (let i = 0; i < (numMaxStars - counter); i++) {
-            drawPlaceholder?.insertAdjacentHTML('beforeend', '<i class="material-icons">star_border</i>');
+            appendIcon(drawPlaceholder, 'star_border');
         }
     }
 }

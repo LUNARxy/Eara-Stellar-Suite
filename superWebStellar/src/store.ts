@@ -1,11 +1,36 @@
 import { createStore } from 'vuex'
 import createPersistedState from "vuex-persistedstate";
 
+const PERSIST_KEY = 'earastellar'
+
+// Task 8.1: older builds kept `token` and `token_refresh` in localStorage. The
+// access token now lives in memory only and the refresh token is an HttpOnly
+// cookie, so the leftover copy is purged once instead of being rehydrated.
+try {
+  const raw = window.localStorage.getItem(PERSIST_KEY)
+  if (raw) {
+    const persisted = JSON.parse(raw)
+    if (persisted && (persisted.token || persisted.token_refresh)) {
+      delete persisted.token
+      delete persisted.token_refresh
+      window.localStorage.setItem(PERSIST_KEY, JSON.stringify(persisted))
+    }
+  }
+} catch (e) {
+  window.localStorage.removeItem(PERSIST_KEY)
+}
+
 export default createStore({
-  plugins: [createPersistedState({ key: 'earastellar' })],
+  plugins: [createPersistedState({
+    key: PERSIST_KEY,
+    // Only non-credential values survive a reload: the CSRF value (echoed in
+    // `X-CSRF-Token`, needed to bootstrap the first refresh) and the UI locale.
+    // `token` is memory-only; the refresh token never reaches script.
+    paths: ['csrf_token', 'locale']
+  })],
   state: {
     token: '',
-    token_refresh: '',
+    csrf_token: '',
     user_id: '',
     expiration: 0,
     url_img_profile: '',
@@ -23,14 +48,14 @@ export default createStore({
   mutations: {
     AUTH_SUCCESS(state, data) {
       state.token = data.access_token
-      state.token_refresh = data.refresh_access_token
+      state.csrf_token = data.csrf_token || ''
       state.user_id = data.user_id
       state.expiration = data.expiration
       state.url_img_profile = data.file_profile
     },
     AUTH_LOGOUT(state) {
       state.token = ''
-      state.token_refresh = ''
+      state.csrf_token = ''
       state.user_id = ''
       state.expiration = 0
       state.url_img_profile = ''

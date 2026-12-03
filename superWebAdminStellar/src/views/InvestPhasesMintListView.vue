@@ -300,7 +300,6 @@ export default class InvestPhasesMintListView extends Vue {
       this.data_form.update = false
     }
 
-    console.log(this.data_form.update)
     // const myForm = document.getElementById('form')
     // if (myForm != null) (myForm as HTMLInputElement).style.display = '';
   }

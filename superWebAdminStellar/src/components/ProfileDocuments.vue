@@ -27,7 +27,24 @@
                 <template v-for="doc in docs" v-bind:key="doc">
                   <div class="row display-flex">
                     <div class="input-field col s12 m6">
-                      <img :id="documents_controls[doc]['img']" :src="data_item[documents_controls[doc]['img']]" class="responsive-img">
+                      <span class="document-preview">
+                        <img
+                          :id="documents_controls[doc]['img']"
+                          :src="data_item[documents_controls[doc]['img']]"
+                          class="responsive-img"
+                          v-if="!document_errors[documents_controls[doc]['img']]"
+                          @error="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">
+                        <span v-else class="required small">
+                          {{ $t('views.El enlace del documento ha caducado. Pulsa para volver a cargarlo.') }}
+                          <a href="#" @click.prevent="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">{{ $t('views.Reintentar') }}</a>
+                        </span>
+                        <a
+                          v-if="safeExternalUrl(data_item[documents_controls[doc]['img']])"
+                          :href="safeExternalUrl(data_item[documents_controls[doc]['img']])"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="small">{{ $t('views.Abrir documento') }}</a>
+                      </span>
                     </div>
                     <div class="input-field col s12 m6" >
                       <div class="mb-3"><span class="required">*</span> {{ $t(documents_controls[doc]['label']) }}</div>
@@ -59,7 +76,24 @@
                 <template v-for="doc in docs" v-bind:key="doc">
                   <div class="row display-flex">
                     <div class="input-field col s12 m6">
-                      <img :id="documents_controls[doc]['img']" :src="data_item[documents_controls[doc]['img']]" class="responsive-img">
+                      <span class="document-preview">
+                        <img
+                          :id="documents_controls[doc]['img']"
+                          :src="data_item[documents_controls[doc]['img']]"
+                          class="responsive-img"
+                          v-if="!document_errors[documents_controls[doc]['img']]"
+                          @error="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">
+                        <span v-else class="required small">
+                          {{ $t('views.El enlace del documento ha caducado. Pulsa para volver a cargarlo.') }}
+                          <a href="#" @click.prevent="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">{{ $t('views.Reintentar') }}</a>
+                        </span>
+                        <a
+                          v-if="safeExternalUrl(data_item[documents_controls[doc]['img']])"
+                          :href="safeExternalUrl(data_item[documents_controls[doc]['img']])"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="small">{{ $t('views.Abrir documento') }}</a>
+                      </span>
                     </div>
                     <div class="input-field col s12 m6" >
                       <div class="mb-3"><span class="required">*</span> {{ $t(documents_controls[doc]['label']) }}</div>
@@ -93,7 +127,24 @@
 
                       <div class="row display-flex">
                         <div class="input-field col s12 m6">
-                          <img :id="documents_controls[doc]['img']" :src="data_item[documents_controls[doc]['img']]" class="responsive-img">
+                          <span class="document-preview">
+                        <img
+                          :id="documents_controls[doc]['img']"
+                          :src="data_item[documents_controls[doc]['img']]"
+                          class="responsive-img"
+                          v-if="!document_errors[documents_controls[doc]['img']]"
+                          @error="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">
+                        <span v-else class="required small">
+                          {{ $t('views.El enlace del documento ha caducado. Pulsa para volver a cargarlo.') }}
+                          <a href="#" @click.prevent="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">{{ $t('views.Reintentar') }}</a>
+                        </span>
+                        <a
+                          v-if="safeExternalUrl(data_item[documents_controls[doc]['img']])"
+                          :href="safeExternalUrl(data_item[documents_controls[doc]['img']])"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="small">{{ $t('views.Abrir documento') }}</a>
+                      </span>
                         </div>
                         <div class="input-field col s12 m6" >
                           <div class="mb-3"><span class="required">*</span> {{ $t(documents_controls[doc]['label']) }}</div>
@@ -113,7 +164,24 @@
               <template v-for="(doc, ind) in documents_company" v-bind:key="doc">
                 <div class="row display-flex">
                   <div class="input-field col s12 m6">
-                    <img :id="documents_controls[doc]['img']" :src="data_item[documents_controls[doc]['img']]" class="responsive-img">
+                    <span class="document-preview">
+                        <img
+                          :id="documents_controls[doc]['img']"
+                          :src="data_item[documents_controls[doc]['img']]"
+                          class="responsive-img"
+                          v-if="!document_errors[documents_controls[doc]['img']]"
+                          @error="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">
+                        <span v-else class="required small">
+                          {{ $t('views.El enlace del documento ha caducado. Pulsa para volver a cargarlo.') }}
+                          <a href="#" @click.prevent="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">{{ $t('views.Reintentar') }}</a>
+                        </span>
+                        <a
+                          v-if="safeExternalUrl(data_item[documents_controls[doc]['img']])"
+                          :href="safeExternalUrl(data_item[documents_controls[doc]['img']])"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="small">{{ $t('views.Abrir documento') }}</a>
+                      </span>
                   </div>
                   <div class="input-field col s12 m6" >
                     <div class="mb-3"><span class="required">*</span> {{ $t(documents_controls[doc]['label']) }}</div>
@@ -181,8 +249,11 @@ import {
 } from "@/const";
 import {hideAlertLoading, showAlert, showAlertError, showAlertLoading} from "@/functions";
 import UserServices from "@/services/UserServices";
+import { resolveDownloadUrl } from "@/services/kycDocuments";
+import { safeExternalUrl } from "@/services/safeUrl";
 
 import store from "@/store";
+import { logger } from "@/services/logger";
 
 @Options({
   props: {
@@ -202,6 +273,9 @@ export default class ProfileDocuments extends Vue {
   legal_holders = []
 
   documents_controls = {}
+  documents_by_type: any = {}
+  document_errors: any = {}
+  document_retried: any = {}
   documents_person = {
     0: [FILE_TYPE_DNI_FRONT, FILE_TYPE_DNI_BACK],
     11: [FILE_TYPE_DRIVE_LICENSE_FRONT, FILE_TYPE_DRIVE_LICENSE_BACK],
@@ -251,11 +325,17 @@ export default class ProfileDocuments extends Vue {
       let documents_controls_keys = Object.keys(this.documents_controls)
 
       for (let i = 0; i < this.data_item.list_documents.length; i++){
-        let doc = this.data_item.list_documents[i]
+        const doc = this.data_item.list_documents[i]
         if (documents_controls_keys.includes(doc.file_type.toString())) {
-          this.data_item[this.documents_controls[doc.file_type]['img']] = 'data:image/png;base64, ' + doc.file;
-          this.data_item[this.documents_controls[doc.file_type]['file']] = null;
-          this.data_item.document_representative_type = this.documents_controls[doc.file_type]['document_representative_type']
+          const control = this.documents_controls[doc.file_type]
+          this.documents_by_type[doc.file_type] = doc
+          // KYC documents are no longer inlined as base64 (task 11.5): the
+          // backend issues a short-lived signed URL per document, and the
+          // browser fetches the bytes from it. The URL expires, so a load
+          // failure re-signs once before showing the fallback message.
+          this.data_item[control['img']] = this.documentUrl(doc)
+          this.data_item[control['file']] = null
+          this.data_item.document_representative_type = control['document_representative_type']
         }
       }
     }
@@ -331,6 +411,47 @@ export default class ProfileDocuments extends Vue {
 
 
 
+  /**
+   * Prefix a relative signed URL with the configured API base. The backend
+   * returns a relative path on purpose: an absolute one would trust the request
+   * Host header. The join rule lives in `@/services/kycDocuments` so it is
+   * unit-tested.
+   */
+  documentUrl(doc) {
+    return resolveDownloadUrl(doc ? doc.download_url : null)
+  }
+
+  safeExternalUrl(url) {
+    return safeExternalUrl(url)
+  }
+
+  /**
+   * A signed URL can expire (default 5 min) or the principal can lose access
+   * (403) or the document can be gone (404). None of those may break the KYC
+   * view: the failure is caught, the URL is re-signed once, and if that also
+   * fails the template shows a message and a retry link.
+   */
+  async onDocumentError(doc, field) {
+    this.document_errors[field] = true
+    if (!doc || !doc.id || this.document_retried[field]) {
+      return
+    }
+    this.document_retried[field] = true
+    try {
+      const response = await UserServices.getKycDocumentUrl(doc.id)
+      const data = (response && response.data) || {}
+      if (data.url) {
+        doc.download_url = data.url
+        doc.download_expires_at = data.expires_at
+        this.data_item[field] = this.documentUrl(doc)
+        this.document_errors[field] = false
+      }
+    } catch (error) {
+      // Expired, forbidden or missing: keep the message. The rest of the view
+      // stays usable, which is the point.
+    }
+  }
+
   changeDocumentType() {
     try {
       if (this.data_item.file_dni_front_img || this.data_item.file_dni_back_img) {
@@ -382,7 +503,7 @@ export default class ProfileDocuments extends Vue {
         }
       }
     } catch (e) {
-      console.log("error", e)
+      logger.error("kyc.document.inspect_failed", e)
     }
   }
 

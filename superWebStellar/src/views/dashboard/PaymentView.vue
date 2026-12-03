@@ -143,6 +143,13 @@
           </div>
         </div>
 
+        <div v-if="purchase_state !== 'idle'" class="card" style="padding: 16px;">
+          <h6 class="bold">Estado de la compra: {{ purchase_state }}</h6>
+          <p v-if="purchase_message">{{ purchase_message }}</p>
+          <p v-if="purchase_order_id" class="small" style="word-break: break-all;">order_id: {{ purchase_order_id }}</p>
+          <p v-if="purchase_tx_hash" class="small" style="word-break: break-all;">tx_hash: {{ purchase_tx_hash }}</p>
+        </div>
+
       </div>
     </div>
 
@@ -174,10 +181,21 @@ import {
 } from "@/functions";
 import {Locales} from "@/locales/locales";
 import {PUBLIC_URL} from "@/services/Http-common";
+import { logger } from "@/services/logger";
 
 import ContractDataService from "@/services/ContractDataService";
 import { stellarService } from "@/services/stellar/StellarService";
 import { stellarConfig } from "@/services/stellar/StellarConfig";
+import {
+  assertSignatureMatchesOrder,
+  MintAuthorizationError,
+  networkNameFromPassphrase,
+} from "@/services/stellar/purchaseAuthorization";
+import {
+  completePurchase,
+  PurchaseFailedError,
+  PurchaseTimeoutError,
+} from "@/services/purchaseConfirmation";
 import type { StellarSignatureResponse } from "@/services/stellar/StellarTypes";
 import JQuery from "jquery";
 
@@ -200,6 +218,12 @@ export default class PaymentView extends Vue {
 
 
   buy_ok = false
+
+  // Visible purchase lifecycle: submission is never reported as confirmation.
+  purchase_state: 'idle' | 'pending' | 'confirmed' | 'failed' = 'idle'
+  purchase_message = ''
+  purchase_tx_hash = ''
+  purchase_order_id = ''
 
   // eslint-disable-next-line
   data_item: any = {}
@@ -498,6 +522,10 @@ export default class PaymentView extends Vue {
 
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const self = this
+    this.purchase_state = 'pending'
+    this.purchase_message = 'Conectando la wallet y solicitando la autorización de compra...'
+    this.purchase_tx_hash = ''
+    this.purchase_order_id = ''
 
     try {
       // Initialize Stellar service (idempotent)
@@ -511,12 +539,14 @@ export default class PaymentView extends Vue {
       if (!walletConnection) {
         showAlertError(this.$t('No se pudo conectar la wallet de Freighter (Stellar)'), this)
         this.loading = false
+        this.purchase_state = 'failed'
+        this.purchase_message = 'No se pudo conectar la wallet.'
         return
       }
 
       const callerAddress = walletConnection.address
 
-      // Fetch backend signature (amount, payment_amount, nonce, uid, sig, etc.)
+      // Fetch backend signature: creates the crypto order and consumes the quote.
       const sigResponse = await ContractDataService.getTokenMintSignatureStellar(
           this.invest_id,
           callerAddress,
@@ -525,35 +555,71 @@ export default class PaymentView extends Vue {
       )
       const sigData: StellarSignatureResponse = sigResponse.data
 
-      console.debug('Stellar signature response:', sigData)
+      // The backend signature authorizes the mint on chain: it must never be
+      // printed (task 12.6). Only the non-sensitive correlation fields are.
+      logger.debug('stellar.signature.received', {invest_id: this.invest_id, order_id: sigData.order_id})
+      this.purchase_order_id = String(sigData.order_id)
 
-      // Execute the two-step Soroban flow (approve + user_mint_with_token)
+      // Read the order the backend just created and bind the signed values to
+      // it before the wallet is asked to sign anything.
+      const orderResponse = await ContractDataService.getBuyTokensOrder(sigData.order_id)
+      assertSignatureMatchesOrder(sigData, orderResponse.data, {
+        contract: this.data_item.contract_address,
+        wallet: callerAddress,
+        amount: this.data_form.num_tokens,
+        network: networkNameFromPassphrase(stellarConfig.networkPassphrase) || '',
+      })
+
+      this.purchase_message = 'Autorización validada. Firmá la transacción en Freighter...'
+
+      // Execute the two-step Soroban flow. The result is only `pending`: the
+      // transaction has been submitted, not credited.
       const result = await stellarService.mintWithToken(sigData, this.invest_id)
+      this.purchase_tx_hash = result.transactionHash
+      this.purchase_message = 'Transacción enviada. Esperando SUCCESS on-chain y acreditación del backend...'
 
-      if (result.status === 'confirmed') {
-        self.loading = false
-        showAlert(
-            self.$t('views.Compra de tokens realizada con éxito'),
-            self.$t('views.éxito compra, has comprado_', {
-              token_number: this.data_form.num_tokens,
-              token_value: this.invest_price,
-              project: this.data_item.name,
-              currency: this.VUE_APP_WHITE_LABEL_CURRENCY,
-            }),
-            false,
-            function () {
-              self.$router.push('/portfolio')
-            }
-        )
-      } else {
-        self.loading = false
-        showAlertError(this.$t('Error en la transacción de Stellar'), this)
-      }
+      // Wait for on-chain SUCCESS, ask the backend to confirm, then poll the
+      // order until the receipt is credited.
+      await completePurchase(sigData.order_id, result.transactionHash, {
+        waitForSuccess: (hash) => stellarService.waitForMintSuccess(hash),
+        confirm: (orderId, hash) =>
+            ContractDataService.confirmBuyTokens(orderId, hash).then((response) => response.data),
+        fetchOrder: (orderId) =>
+            ContractDataService.getBuyTokensOrder(orderId).then((response) => response.data),
+      })
+
+      this.purchase_state = 'confirmed'
+      this.purchase_message = 'Compra confirmada y acreditada on-chain.'
+      self.loading = false
+      showAlert(
+          self.$t('views.Compra de tokens realizada con éxito'),
+          self.$t('views.éxito compra, has comprado_', {
+            token_number: this.data_form.num_tokens,
+            token_value: this.invest_price,
+            project: this.data_item.name,
+            currency: this.VUE_APP_WHITE_LABEL_CURRENCY,
+          }),
+          false,
+          function () {
+            self.$router.push('/portfolio')
+          }
+      )
     } catch (error) {
       self.loading = false
-      console.error('Stellar payment error:', error)
+      logger.error('stellar.payment.failed', error)
 
-      if ((error as Error).message.includes('superado maximo numero de tokens')) {
+      let message = 'La compra no se pudo completar.'
+      if (error instanceof MintAuthorizationError) {
+        message = 'Los datos firmados no coinciden con la orden mostrada. No se firmó ni se envió ninguna transacción.'
+        showAlertError(this.$t('Los datos de la compra no coinciden con la orden. No se firmó nada.'), this)
+      } else if (error instanceof PurchaseTimeoutError) {
+        message = 'La transacción se envió pero la confirmación no llegó a tiempo. Revisá el estado de la orden antes de volver a comprar.'
+        showAlertError(this.$t('La compra quedó pendiente de confirmación. Revisá tu portfolio antes de volver a comprar.'), this)
+      } else if (error instanceof PurchaseFailedError) {
+        message = error.message
+        showAlertError(this.$t('La compra falló y no fue acreditada.'), this)
+      } else if ((error as Error).message.includes('superado maximo numero de tokens')) {
+        message = 'Otro usuario compró los tokens antes de que se confirmara la operación.'
         showAlert(
             self.$t('views.Error al comprar tokens'),
             self.$t('views.Antes de que realizases la compra de los tokens, otro usuario ha comprado uno o varios_'),
@@ -563,16 +629,28 @@ export default class PaymentView extends Vue {
             }
         )
       } else if ((error as Error).message.includes('Insufficient balance') || (error as Error).message.includes('op_underfunded')) {
+        message = 'Saldo insuficiente en la wallet de Stellar.'
         showAlertError(this.$t('Saldo insuficiente en tu wallet de Stellar'), this)
       } else if ((error as Error).message.includes('not installed')) {
+        message = 'Freighter no está instalado.'
         showAlertError(this.$t('Por favor instala la extensión Freighter para usar Stellar'), this)
+      } else if ((error as Error).name === 'WalletNetworkError') {
+        // SNC-07: the wallet is on another network than the one this app pays on.
+        message = 'La red de Freighter no coincide con la de la plataforma. No se firmó ni se pagó nada.'
+        showAlertError(this.$t('La red configurada en Freighter no es la de la plataforma. Cambiala y vuelve a intentar: no se firmó ni se pagó nada.'), this)
       } else if ((error as Error).message.includes('rejected') || (error as Error).message.includes('denied')) {
+        message = 'La firma de la transacción fue rechazada.'
         showAlertError(this.$t('La firma de la transacción fue rechazada'), this)
       } else if ((error as Error).message.includes('Simulation failed')) {
+        message = 'La simulación de la transacción falló.'
         showAlertError(this.$t('Error al simular la transacción Stellar. Verifica tu saldo y allowance.'), this)
       } else {
+        message = (error as Error).message || message
         showAlertError(error as Error, this)
       }
+
+      this.purchase_state = 'failed'
+      this.purchase_message = message
     }
   }
 }

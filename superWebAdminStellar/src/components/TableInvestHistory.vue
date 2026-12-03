@@ -65,7 +65,7 @@
                     <td style="text-align: right" v-if="item.type === USERS_INVEST_TYPE_DEPOSIT_RECEIVED && item.parent_id">({{ $t('views.ID') }}: {{ item.parent_id }})</td>
                     <td style="text-align: right" v-if="item.type === USERS_INVEST_TYPE_DEPOSIT_CLAIM && item.child_id">({{ $t('views.ID') }}: {{item.child_id}})</td>
                     <td>
-                      <a v-if="item.tx && item.type === USERS_INVEST_TYPE_BUY" :href="SCAN_URL + '/tx/' + item.tx" target="_blank"><img src="@/assets/img/polygon-matic-icon.png" class="ml-6" style="width: 40px;"></a>
+                      <a v-if="item.tx && item.type === USERS_INVEST_TYPE_BUY && scanUrl(item.tx)" :href="scanUrl(item.tx)" target="_blank" rel="noopener noreferrer"><img src="@/assets/img/polygon-matic-icon.png" class="ml-6" style="width: 40px;"></a>
                     </td>
                   </tr>
                   </tbody>
@@ -103,6 +103,7 @@ import {
   USERS_INVEST_TYPE_REFUND_PARTIAL,
 } from "@/const"
 import UserServices from "@/services/UserServices";
+import { safeExternalUrl } from "@/services/safeUrl";
 import PaginationDynamic from "@/components/pagination/PaginationDynamic.vue";
 
 @Options({
@@ -177,6 +178,10 @@ export default class TableInvestHistory extends Vue {
 
   formatDate(date) {
     return formatDateFromServer(date)
+  }
+
+  scanUrl(tx) {
+    return tx ? safeExternalUrl(`${this.SCAN_URL || ''}/tx/${tx}`) : null
   }
 
 }

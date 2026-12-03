@@ -105,7 +105,7 @@ import Footer from "@/components/Footer.vue";
 import UserServices from '@/services/UserServices'
 import store from "../store";
 import M from "materialize-css";
-import {funcGetImgUrl, showAlert, showAlertError} from "@/functions";
+import {funcGetImgUrl, retryAfterSeconds, showAlert, showAlertError} from "@/functions";
 import JQuery from 'jquery';
 
 @Options({
@@ -161,15 +161,29 @@ export default class LoginView extends Vue {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const self = this
     this.loading = true
-    let email = JQuery('#r_email').val()
-    UserServices.recoveryPass(email.toString())
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        .then(response => {
+    const email = String(JQuery('#r_email').val() || '').trim()
+    UserServices.requestPasswordReset(email)
+        // La respuesta es 200 siempre (exista o no la cuenta), así que el texto
+        // no puede confirmar que la dirección esté registrada.
+        .then(() => {
           self.loading = false
-          showAlert(self.$t('views.Recuperar contraseña'),self.$t('views.Se ha enviado un correo a la dirección')+':<br>'+email+'<br>'+self.$t('views.Revise su correo y siga las instrucciones'))
+          const recoveryModal = document.querySelector('#modal_box_recovery_pass')
+          const modalInstance = recoveryModal ? M.Modal.getInstance(recoveryModal) : null
+          if (modalInstance != null) {
+            modalInstance.close()
+          }
+          showAlert(self.$t('views.Recuperar contraseña'),
+              self.$t('views.Si el email corresponde a una cuenta, recibirás un correo con las instrucciones', {email: email}))
         })
         .catch(function (error) {
           self.loading = false
+          if (error.response != null && error.response.status === 429) {
+            const seconds = retryAfterSeconds(error)
+            showAlert("Error!", seconds
+                ? self.$t('views.Demasiados intentos. Inténtalo de nuevo en {seconds} segundos', {seconds: seconds})
+                : self.$t('server.Too many attempts, try again later'))
+            return
+          }
           showAlertError(error, self)
         });
   }

@@ -54,7 +54,7 @@
       </p>
       <br>
       <p class="bold">{{ $t('views.Motivo del rechazo') }}:</p>
-      <p class="required text-left" v-html="data_item.kyc_no_valid_reason"></p>
+      <p class="required text-left">{{ data_item.kyc_no_valid_reason }}</p>
     </template>
 
 
@@ -71,6 +71,7 @@ import UserServices from "@/services/UserServices";
 import JQuery from "jquery";
 import {compliantIdService} from "@/services/stellar/CompliantIdService";
 import {lunarxyAdminService} from "@/services/stellar/LunarxyAdminService";
+import { logger } from "@/services/logger";
 
 @Options({
   props: {
@@ -335,7 +336,7 @@ export default class ProfileKYC extends Vue {
   }
 
   generateReport(){
-    console.log("generateReport")
+    logger.debug("kyc.report.requested")
   }
 }
 </script>

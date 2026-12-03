@@ -15,7 +15,7 @@
                 <template v-if="kyc_valid === 3">
                   <p class="bold">{{ $t('views.Estado identificación') }}: <span class="bold red-text">{{ $t('views.RECHAZADO') }}</span></p>
                   <p class="mt-1 text-left">{{ $t('views.Muchas gracias por completar el proceso de identificación_rechazado_') }}</p>
-                  <p class="required mt-1 text-left" v-html="kyc_no_valid_reason"></p>
+                  <p class="required mt-1 text-left">{{ kyc_no_valid_reason }}</p>
                   <p class="mt-1 text-left">{{ $t('views.Por favor, revise los errores mencionados en el proceso de identificación para que volvamos a revisar su caso') }}</p>
                   <div class="col s12 text-center mt-3 mb-3">
                     <router-link to="/userKYC"><button type="button" class="btn-primary mt-1">{{ $t('views.Proceso de identificación') }}</button></router-link>

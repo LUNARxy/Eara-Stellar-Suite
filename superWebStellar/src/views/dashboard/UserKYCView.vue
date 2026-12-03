@@ -92,6 +92,7 @@ import {
 import Editor from "@tinymce/tinymce-vue";
 import MenuUser from "@/components/dashboard/MenuUser.vue";
 import store from "@/store";
+import { logger } from "@/services/logger";
 import {Locales} from "@/locales/locales";
 import Footer from "@/components/Footer.vue";
 
@@ -183,7 +184,7 @@ export default class UserKYCView extends Vue {
       initStepper()
       navigateToFormStep(1)
     } catch (error) {
-      console.error('Error checking Stellar wallet compliance:', error)
+      logger.error('stellar.compliance_check.failed', error)
       showAlertError(error, this)
     }
   }

@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "outDir": ".test-dist",
+    "rootDir": ".",
+    "noEmit": false,
+    "isolatedModules": false,
+    "types": ["node"],
+    "lib": ["es2020", "dom"]
+  },
+  "include": [
+    "src/services/safeUrl.ts",
+    "src/services/stellar/proposalDigest.ts",
+    "src/services/stellar/proposalReview.ts",
+    "src/services/stellar/StellarTypes.ts",
+    "src/services/stellar/walletNetwork.ts",
+    "src/services/stellar/contractFlags.ts",
+    "tests/**/*.ts"
+  ]
+}

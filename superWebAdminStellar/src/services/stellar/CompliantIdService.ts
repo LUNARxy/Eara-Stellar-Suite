@@ -3,6 +3,7 @@ import {
   isAllowed,
   requestAccess,
   getAddress,
+  getNetwork,
   signTransaction,
 } from '@stellar/freighter-api'
 import {
@@ -15,7 +16,9 @@ import {
   rpc as StellarRpc,
 } from '@stellar/stellar-sdk'
 import { stellarConfig } from './StellarConfig'
+import { assertWalletNetwork } from './walletNetwork'
 import store from '../../store'
+import { logger } from '../logger'
 import type {
   StellarWalletConnection,
   StellarTxResult,
@@ -125,6 +128,10 @@ class CompliantIdService {
 
   /**
    * Build → simulate → assemble → sign via Freighter → submit → wait for SUCCESS.
+   *
+   * The wallet network is verified first (SNC-07): Freighter signs for the
+   * network configured in the extension, so a mismatch must stop the flow before
+   * anything is signed.
    */
   private async callContract(
     functionName: string,
@@ -133,6 +140,8 @@ class CompliantIdService {
   ): Promise<StellarTxResult> {
     const rpc = this.getRpc()
     const contractId = this.getContractId()
+
+    await assertWalletNetwork(stellarConfig.networkPassphrase, getNetwork)
 
     const account = await rpc.getAccount(callerAddress)
 
@@ -215,7 +224,7 @@ class CompliantIdService {
 
     const simResult = await rpc.simulateTransaction(tx)
     if (StellarRpc.Api.isSimulationError(simResult)) {
-      console.debug(`readContract ${functionName} simulation error:`, simResult.error)
+      logger.debug('stellar.read.simulation_failed', { function_name: functionName, reason: simResult.error })
       return null
     }
 

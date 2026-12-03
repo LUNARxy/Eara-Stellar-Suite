@@ -70,7 +70,7 @@
                 <p class="col s12 padding-3 pt-0 white-text">{{ data_item.title }}</p>
               </div>
             </div>
-            <p class="col s12 padding-3 text-justify content_description_detail" v-html="data_item.summary"></p>
+            <SafeHtml class="col s12 padding-3 text-justify content_description_detail" tag="p" :html="data_item.summary" />
           </div>
 
 
@@ -230,7 +230,7 @@
         <div class="card padding-1">
           <div class="card-content content_description_detail">
             <div id="tab_description" style="display: block">
-              <div class="text-justify" v-html="data_item.description"></div>
+              <SafeHtml class="text-justify" :html="data_item.description" />
             </div>
 
             <div id="tab_status" v-if="data_item.list_mint_phases?.length > 0 || data_item.list_status_description?.length > 0" style="display: none;">
@@ -279,17 +279,17 @@
                   <img class="responsive-img w100" :src="PUBLIC_URL+item_news.file" v-if="item_news.file != null">&nbsp;
                 </div>
                 <div class="col s12 m9">
-                  <a :href="item_news.url" target="_blank" v-if="item_news.url !== null"><p class="title">{{item_news.title}}</p></a>
-                  <p class="title" v-if="item_news.url === null">{{item_news.title}}</p>
-                  <p class="mt-0" v-html="item_news.summary"></p>
+                  <a v-if="safeExternalUrl(item_news.url)" :href="safeExternalUrl(item_news.url)" target="_blank" rel="noopener noreferrer"><p class="title">{{item_news.title}}</p></a>
+                  <p class="title" v-if="!safeExternalUrl(item_news.url)">{{item_news.title}}</p>
+                  <SafeHtml class="mt-0" tag="p" :html="item_news.summary" />
                 </div>
               </div>
             </div>
             <div id="tab_documents" v-if="data_item.documents?.length > 0" style="display: none;">
               <div class="row" v-for="item_documents in data_item.documents" :key="item_documents.id">
                 <div class="col s12 text-image">
-                  <a :href="PUBLIC_URL+item_documents.file" target="_blank"><img src="@/assets/img/pdf.png" class="mb-0" style="min-width: 80px; max-width: 80px;"></a>
-                  <div class="mt-0" v-html="item_documents.description"></div>
+                  <a :href="safeExternalUrl(PUBLIC_URL+item_documents.file)" target="_blank" rel="noopener noreferrer"><img src="@/assets/img/pdf.png" class="mb-0" style="min-width: 80px; max-width: 80px;"></a>
+                  <SafeHtml class="mt-0" :html="item_documents.description" />
                 </div>
               </div>
             </div>
@@ -298,7 +298,7 @@
                 <div class="col s12">
                   <p class="title">{{item_questions.title}}</p>
                   <div class="col s12 text-right pb-2" style="font-size: 0.8rem">{{item_questions.date_created}}</div>
-                  <div class="col s12 text-justify" v-html="item_questions.comment"></div>
+                  <SafeHtml class="col s12 text-justify" :html="item_questions.comment" />
                 </div>
               </div>
             </div>
@@ -314,10 +314,10 @@
                     <p class="mt-2" style="font-size: 0.8rem">{{item_team.job}}</p>
                   </div>
                   <div class="col s1 text-right pr-2">
-                    <a :href="item_team.url_linked_in" target="_blank" v-if="item_team.url_linked_in !== null"><img :src="getImgUrl('linkedin.png')" style="width: 32px;"></a>
+                    <a :href="safeExternalUrl(item_team.url_linked_in)" target="_blank" rel="noopener noreferrer" v-if="safeExternalUrl(item_team.url_linked_in)"><img :src="getImgUrl('linkedin.png')" style="width: 32px;"></a>
                   </div>
                   <div class="col s12 text-justify mt-2">
-                    <p v-html="item_team.description"></p>
+                    <SafeHtml tag="p" :html="item_team.description" />
                   </div>
                 </div>
               </div>
@@ -358,7 +358,7 @@
                             <span>{{ $t('views.Pago crypto') }}</span>
                           </td>
                           <td>
-                            <a v-if="item.tx" :href="SCAN_URL + '/tx/' + item.tx" target="_blank"><img src="@/assets/img/polygon-matic-icon.png" class="ml-6" style="min-width: 40px; width: 40px"></a>
+                            <a v-if="scanUrl(item.tx)" :href="scanUrl(item.tx)" target="_blank" rel="noopener noreferrer"><img src="@/assets/img/polygon-matic-icon.png" class="ml-6" style="min-width: 40px; width: 40px"></a>
                           </td>
                         </tr>
                         </tbody>
@@ -380,7 +380,7 @@
           <div class="card-content">
             <h6 class="pb-3">{{ $t('views.Propuesta a inversores') }}</h6>
             <div class="text-justify content_description_detail">
-              <div v-html="data_item.proposal_to_investors"></div>
+              <SafeHtml :html="data_item.proposal_to_investors" />
             </div>
             <div class="text-center mt-3">
             </div>
@@ -440,7 +440,9 @@ import {PUBLIC_URL} from "@/services/Http-common"
 import JQuery from 'jquery';
 import {Locales} from "@/locales/locales";
 import GallerySpide from "@/components/GallerySpide.vue";
+import SafeHtml from "@/components/SafeHtml.vue";
 import UserServices from "@/services/UserServices";
+import { safeExternalUrl } from "@/services/safeUrl";
 import {
   INVEST_STATUS_FINANCING_PHASE,
   INVEST_STATUS_FINISHED,
@@ -456,6 +458,7 @@ import PaginationDynamic from "@/components/pagination/PaginationDynamic.vue";
     GallerySpide,
     MenuUser,
     Footer,
+    SafeHtml,
   },
 })
 export default class InvestDetailView extends Vue {
@@ -669,6 +672,14 @@ export default class InvestDetailView extends Vue {
 
   getImgUrl(pic) {
     return funcGetImgUrl(pic)
+  }
+
+  safeExternalUrl(url) {
+    return safeExternalUrl(url)
+  }
+
+  scanUrl(tx) {
+    return tx ? safeExternalUrl(`${this.SCAN_URL || ''}/tx/${tx}`) : null
   }
 
   formatDate(date) {

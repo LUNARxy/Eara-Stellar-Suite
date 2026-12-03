@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, RouteRecordRaw } from 'vue-router'
 import store from "./store";
+import { logoutSession } from "@/services/Session";
 
 
 let routes: Array<RouteRecordRaw> = []
@@ -72,9 +73,12 @@ router.beforeEach((to, from, next) => {
       next({ path: '/' })
     }
   } else if (to.matched.some(record => record.meta.logout)) {
-    store.commit('AUTH_LOGOUT')
-    next({
-      path: '/login',
+    // Server-side logout (task 8.1): revoke the refresh family, then drop the
+    // local state. `logoutSession` never rejects, so navigation always happens.
+    logoutSession().finally(() => {
+      next({
+        path: '/login',
+      })
     })
   } else {
     if (!store.getters.isLoggedIn){

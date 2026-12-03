@@ -784,3 +784,9 @@ ul.form-stepper li a .form-stepper-circle {
     }
 }
 */
+
+/* Wrapper that used to carry an inline `style` attribute in index.html; kept as
+   a class so `style-src` does not need widening for a constant value. */
+.app-relative {
+    position: relative;
+}

@@ -1,42 +1,62 @@
 import http from "./Http-common";
+import { apiPath, idSegment } from "./apiPath";
 
 class UserServices {
 
     getUsersPaginated({valid_kyc = -1, find = '', page = 1, perPage = 10}){
-        return http.get("v1/private/users/list/paginated?valid_kyc="+valid_kyc+"&find="+find+"&page="+page+"&per_page="+perPage)
+        // `find` is administrator input: structured params keep `&`, `?`, `/`,
+        // `#` and spaces inside the value (task 12.4).
+        return http.get("v1/private/users/list/paginated", {
+            params: {valid_kyc: valid_kyc, find: find, page: page, per_page: perPage},
+        })
     }
 
     getUsersNums(){
         return http.get("v1/private/users/numbers_kyc")
     }
     getUser(id){
-        return http.get("v1/private/users/user?user_id="+id)
+        return http.get("v1/private/users/user", {params: {user_id: id}})
     }
     getUsersExportExcel(valid_kyc = -1, find = '', invest_id = -1){
-        return http.get("v1/private/users/download_excel?valid_kyc="+valid_kyc+"&invest_id="+invest_id+"&find="+find)
+        return http.get("v1/private/users/download_excel", {
+            params: {valid_kyc: valid_kyc, invest_id: invest_id, find: find},
+        })
     }
     getUsersInvestors(invest_id, refund_type = -1){
-        return http.get("v1/private/marketplace/investors/"+invest_id+"?refund_type="+refund_type)
+        return http.get(apiPath("v1/private/marketplace/investors", idSegment(invest_id, "invest_id")), {
+            params: {refund_type: refund_type},
+        })
     }
     getUsersInvestorsRefund(invest_id, refund_type){
-        return http.get("v1/private/marketplace/investors_refund/"+invest_id+"?refund_type="+refund_type)
+        return http.get(apiPath("v1/private/marketplace/investors_refund", idSegment(invest_id, "invest_id")), {
+            params: {refund_type: refund_type},
+        })
     }
     saveInvestUserRefund(invest_id, user_id, user_invest_id, refund_type, num_tokens){
         //refund_value = refund_value.toString().replace(/\./g, '').replace(',', '.')
-        return http.post("v1/private/marketplace/user_contribution_refund/"+invest_id+"/"+user_id+"/"+user_invest_id+"?refund_type="+refund_type+"&num_tokens="+num_tokens)
+        return http.post(
+            apiPath(
+                "v1/private/marketplace/user_contribution_refund",
+                idSegment(invest_id, "invest_id"),
+                idSegment(user_id, "user_id"),
+                idSegment(user_invest_id, "user_invest_id"),
+            ),
+            null,
+            {params: {refund_type: refund_type, num_tokens: num_tokens}},
+        )
     }
 
     getUsersWhiteList(invest_id){
-        return http.get("v1/private/invest/invest_white_list/"+invest_id)
+        return http.get(apiPath("v1/private/invest/invest_white_list", idSegment(invest_id, "invest_id")))
     }
     getUsersWhiteListCount(invest_id){
-        return http.get("v1/private/invest/invest_white_list_total/"+invest_id)
+        return http.get(apiPath("v1/private/invest/invest_white_list_total", idSegment(invest_id, "invest_id")))
     }
     getDataTablePortfolio(user_id = 0){
-        return http.get("v1/private/portfolio/portfolio_table?category_id=2&user_id="+user_id)
+        return http.get("v1/private/portfolio/portfolio_table", {params: {category_id: 2, user_id: user_id}})
     }
     getUserInvestListMyInvestsActive(user_id = 0){
-        return http.get("v1/private/portfolio/my_invest_active?category_id=2&user_id="+user_id)
+        return http.get("v1/private/portfolio/my_invest_active", {params: {category_id: 2, user_id: user_id}})
     }
 
     getUsersForSelect(){
@@ -149,22 +169,26 @@ class UserServices {
         form.append('type_validate', type_validate);
         form.append('kyc_no_valid_reason', kyc_no_valid_reason);
         form.append('kyc_no_valid_reason_EN', kyc_no_valid_reason_EN);
-        return http.put("v1/private/users/update_kyc_status/"+id, form)
+        return http.put(apiPath("v1/private/users/update_kyc_status", idSegment(id, "user_id")), form)
     }
     changeStatus(id, status){
-        return http.put("v1/private/users/update_is_active/"+id+"/"+status)
+        return http.put(apiPath(
+            "v1/private/users/update_is_active",
+            idSegment(id, "user_id"),
+            idSegment(status, "status"),
+        ))
     }
 
     updateUserPassword(pass_new:string, user_id){
         const form = new FormData();
         form.append('old_password', "aux");
         form.append('new_password', pass_new);
-        return http.put("v1/private/users/update_password?user_id="+user_id, form)
+        return http.put("v1/private/users/update_password", form, {params: {user_id: user_id}})
     }
     sendWallet(wallet:string, user_id) {
         const form = new FormData();
         form.append('wallet', wallet);
-        return http.put("v1/private/users/wallet/"+user_id, form)
+        return http.put(apiPath("v1/private/users/wallet", idSegment(user_id, "user_id")), form)
     }
 
 
@@ -265,7 +289,7 @@ class UserServices {
         if (data.company_country !== undefined && data.company_country != null) {
             form.append('company_country', data.company_country);
         }
-        return http.put(`v1/private/users/${user_id}`, form)
+        return http.put(apiPath("v1/private/users", idSegment(user_id, "user_id")), form)
     }
 
     getImageFromPdf(file){
@@ -275,10 +299,18 @@ class UserServices {
         return http.post("v1/private/users/get_image_from_pdf", form)
     }
 
+    /**
+     * Mint a fresh short-lived download URL for one KYC document (task 11.5).
+     * Used when a signed URL expired or the browser is refused (403/404).
+     */
+    getKycDocumentUrl(document_id){
+        return http.get(apiPath("v1/private/kyc/documents", idSegment(document_id, "document_id"), "url"))
+    }
+
     uploadKYCImages(data_images, user_id){
         const form = new FormData();
         form.append('files', JSON.stringify(data_images));  // Convertir a string JSON
-        return http.put("v1/private/users/upload_kyc_images/" + user_id, form)
+        return http.put(apiPath("v1/private/users/upload_kyc_images", idSegment(user_id, "user_id")), form)
     }
 
 }

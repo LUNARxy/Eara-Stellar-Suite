@@ -485,6 +485,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
+import { logger } from '@/services/logger'
 import { compliantIdService } from '@/services/stellar/CompliantIdService'
 import type { CompliantIdContractState, UserComplianceRecord, ComplianceStatus } from '@/services/stellar/StellarTypes'
 
@@ -557,7 +558,7 @@ onMounted(async () => {
       await loadContractState()
     }
   } catch (err) {
-    console.debug('No existing Freighter connection', err)
+    logger.debug('wallet.connection.absent', err)
   }
 })
 
@@ -593,7 +594,7 @@ const loadContractState = async () => {
     const state = await compliantIdService.getContractState()
     Object.assign(contractState, state)
   } catch (err: any) {
-    console.error('Error loading contract state:', err)
+    logger.error('governance.state.load_failed', err)
     errorMessage.value = 'Failed to load contract state: ' + (err.message ?? err)
   } finally {
     isLoadingState.value = false
@@ -641,7 +642,7 @@ const handleError = (err: any) => {
   isSubmitting.value = false
   isProcessingTx.value = false
   errorMessage.value = err?.message ?? String(err)
-  console.error(err)
+  logger.error('governance.action.failed', err)
 }
 
 // ─── Admin: Trusted Issuer Management ──────────────────────────────────────────

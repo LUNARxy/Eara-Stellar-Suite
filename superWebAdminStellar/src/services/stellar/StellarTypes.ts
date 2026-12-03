@@ -7,7 +7,30 @@ export interface StellarWalletConnection {
 
 // ─── Proposal Types (mirror of Soroban contract storage_types.rs) ─────────────
 
-export interface UpgradeProposal {
+/**
+ * Fields a proposal may carry beyond its content. They are null when the
+ * deployed contract version does not provide them (the current one does not):
+ * the console then says so instead of inventing a window.
+ */
+export interface ProposalTiming {
+  /** Unix seconds before which execution is not allowed. */
+  executeAfter: number | null
+  /** Unix seconds after which the proposal can no longer execute. */
+  expiresAt: number | null
+  /** `get_*_proposal_hash` as lower-case hex; the digest the approval must carry. */
+  digest: string | null
+  /**
+   * Threshold in force when the proposal was opened. The contract judges the
+   * proposal against this snapshot, not against the current threshold, so the
+   * console displays and counts against it too. Absent on contract versions
+   * that do not snapshot it.
+   */
+  thresholdSnapshot?: number
+  /** Committee generation the proposal belongs to; a change invalidates it. */
+  committeeEpoch?: number
+}
+
+export interface UpgradeProposal extends ProposalTiming {
   wasmHash: string            // hex-encoded BytesN<32>
   proposer: string            // Stellar address
   approvals: string[]         // list of addresses that have approved
@@ -15,40 +38,102 @@ export interface UpgradeProposal {
 
 export type AdminAction = 'add' | 'remove'
 
-export interface AdminProposal {
+export interface AdminProposal extends ProposalTiming {
   action: AdminAction
   target: string              // address to add or remove
   proposer: string
   approvals: string[]
 }
 
-export interface ThresholdProposal {
+export interface ThresholdProposal extends ProposalTiming {
   newThreshold: number
   proposer: string
   approvals: string[]
 }
 
-export interface UnpauseProposal {
+export interface UnpauseProposal extends ProposalTiming {
   proposer: string
   approvals: string[]
 }
 
 export type FreezeAction = 'freeze' | 'unfreeze'
 
-export interface FreezeProposal {
+export interface FreezeProposal extends ProposalTiming {
   action: FreezeAction
   target: string              // address to freeze or unfreeze
   proposer: string
   approvals: string[]
 }
 
-export interface SeizureProposal {
+export interface SeizureProposal extends ProposalTiming {
   target: string              // frozen account to confiscate from
   destination: string         // address to send seized tokens to
   amount: string              // raw i128 amount as string (display conversion done in UI)
   proposer: string
   approvals: string[]
 }
+
+export interface PaymentTokenProposal extends ProposalTiming {
+  action: 'add' | 'remove'
+  token: string
+  proposer: string
+  approvals: string[]
+}
+
+/**
+ * M-of-N signer key rotation. The key authorizes every signed mint, so
+ * replacing it is proposed, approved and then explicitly executed inside
+ * `[executeAfter, expiresAt]`.
+ */
+export interface SignerRotationProposal extends ProposalTiming {
+  newSigner: string           // hex-encoded BytesN<32> Ed25519 public key
+  proposer: string
+  approvals: string[]
+}
+
+export type RecoveryAction = 'burn' | 'sweep'
+
+/**
+ * M-of-N recovery action. The only value-moving path available while the token
+ * is paused. The contract has no timelock or expiry for it: it executes as soon
+ * as the threshold is met and an administrator calls `execute_recovery`.
+ */
+export interface RecoveryProposal extends ProposalTiming {
+  kind: RecoveryAction
+  /** Burn source for `burn`, destination for `sweep`. */
+  target: string
+  /** Raw i128 amount as string (display conversion done in the UI). */
+  amount: string
+  proposer: string
+  approvals: string[]
+}
+
+/**
+ * M-of-N compliance registry change. The registry address is what makes
+ * `transfer`, `transfer_from` and every mint fail closed, so replacing it needs
+ * the threshold. The contract applies it as soon as the threshold is reached
+ * (`maybe_execute_registry_proposal`), so there is no execute entry point.
+ */
+export interface ComplianceRegistryProposal extends ProposalTiming {
+  /** Address of the Compliant-ID registry that would replace the current one. */
+  newRegistry: string
+  proposer: string
+  approvals: string[]
+}
+
+/**
+ * Result of `get_compliance_registry()`, which returns `Option<Address>`.
+ *
+ * - `configured`: movement is validated against this registry.
+ * - `none`: the contract has no registry and therefore denies every transfer,
+ *   `transfer_from` and mint. This is "movement disabled", not "unrestricted".
+ * - `unavailable`: the read itself failed (a contract that predates the getter,
+ *   or an RPC/simulation problem). The enforcement state is unknown.
+ */
+export type ComplianceRegistryState =
+  | { status: 'configured'; address: string }
+  | { status: 'none' }
+  | { status: 'unavailable' }
 
 // ─── Contract State ───────────────────────────────────────────────────────────
 
@@ -63,6 +148,16 @@ export interface LunarxyContractState {
   unpauseProposal: UnpauseProposal | null
   freezeProposal: FreezeProposal | null
   seizureProposal: SeizureProposal | null
+  paymentTokenProposal: PaymentTokenProposal | null
+  signerRotationProposal: SignerRotationProposal | null
+  recoveryProposal: RecoveryProposal | null
+  complianceProposal: ComplianceRegistryProposal | null
+  /** `get_signer_key`: the Ed25519 key that authorizes signed mints, if set. */
+  signerKey: string | null
+  /** `get_governance_timelock`: delay before an upgrade or rotation executes. */
+  governanceTimelock: number | null
+  /** `get_compliance_registry()`: the registry in force, or why it could not be read. */
+  complianceRegistry: ComplianceRegistryState
 }
 
 // ─── TX result ────────────────────────────────────────────────────────────────

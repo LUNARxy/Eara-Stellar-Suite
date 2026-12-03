@@ -24,6 +24,7 @@
 import {Options, Vue} from 'vue-class-component';
 import {hideAlertLoading, showAlert, showAlertError, showAlertLoading} from "@/functions";
 import UserServices from "@/services/UserServices";
+import { logger } from "@/services/logger";
 
 @Options({
   props: {
@@ -51,7 +52,7 @@ export default class ProfileWallet extends Vue {
           })
         })
         .catch(function (error) {
-          console.error(error);
+          logger.error("wallet.update.failed", error);
           self.loading = false
           hideAlertLoading()
           showAlertError(error, self)

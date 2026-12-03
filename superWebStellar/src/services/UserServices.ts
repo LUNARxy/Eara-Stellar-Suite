@@ -1,11 +1,30 @@
 import http from "./Http-common";
+import { apiPath, idSegment, numberSegment } from "./apiPath";
 import store from "@/store";
+
+// El interceptor común fuerza `application/x-www-form-urlencoded` en cada
+// petición, así que axios serializaría un objeto como formulario. Los dos
+// endpoints de reset de contraseña esperan un cuerpo JSON, por lo que estas
+// llamadas sustituyen la transformación por una JSON explícita.
+const JSON_BODY = {
+    transformRequest: [(data: unknown, headers: { set: (name: string, value: string) => void }) => {
+        headers.set('Content-Type', 'application/json');
+        return JSON.stringify(data);
+    }],
+}
 
 class UserServices {
 
 
-    recoveryPass(email: string) {
-        return http.get("v1/public/login/email_recovery_pass/" + email + "?language=" + store.getters.getLocale)
+    requestPasswordReset(email: string) {
+        // Responde 200 genérico exista o no la cuenta (nunca revela si está registrada).
+        return http.post("v1/public/login/password_reset/request",
+            {email: email, language: store.getters.getLocale}, JSON_BODY)
+    }
+    confirmPasswordReset(token: string, newPassword: string) {
+        // Token de un solo uso: 400 uniforme si es inválido, caducado o reutilizado.
+        return http.post("v1/public/login/password_reset/confirm",
+            {token: token, new_password: newPassword}, JSON_BODY)
     }
 
     getAccesToken(user: string, pass: string, client_secret: string) {
@@ -30,24 +49,32 @@ class UserServices {
         return http.get("v1/private/users/my_iban_number")
     }
     getDataTablePortfolio() {
-        return http.get("v1/private/portfolio/portfolio_table?category_id=2")
+        return http.get("v1/private/portfolio/portfolio_table", {params: {category_id: 2}})
     }
     saveRefundWallet(refund_value) {
         refund_value = refund_value.toString().replace(/\./g, '').replace(',', '.')
-        return http.post("v1/private/wallet/wallet_refund/" + refund_value)
+        return http.post(apiPath("v1/private/wallet/wallet_refund", numberSegment(refund_value, "refund_value")))
     }
 
     getUserInvestListActivityHistory({ page = 1, perPage = 10 }) {
-        return http.get("v1/private/portfolio/activity?page=" + page + "&per_page=" + perPage)
+        return http.get("v1/private/portfolio/activity", {params: {page: page, per_page: perPage}})
     }
     getUserInvestListMyInvestsActive() {
-        return http.get("v1/private/portfolio/my_invest_active?category_id=2")
+        return http.get("v1/private/portfolio/my_invest_active", {params: {category_id: 2}})
     }
 
     sendWallet(wallet: string) {
         const form = new FormData();
         form.append('wallet', wallet);
         return http.put("v1/private/users/wallet/0", form)
+    }
+
+    /**
+     * Mint a fresh short-lived download URL for one KYC document (task 11.5).
+     * Used when a signed URL expired or the browser is refused (403/404).
+     */
+    getKycDocumentUrl(document_id) {
+        return http.get(apiPath("v1/private/kyc/documents", idSegment(document_id, "document_id"), "url"))
     }
 
     getImageFromPdf(file) {
@@ -67,14 +94,16 @@ class UserServices {
     uploadKYCImages(data_images, user_id = 0) {
         const form = new FormData();
         form.append('files', JSON.stringify(data_images));  // Convertir a string JSON
-        return http.put("v1/private/users/upload_kyc_images/" + user_id, form)
+        return http.put(apiPath("v1/private/users/upload_kyc_images", idSegment(user_id, "user_id")), form)
     }
     getUserWalletBalance() {
         return http.get("v1/private/wallet/wallet_total_balance")
     }
 
     singUpWhiteList(invest_id, value_to_invest) {
-        return http.post("v1/private/invest/sing_up_white_list/" + invest_id + "?language=" + store.getters.getLocale + "&value_to_invest=" + value_to_invest)
+        return http.post(apiPath("v1/private/invest/sing_up_white_list", idSegment(invest_id, "invest_id")), null, {
+            params: {language: store.getters.getLocale, value_to_invest: value_to_invest},
+        })
     }
     updateUserPassword(pass_old: string, pass_new: string) {
         const form = new FormData();

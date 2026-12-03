@@ -33,6 +33,7 @@
 import {Options, Vue} from 'vue-class-component';
 import {closeAlertProgress, showAlert, showAlertError, showAlertProgress} from "@/functions";
 import UserServices from "@/services/UserServices";
+import { logger } from "@/services/logger";
 
 @Options({
   props: {
@@ -61,7 +62,7 @@ export default class ProfileWallet extends Vue {
           self.loading = false
         })
         .catch(function (error) {
-          console.error(error);
+          logger.error("wallet.update.failed", error);
           self.loading = false
           closeAlertProgress(self)
           showAlertError(error, self)

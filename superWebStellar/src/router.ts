@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, RouteRecordRaw } from 'vue-router'
 import store from "@/store";
+import { logoutSession } from "@/services/Session";
 
-console.log("router")
 let routes: Array<RouteRecordRaw> = []
 
 routes = []
@@ -14,6 +14,8 @@ routes.push(
     { path: '/userDetail', name: 'UserDetail', component: () => import('./views/dashboard/UserDetailView.vue')},
     { path: '/login/:go_back*', name: 'LoginView', component: () => import('./views/LoginView.vue'), meta: { guest: true } },
     { path: '/login/:email', name: 'LoginEmailView', component: () => import('./views/LoginView.vue'), meta: { guest: true } },
+    // Enlace del email de restablecimiento: `reset-password?token=...`
+    { path: '/reset-password', name: 'ResetPasswordView', component: () => import('./views/ResetPasswordView.vue'), meta: { guest: true } },
     { path: '/logout', name: 'Logout', component: () => null, meta: { logout: true } },
     { path: '/activity', name: 'Activity', component: () => import('./views/dashboard/ActivityView.vue')},
     { path: '/follow', name: 'follow', component: () => import('./views/dashboard/FollowsView.vue')},
@@ -55,9 +57,12 @@ router.beforeEach((to, from, next) => {
       next({ path: '/' })
     }
   } else if (to.matched.some(record => record.meta.logout)) {
-    store.commit('AUTH_LOGOUT')
-    next({
-      path: '/login',
+    // Server-side logout (task 8.1): revoke the refresh family, then drop the
+    // local state. `logoutSession` never rejects, so navigation always happens.
+    logoutSession().finally(() => {
+      next({
+        path: '/login',
+      })
     })
   } else if (to.matched.some(record => record.meta.guest)) {
     next()

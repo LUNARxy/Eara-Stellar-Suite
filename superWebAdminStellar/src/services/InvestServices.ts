@@ -1,46 +1,96 @@
 import http from "./Http-common";
+import { apiPath, idSegment, numberSegment } from "./apiPath";
 import {parseDateToUTC} from "@/functions";
 
 class InvestServices {
 
 
     getInvestList(status = -1, get_all_info = false, is_in_white_list = false, is_in_follow = false, search_text = ''){
-        return http.get("v1/private/invest/list?status_invest=" + status + "&category_id=2&get_all_info=" + get_all_info + "&is_in_white_list=" + is_in_white_list + "&is_in_follow=" + is_in_follow + "&search_text=" + search_text)
+        // `search_text` is user input: it travels as a structured param so axios
+        // encodes `&`, `?`, `/`, `#` and spaces (task 12.4).
+        return http.get("v1/private/invest/list", {
+            params: {
+                status_invest: status,
+                category_id: 2,
+                get_all_info: get_all_info,
+                is_in_white_list: is_in_white_list,
+                is_in_follow: is_in_follow,
+                search_text: search_text,
+            },
+        })
     }
     getInvestTotals(){
-        return http.get("v1/private/invest/totals_status?category_id=2")
+        return http.get("v1/private/invest/totals_status", {params: {category_id: 2}})
     }
     getInvestProject(id, get_status_description = false, get_all_info = false){
-        return http.get("v1/private/invest/by_id/"+id+"?get_status_description="+get_status_description+"&get_all_info="+get_all_info)
+        return http.get(apiPath("v1/private/invest/by_id", idSegment(id, "invest_id")), {
+            params: {
+                get_status_description: get_status_description,
+                get_all_info: get_all_info,
+            },
+        })
     }
     getInvestTotalsPendingVerifiedAndVerified(invest_id){
-        return http.get("v1/private/invest/totals_pending_verified_and_verified/"+invest_id)
+        return http.get(apiPath("v1/private/invest/totals_pending_verified_and_verified", idSegment(invest_id, "invest_id")))
     }
 
     getInvestLastCollectedChart(){
-        return http.get("v1/private/portfolio/last_invest_collected_by_month?category_id=2")
+        return http.get("v1/private/portfolio/last_invest_collected_by_month", {params: {category_id: 2}})
     }
     getInvestBalanceInvestProfitsList(invest_id = -1, user_id = -1, invest_child_id = -1){
-        return http.get("v1/private/portfolio_nuevo/data_value_list?category_id=2&invest_id="+invest_id+"&user_id="+user_id+"&invest_child_id="+invest_child_id)
+        return http.get("v1/private/portfolio_nuevo/data_value_list", {
+            params: {
+                category_id: 2,
+                invest_id: invest_id,
+                user_id: user_id,
+                invest_child_id: invest_child_id,
+            },
+        })
     }
     getInvestLastBalance(invest_id = -1, user_id = -1, invest_child_id = -1){
-        return http.get("v1/private/portfolio_nuevo/data_percentage_value?type_value=0&category_id=2&invest_id="+invest_id+"&user_id="+user_id+"&invest_child_id="+invest_child_id)
+        return http.get("v1/private/portfolio_nuevo/data_percentage_value", {
+            params: {
+                type_value: 0,
+                category_id: 2,
+                invest_id: invest_id,
+                user_id: user_id,
+                invest_child_id: invest_child_id,
+            },
+        })
     }
     getInvestLastInvest(invest_id = -1, user_id = -1, invest_child_id = -1){
-        return http.get("v1/private/portfolio_nuevo/data_percentage_value?type_value=1&category_id=2&invest_id="+invest_id+"&user_id="+user_id+"&invest_child_id="+invest_child_id)
+        return http.get("v1/private/portfolio_nuevo/data_percentage_value", {
+            params: {
+                type_value: 1,
+                category_id: 2,
+                invest_id: invest_id,
+                user_id: user_id,
+                invest_child_id: invest_child_id,
+            },
+        })
     }
     getInvestLastProfits(invest_id = -1, user_id = -1, invest_child_id = -1){
-        return http.get("v1/private/portfolio_nuevo/data_percentage_value?type_value=2&category_id=2&invest_id="+invest_id+"&user_id="+user_id+"&invest_child_id="+invest_child_id)
+        return http.get("v1/private/portfolio_nuevo/data_percentage_value", {
+            params: {
+                type_value: 2,
+                category_id: 2,
+                invest_id: invest_id,
+                user_id: user_id,
+                invest_child_id: invest_child_id,
+            },
+        })
     }
     getInvestListAllMarketplace(){
         return http.get("v1/private/specific_vannilo/list")
     }
 
     getInvestActivity({invest_id, page = 1, perPage = 10}){
-        return http.get("v1/private/portfolio/activity?invest_id="+invest_id+"&page="+page+"&per_page="+perPage)
+        return http.get("v1/private/portfolio/activity", {
+            params: {invest_id: invest_id, page: page, per_page: perPage},
+        })
     }
     validateTransaction(sale_id){
-        return http.post("v1/admin/specific_vannilo/sold/1/"+sale_id)
+        return http.post(apiPath("v1/admin/specific_vannilo/sold/1", idSegment(sale_id, "sale_id")))
     }
 
     auxSave(data){
@@ -172,14 +222,14 @@ class InvestServices {
 
     updateInvestProject(data){
         const form = this.auxSave(data);
-        return http.put("v1/private/invest/"+data.id, form)
+        return http.put(apiPath("v1/private/invest", idSegment(data.id, "invest_id")), form)
     }
 
     getUsersInvestorsToCompletedProyect(invest_id){
-        return http.get("v1/private/invest/investors_to_close_invest/"+invest_id)
+        return http.get(apiPath("v1/private/invest/investors_to_close_invest", idSegment(invest_id, "invest_id")))
     }
     closeProject(invest_id) {
-        return http.post("v1/private/invest/close_project/" + invest_id)
+        return http.post(apiPath("v1/private/invest/close_project", idSegment(invest_id, "invest_id")))
     }
 
 
@@ -187,7 +237,7 @@ class InvestServices {
     //  IMAGENES
     //-----------------------------------------------------
     getInvestGallery(id){
-        return http.get("v1/private/invest/media/list/"+id)
+        return http.get(apiPath("v1/private/invest/media/list", idSegment(id, "invest_id")))
     }
     saveInvestGallery(data){
         const form = new FormData();
@@ -195,10 +245,10 @@ class InvestServices {
             form.append('description', data.description);
         }
         form.append('file', data.file);
-        return http.post("v1/private/invest/media/"+data.invest_id, form)
+        return http.post(apiPath("v1/private/invest/media", idSegment(data.invest_id, "invest_id")), form)
     }
     deleteGallery(invest_id, id){
-        return http.delete("v1/private/invest/media/"+invest_id+"/"+id)
+        return http.delete(apiPath("v1/private/invest/media", idSegment(invest_id, "invest_id"), idSegment(id, "media_id")))
     }
 
 
@@ -206,16 +256,16 @@ class InvestServices {
     //  DOCUMENTOS
     //-----------------------------------------------------
     getInvestDocs(id){
-        return http.get("v1/private/invest/documents/list/"+id)
+        return http.get(apiPath("v1/private/invest/documents/list", idSegment(id, "invest_id")))
     }
     saveInvestDocs(data){
         const form = new FormData();
         form.append('description', data.description);
         form.append('file', data.file);
-        return http.post("v1/private/invest/documents/"+data.invest_id, form)
+        return http.post(apiPath("v1/private/invest/documents", idSegment(data.invest_id, "invest_id")), form)
     }
     deleteDocs(invest_id, id){
-        return http.delete("v1/private/invest/documents/"+invest_id+"/"+id)
+        return http.delete(apiPath("v1/private/invest/documents", idSegment(invest_id, "invest_id"), idSegment(id, "document_id")))
     }
 
 
@@ -223,7 +273,7 @@ class InvestServices {
     //  NOTICIAS
     //-----------------------------------------------------
     getInvestNews(id){
-        return http.get("v1/private/invest/news/list/"+id)
+        return http.get(apiPath("v1/private/invest/news/list", idSegment(id, "invest_id")))
     }
     saveInvestNews(data){
         const form = new FormData();
@@ -237,14 +287,14 @@ class InvestServices {
         }
         //si tiene id entonces es actualizar si no es uno nuevo
         if (data.id != undefined && data.id != ""){
-            return http.put("v1/private/invest/news/"+data.invest_id+"/"+data.id, form)
+            return http.put(apiPath("v1/private/invest/news", idSegment(data.invest_id, "invest_id"), idSegment(data.id, "news_id")), form)
         } else {
-            return http.post("v1/private/invest/news/" + data.invest_id, form)
+            return http.post(apiPath("v1/private/invest/news", idSegment(data.invest_id, "invest_id")), form)
         }
     }
 
     deleteNews(invest_id, id){
-        return http.delete("v1/private/invest/news/"+invest_id+"/"+id)
+        return http.delete(apiPath("v1/private/invest/news", idSegment(invest_id, "invest_id"), idSegment(id, "news_id")))
     }
 
 
@@ -252,7 +302,7 @@ class InvestServices {
     //  EQUIPO
     //-----------------------------------------------------
     getInvestTeam(id){
-        return http.get("v1/private/invest/team/list/"+id)
+        return http.get(apiPath("v1/private/invest/team/list", idSegment(id, "invest_id")))
     }
     saveInvestTeam(data){
         const form = new FormData();
@@ -271,13 +321,13 @@ class InvestServices {
         }
         //si tiene id entonces es actualizar si no es uno nuevo
         if (data.id != undefined && data.id != ""){
-            return http.put("v1/private/invest/team/"+data.invest_id+"/"+data.id, form)
+            return http.put(apiPath("v1/private/invest/team", idSegment(data.invest_id, "invest_id"), idSegment(data.id, "team_id")), form)
         } else {
-            return http.post("v1/private/invest/team/" + data.invest_id, form)
+            return http.post(apiPath("v1/private/invest/team", idSegment(data.invest_id, "invest_id")), form)
         }
     }
     deleteTeam(invest_id, id){
-        return http.delete("v1/private/invest/team/"+invest_id+"/"+id)
+        return http.delete(apiPath("v1/private/invest/team", idSegment(invest_id, "invest_id"), idSegment(id, "team_id")))
     }
 
 
@@ -285,7 +335,7 @@ class InvestServices {
     //  PREGUNTAS Y RESPUESTAS
     //-----------------------------------------------------
     getInvestQuestions(id){
-        return http.get("v1/private/invest/questions/list/"+id)
+        return http.get(apiPath("v1/private/invest/questions/list", idSegment(id, "invest_id")))
     }
     saveInvestQuestions(data){
         const form = new FormData();
@@ -293,20 +343,20 @@ class InvestServices {
         form.append('comment', data.comment);
         //si tiene id entonces es actualizar si no es uno nuevo
         if (data.id != undefined && data.id != ""){
-            return http.put("v1/private/invest/questions/"+data.invest_id+"/"+data.id, form)
+            return http.put(apiPath("v1/private/invest/questions", idSegment(data.invest_id, "invest_id"), idSegment(data.id, "question_id")), form)
         } else {
-            return http.post("v1/private/invest/questions/" + data.invest_id, form)
+            return http.post(apiPath("v1/private/invest/questions", idSegment(data.invest_id, "invest_id")), form)
         }
     }
     deleteQuestions(invest_id, id){
-        return http.delete("v1/private/invest/questions/"+invest_id+"/"+id)
+        return http.delete(apiPath("v1/private/invest/questions", idSegment(invest_id, "invest_id"), idSegment(id, "question_id")))
     }
 
     ///-----------------------------------------------------
     //  DESCRIPCIONES DE LOS ESTADOS DEL PROYECTO
     //-----------------------------------------------------
     getInvestStatusDescription(id){
-        return http.get("v1/private/invest/status_description/list/"+id)
+        return http.get(apiPath("v1/private/invest/status_description/list", idSegment(id, "invest_id")))
     }
     saveInvestStatusDescription(data){
         const form = new FormData();
@@ -319,27 +369,27 @@ class InvestServices {
         }
         //si tiene id entonces es actualizar si no es uno nuevo
         if (data.id != undefined && data.id != ""){
-            return http.put("v1/private/invest/status_description/"+data.invest_id+"/"+data.id, form)
+            return http.put(apiPath("v1/private/invest/status_description", idSegment(data.invest_id, "invest_id"), idSegment(data.id, "status_description_id")), form)
         } else {
-            return http.post("v1/private/invest/status_description/" + data.invest_id, form)
+            return http.post(apiPath("v1/private/invest/status_description", idSegment(data.invest_id, "invest_id")), form)
         }
     }
     deleteStatusDescription(invest_id, id){
-        return http.delete("v1/private/invest/status_description/"+invest_id+"/"+id)
+        return http.delete(apiPath("v1/private/invest/status_description", idSegment(invest_id, "invest_id"), idSegment(id, "status_description_id")))
     }
 
     ///-----------------------------------------------------
     //  FASES DE MINTEO DE COMPRA
     //-----------------------------------------------------
     getInvestPhasesMint(invest_id){
-        return http.get("v1/private/invest/phases_mint/list/"+invest_id)
+        return http.get(apiPath("v1/private/invest/phases_mint/list", idSegment(invest_id, "invest_id")))
     }
     savePhaseCompleted(data){
         const form = new FormData();
         form.append('num_investors_completed', data.num_investors_completed);
         form.append('num_tokens_completed', data.num_tokens_completed);
         form.append('total_amount_invested_completed', data.total_amount_invested_completed);
-        return http.put("v1/private/invest/phases_mint/data_phase_completed/"+data.invest_id, form)
+        return http.put(apiPath("v1/private/invest/phases_mint/data_phase_completed", idSegment(data.invest_id, "invest_id")), form)
     }
     saveInvestPhasesMint(data){
         const form = new FormData();
@@ -358,17 +408,19 @@ class InvestServices {
         form.append('symbol_fiat', data.symbol_fiat);
         //si tiene id entonces es actualizar si no es uno nuevo
         if (data.update){
-            return http.put("v1/private/invest/phases_mint/"+data.invest_id, form)
+            return http.put(apiPath("v1/private/invest/phases_mint", idSegment(data.invest_id, "invest_id")), form)
         } else {
-            return http.post("v1/private/invest/phases_mint/" + data.invest_id, form)
+            return http.post(apiPath("v1/private/invest/phases_mint", idSegment(data.invest_id, "invest_id")), form)
         }
     }
     deletePhasesMint(invest_id, phase){
-        return http.delete("v1/private/invest/phases_mint/"+invest_id+"/"+phase)
+        return http.delete(apiPath("v1/private/invest/phases_mint", idSegment(invest_id, "invest_id"), idSegment(phase, "phase")))
     }
 
     getInvestListActivityHistory({user_id = 0, page = 1, perPage = 10}){
-        return http.get("v1/private/portfolio/activity?user_id="+user_id+"&page="+page+"&per_page="+perPage)
+        return http.get("v1/private/portfolio/activity", {
+            params: {user_id: user_id, page: page, per_page: perPage},
+        })
     }
 
 
@@ -376,10 +428,14 @@ class InvestServices {
     //  APORTACIONES DEL PROMOTOR
     //-----------------------------------------------------
     getInvestPromoterContributionList(invest_id){
-        return http.get("v1/private/marketplace/promoter_contribution/list/"+invest_id)
+        return http.get(apiPath("v1/private/marketplace/promoter_contribution/list", idSegment(invest_id, "invest_id")))
     }
     saveInvestPromoterContribution(invest_id, num_tokens){
-        return http.post("v1/private/marketplace/promoter_contribution/"+invest_id+"/"+num_tokens)
+        return http.post(apiPath(
+            "v1/private/marketplace/promoter_contribution",
+            idSegment(invest_id, "invest_id"),
+            numberSegment(num_tokens, "num_tokens"),
+        ))
     }
 
 
@@ -387,32 +443,29 @@ class InvestServices {
     //  BENEFICIOS
     //-----------------------------------------------------
     getInvestProfits(invest_id){
-        return http.get("v1/private/invest/profits/list/"+invest_id)
+        return http.get(apiPath("v1/private/invest/profits/list", idSegment(invest_id, "invest_id")))
     }
     getInvestProfitsUser(profit_id){
-        return http.get("v1/private/invest/profits/list/users/"+profit_id)
+        return http.get(apiPath("v1/private/invest/profits/list/users", idSegment(profit_id, "profit_id")))
     }
     generateProfit(invest_id, profit){
-        return http.post("v1/private/invest/profits/generate/"+invest_id+"/"+profit)
+        return http.post(apiPath(
+            "v1/private/invest/profits/generate",
+            idSegment(invest_id, "invest_id"),
+            numberSegment(profit, "profit"),
+        ))
     }
 
     ///-----------------------------------------------------
     //  MARCAR PARA DESPLEGAR CONTRATO
     //-----------------------------------------------------
-    markToDeploy(invest_id, status, deploy_state){
-        const form = new FormData();
-        form.append('status_invest', status);
-        form.append('deploy_state', deploy_state);
-        return http.put("v1/private/invest/phases_mint/mark_deploy/"+invest_id, form)
-    }
-
     deployContract(invest_id, admins: string[], threshold: number, name: string, symbol: string){
         const form = new FormData();
         form.append('admins', JSON.stringify(admins));
         form.append('threshold', String(threshold));
         form.append('name', name);
         form.append('symbol', symbol);
-        return http.post("v1/private/invest/phases_mint/deploy_contract/"+invest_id, form)
+        return http.post(apiPath("v1/private/invest/phases_mint/deploy_contract", idSegment(invest_id, "invest_id")), form)
     }
 
 }

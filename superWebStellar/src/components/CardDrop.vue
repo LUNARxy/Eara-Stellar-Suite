@@ -98,7 +98,7 @@
           <hr style="border: 1px solid #e5e5e5;"/>
         </div>
         <div class="col s12 text-justify card-content pl-6 pr-6">
-          <div v-html="data_item.proposal_to_investors"></div>
+          <SafeHtml :html="data_item.proposal_to_investors" />
           <div class="text-center mt-3 mb-3">
             <router-link :to="link">
               <button type="button" class="btn-primary">{{ $t('views.Saber más') }}</button>
@@ -121,6 +121,7 @@ import {PUBLIC_URL} from "@/services/Http-common"
 import store from "@/store";
 import {Locales} from "@/locales/locales";
 import JQuery from "jquery";
+import SafeHtml from "@/components/SafeHtml.vue";
 import {
   INVEST_STATUS_FINANCING_PHASE,
   INVEST_STATUS_FINISHED,
@@ -129,6 +130,9 @@ import {
 } from "@/const";
 
 @Options({
+  components: {
+    SafeHtml,
+  },
   props: {
     data_item: Object
   }

@@ -123,49 +123,42 @@
               Approvals: {{ contractState.seizureProposal.approvals.length }} / {{ contractState.threshold }}
             </span>
           </div>
+          <div v-if="contractState.signerRotationProposal" class="state-item full-width proposal-badge">
+            <span class="badge badge-warning">Active: Signer Rotation Proposal</span>
+            <span class="proposal-detail">
+              New key: {{ abbreviateHex(contractState.signerRotationProposal.newSigner) }} |
+              Approvals: {{ contractState.signerRotationProposal.approvals.length }} / {{ contractState.threshold }}
+            </span>
+          </div>
+          <div v-if="contractState.recoveryProposal" class="state-item full-width proposal-badge">
+            <span class="badge badge-danger">
+              Active: Recovery Proposal ({{ contractState.recoveryProposal.kind === 'sweep' ? 'Sweep' : 'Burn' }})
+            </span>
+            <span class="proposal-detail">
+              {{ contractState.recoveryProposal.kind === 'sweep' ? 'To' : 'From' }}:
+              {{ truncateAddress(contractState.recoveryProposal.target) }} |
+              Amount (raw): {{ contractState.recoveryProposal.amount }} |
+              Approvals: {{ contractState.recoveryProposal.approvals.length }} / {{ contractState.threshold }}
+            </span>
+          </div>
+          <div class="state-item full-width">
+            <span class="state-label">Mint signer key</span>
+            <span v-if="contractState.signerKey" class="state-value">
+              <code>{{ contractState.signerKey }}</code>
+            </span>
+            <span v-else class="state-value">Not configured</span>
+            <small v-if="contractState.governanceTimelock !== null" class="hint">
+              Governance timelock: {{ formatDuration(contractState.governanceTimelock) }}
+            </small>
+          </div>
+          <div class="state-item full-width">
+            <span class="state-label">Compliance registry</span>
+            <ComplianceRegistryStatus :registry="contractState.complianceRegistry" />
+          </div>
         </div>
       </div>
 
       <!-- ─── SINGLE-ADMIN OPERATIONS ──────────────────────────────────────── -->
-
-      <!-- Mint Tokens -->
-      <div class="section-card">
-        <h2>Mint Tokens</h2>
-        <p class="description">
-          Mint new LunarXY tokens to any address. Any single admin can call this operation.
-        </p>
-        <form @submit.prevent="handleMint" class="operation-form">
-          <div class="form-group">
-            <label>Recipient Address (Stellar G...)</label>
-            <input
-              v-model="mintTo"
-              type="text"
-              placeholder="GABC..."
-              class="input-field"
-              :disabled="isSubmitting"
-              required
-            />
-          </div>
-          <div class="form-group">
-            <label>Amount</label>
-            <input
-              v-model="mintAmount"
-              type="number"
-              min="0"
-              step="any"
-              placeholder="100.0"
-              class="input-field"
-              :disabled="isSubmitting"
-              required
-            />
-            <small class="hint">Amount in display units (e.g. 100 = 100 tokens)</small>
-          </div>
-          <button type="submit" class="btn-primary" :disabled="isSubmitting || !isValidStellarAddress(mintTo) || !mintAmount">
-            <span v-if="isSubmitting">Processing...</span>
-            <span v-else>Mint Tokens</span>
-          </button>
-        </form>
-      </div>
 
       <!-- Pause Contract -->
       <div class="section-card section-danger">
@@ -189,39 +182,146 @@
         </div>
       </div>
 
-      <!-- Set Signer Key -->
-      <div class="section-card">
-        <h2>Set Signer Key</h2>
+      <!-- ─── MULTI-SIG: SIGNER KEY ROTATION ────────────────────────────────── -->
+      <!-- (replaces the single-admin `set_signer_key`, removed from the ABI)  -->
+      <div class="section-card section-danger">
+        <h2>Multi-sig: Signer Key Rotation</h2>
         <p class="description">
-          Update the Ed25519 public key used to verify backend-issued mint signatures.
-          Any single admin can call this.
+          The signer key authorizes every backend-signed mint, so replacing it needs
+          {{ contractState.threshold }} admin approval(s) and an explicit execution after the
+          timelock. There is no single-admin write for this key.
         </p>
-        <form @submit.prevent="handleSetSignerKey" class="operation-form">
+        <p class="description">
+          <strong>Current signer key:</strong>
+          <code v-if="contractState.signerKey">{{ contractState.signerKey }}</code>
+          <em v-else>not configured</em>
+        </p>
+
+        <!-- Active proposal -->
+        <div v-if="contractState.signerRotationProposal" class="proposal-box">
+          <h3>Active Signer Rotation Proposal</h3>
+          <p><strong>New signer key:</strong> <code>{{ contractState.signerRotationProposal.newSigner }}</code></p>
+          <p><strong>Proposer:</strong> {{ contractState.signerRotationProposal.proposer }}</p>
+          <p>
+            <strong>Approvals:</strong>
+            {{ contractState.signerRotationProposal.approvals.length }} /
+            {{ contractState.signerRotationProposal.thresholdSnapshot ?? contractState.threshold }}
+          </p>
+          <ul class="address-list">
+            <li v-for="a in contractState.signerRotationProposal.approvals" :key="a">{{ a }}</li>
+          </ul>
+
+          <ProposalReviewPanel
+            v-if="reviews.signer_rotation"
+            :review="reviews.signer_rotation"
+            :now-seconds="nowSeconds"
+          />
+
+          <div class="proposal-actions">
+            <button
+              v-if="!contractState.signerRotationProposal.approvals.includes(connectedAddress)"
+              @click="handleApproveSignerRotation"
+              class="btn-primary"
+              :disabled="isSubmitting || isWindowClosed(reviews.signer_rotation)"
+            >
+              Approve Rotation
+            </button>
+            <span v-else class="already-approved">You have already approved</span>
+
+            <button
+              @click="handleExecuteSignerRotation"
+              class="btn-danger"
+              :disabled="isSubmitting || !canExecute(reviews.signer_rotation, contractState.signerRotationProposal.approvals.length)"
+            >
+              Execute Rotation
+            </button>
+
+            <button
+              v-if="contractState.signerRotationProposal.proposer === connectedAddress"
+              @click="handleCancelSignerRotation"
+              class="btn-secondary"
+              :disabled="isSubmitting"
+            >
+              Cancel Proposal
+            </button>
+          </div>
+          <p class="execution-readiness">
+            {{ executionHint(reviews.signer_rotation, contractState.signerRotationProposal.approvals.length) }}
+          </p>
+        </div>
+
+        <!-- Propose a rotation -->
+        <div v-else>
           <div class="form-group">
-            <label>Ed25519 Public Key (32 bytes / 64 hex chars)</label>
+            <label>New Ed25519 Public Key (32 bytes / 64 hex chars)</label>
             <input
-              v-model="signerKeyHex"
+              v-model="signerRotationKeyHex"
               type="text"
-              placeholder="aabbcc...  (64 hex characters)"
+              placeholder="aabbcc... (64 hex characters)"
               class="input-field"
               :disabled="isSubmitting"
-              required
               maxlength="66"
             />
             <small class="hint">
-              Hex-encoded 32-byte Ed25519 public key. No 0x prefix needed.
-              Current key length: {{ signerKeyHex.replace(/^0x/, '').length }} / 64 chars
+              Hex-encoded 32-byte Ed25519 public key, no <code>0x</code> prefix.
+              Length: {{ normalizedSignerHex.length }} / 64 characters.
+            </small>
+            <small v-if="signerRotationKeyError" class="hint hint-error">
+              {{ signerRotationKeyError }}
             </small>
           </div>
-          <button
-            type="submit"
-            class="btn-primary"
-            :disabled="isSubmitting || signerKeyHex.replace(/^0x/, '').length !== 64"
-          >
-            <span v-if="isSubmitting">Processing...</span>
-            <span v-else>Set Signer Key</span>
-          </button>
-        </form>
+
+          <!-- Key review: the operator must confirm the exact key before proposing. -->
+          <div v-if="signerRotationReviewed" class="key-review">
+            <h4>Review the new signer key</h4>
+            <p class="key-review-value"><code>{{ formattedSignerKey }}</code></p>
+            <dl class="key-review-meta">
+              <dt>Public key (hex)</dt>
+              <dd>{{ normalizedSignerHex }}</dd>
+              <dt>What it controls</dt>
+              <dd>Every backend-signed mint (<code>user_mint</code>, <code>user_mint_with_token</code>).</dd>
+              <dt>Execution</dt>
+              <dd>
+                Not immediate: {{ timelockLabel }}, then an administrator must execute the rotation
+                inside the proposal's window before it expires.
+              </dd>
+            </dl>
+            <p class="hint">
+              Confirm this key out-of-band with the backend operator. A wrong key here locks out
+              every signed mint until another rotation is approved and executed.
+            </p>
+          </div>
+
+          <div class="proposal-actions">
+            <button
+              v-if="!signerRotationReviewed"
+              type="button"
+              class="btn-secondary"
+              :disabled="isSubmitting || !isValidSignerKey"
+              @click="signerRotationReviewed = true"
+            >
+              Review Key
+            </button>
+            <template v-else>
+              <button
+                type="button"
+                class="btn-danger"
+                :disabled="isSubmitting"
+                @click="handleProposeSignerRotation"
+              >
+                Propose Rotation
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                :disabled="isSubmitting"
+                @click="resetSignerRotationForm"
+              >
+                Edit Key
+              </button>
+            </template>
+          </div>
+        </div>
       </div>
 
       <!-- ─── MULTI-SIG: UNPAUSE ────────────────────────────────────────────── -->
@@ -243,12 +343,18 @@
             <li v-for="a in contractState.unpauseProposal.approvals" :key="a">{{ a }}</li>
           </ul>
 
+          <ProposalReviewPanel
+            v-if="reviews.unpause"
+            :review="reviews.unpause"
+            :now-seconds="nowSeconds"
+          />
+
           <div class="proposal-actions">
             <button
               v-if="!contractState.unpauseProposal.approvals.includes(connectedAddress)"
               @click="handleApproveUnpause"
               class="btn-primary"
-              :disabled="isSubmitting"
+              :disabled="isSubmitting || isWindowClosed(reviews.unpause)"
             >
               Approve Unpause
             </button>
@@ -282,10 +388,12 @@
       </div>
 
       <!-- ─── MULTI-SIG: UPGRADE ────────────────────────────────────────────── -->
-      <div class="section-card">
+      <div class="section-card section-danger">
         <h2>Multi-sig: Contract Upgrade</h2>
         <p class="description">
-          Upgrading the contract WASM requires {{ contractState.threshold }} admin approval(s).
+          Upgrading the contract WASM requires {{ contractState.threshold }} admin approval(s), then an
+          explicit execution after the timelock. Reaching the threshold does not replace the code by
+          itself.
         </p>
 
         <!-- Active proposal -->
@@ -295,22 +403,37 @@
           <p><strong>Proposer:</strong> {{ contractState.upgradeProposal.proposer }}</p>
           <p>
             <strong>Approvals:</strong>
-            {{ contractState.upgradeProposal.approvals.length }} / {{ contractState.threshold }}
+            {{ contractState.upgradeProposal.approvals.length }} /
+            {{ contractState.upgradeProposal.thresholdSnapshot ?? contractState.threshold }}
           </p>
           <ul class="address-list">
             <li v-for="a in contractState.upgradeProposal.approvals" :key="a">{{ a }}</li>
           </ul>
+
+          <ProposalReviewPanel
+            v-if="reviews.upgrade"
+            :review="reviews.upgrade"
+            :now-seconds="nowSeconds"
+          />
 
           <div class="proposal-actions">
             <button
               v-if="!contractState.upgradeProposal.approvals.includes(connectedAddress)"
               @click="handleApproveUpgrade"
               class="btn-primary"
-              :disabled="isSubmitting"
+              :disabled="isSubmitting || isWindowClosed(reviews.upgrade)"
             >
               Approve Upgrade
             </button>
             <span v-else class="already-approved">You have already approved</span>
+
+            <button
+              @click="handleExecuteUpgrade"
+              class="btn-danger"
+              :disabled="isSubmitting || !canExecute(reviews.upgrade, contractState.upgradeProposal.approvals.length)"
+            >
+              Execute Upgrade
+            </button>
 
             <button
               v-if="contractState.upgradeProposal.proposer === connectedAddress"
@@ -321,6 +444,9 @@
               Cancel Proposal
             </button>
           </div>
+          <p class="execution-readiness">
+            {{ executionHint(reviews.upgrade, contractState.upgradeProposal.approvals.length) }}
+          </p>
         </div>
 
         <!-- Propose new upgrade -->
@@ -339,13 +465,25 @@
               />
               <small class="hint">
                 Hex-encoded SHA-256 hash of the new contract WASM, as returned by
-                <code>soroban contract install</code>.
+                <code>stellar contract install</code>. Compare it against the hash in the release
+                you validated: this hash is what the approval authorizes.
               </small>
+            </div>
+            <div v-if="normalizedWasmHash.length === 64" class="key-review">
+              <h4>Review the WASM hash</h4>
+              <p class="key-review-value"><code>{{ normalizedWasmHash }}</code></p>
+              <dl class="key-review-meta">
+                <dt>Execution</dt>
+                <dd>
+                  Not immediate: {{ timelockLabel }}, then an administrator must execute the upgrade
+                  inside the proposal's window before it expires.
+                </dd>
+              </dl>
             </div>
             <button
               type="submit"
-              class="btn-primary"
-              :disabled="isSubmitting || upgradeWasmHash.replace(/^0x/, '').length !== 64"
+              class="btn-danger"
+              :disabled="isSubmitting || normalizedWasmHash.length !== 64"
             >
               Propose Upgrade
             </button>
@@ -376,12 +514,18 @@
             <li v-for="a in contractState.adminProposal.approvals" :key="a">{{ a }}</li>
           </ul>
 
+          <ProposalReviewPanel
+            v-if="reviews.admin"
+            :review="reviews.admin"
+            :now-seconds="nowSeconds"
+          />
+
           <div class="proposal-actions">
             <button
               v-if="!contractState.adminProposal.approvals.includes(connectedAddress)"
               @click="handleApproveAdminProposal"
               class="btn-primary"
-              :disabled="isSubmitting"
+              :disabled="isSubmitting || isWindowClosed(reviews.admin)"
             >
               Approve
             </button>
@@ -456,12 +600,18 @@
             <li v-for="a in contractState.thresholdProposal.approvals" :key="a">{{ a }}</li>
           </ul>
 
+          <ProposalReviewPanel
+            v-if="reviews.threshold"
+            :review="reviews.threshold"
+            :now-seconds="nowSeconds"
+          />
+
           <div class="proposal-actions">
             <button
               v-if="!contractState.thresholdProposal.approvals.includes(connectedAddress)"
               @click="handleApproveThresholdProposal"
               class="btn-primary"
-              :disabled="isSubmitting"
+              :disabled="isSubmitting || isWindowClosed(reviews.threshold)"
             >
               Approve
             </button>
@@ -558,12 +708,18 @@
             <li v-for="a in contractState.freezeProposal.approvals" :key="a">{{ a }}</li>
           </ul>
 
+          <ProposalReviewPanel
+            v-if="reviews.freeze"
+            :review="reviews.freeze"
+            :now-seconds="nowSeconds"
+          />
+
           <div class="proposal-actions">
             <button
               v-if="!contractState.freezeProposal.approvals.includes(connectedAddress)"
               @click="handleApproveFreezeProposal"
               class="btn-primary"
-              :disabled="isSubmitting"
+              :disabled="isSubmitting || isWindowClosed(reviews.freeze)"
             >
               Approve
             </button>
@@ -646,12 +802,18 @@
             <li v-for="a in contractState.seizureProposal.approvals" :key="a">{{ a }}</li>
           </ul>
 
+          <ProposalReviewPanel
+            v-if="reviews.seizure"
+            :review="reviews.seizure"
+            :now-seconds="nowSeconds"
+          />
+
           <div class="proposal-actions">
             <button
               v-if="!contractState.seizureProposal.approvals.includes(connectedAddress)"
               @click="handleApproveSeizure"
               class="btn-danger"
-              :disabled="isSubmitting"
+              :disabled="isSubmitting || isWindowClosed(reviews.seizure)"
             >
               Approve Seizure
             </button>
@@ -719,14 +881,299 @@
         </div>
       </div>
 
+      <!-- ─── MULTI-SIG: COMPLIANCE REGISTRY ────────────────────────────────── -->
+      <div class="section-card section-danger">
+        <h2>Multi-sig: Compliance Registry</h2>
+        <p class="description">
+          The registry decides who may hold or receive tokens: <code>transfer</code>,
+          <code>transfer_from</code> and both mint paths are denied unless it reports the account
+          as compliant, and they are denied when no registry is configured. Replacing it needs
+          {{ contractState.threshold }} admin approval(s), and the change is applied on-chain as
+          soon as the threshold is reached — there is no separate execute step.
+        </p>
+
+        <div class="registry-status-block">
+          <span class="state-label">Current registry</span>
+          <ComplianceRegistryStatus :registry="contractState.complianceRegistry" />
+        </div>
+
+        <!-- Active proposal -->
+        <div v-if="contractState.complianceProposal" class="proposal-box">
+          <h3>Active Compliance Registry Proposal</h3>
+          <p><strong>New registry:</strong> <code>{{ contractState.complianceProposal.newRegistry }}</code></p>
+          <p><strong>Proposer:</strong> {{ contractState.complianceProposal.proposer }}</p>
+          <p>
+            <strong>Approvals:</strong>
+            {{ contractState.complianceProposal.approvals.length }} /
+            {{ contractState.complianceProposal.thresholdSnapshot ?? contractState.threshold }}
+          </p>
+          <ul class="address-list">
+            <li v-for="a in contractState.complianceProposal.approvals" :key="a">{{ a }}</li>
+          </ul>
+
+          <ProposalReviewPanel
+            v-if="reviews.compliance_registry"
+            :review="reviews.compliance_registry"
+            :now-seconds="nowSeconds"
+          />
+
+          <div class="proposal-actions">
+            <button
+              v-if="!contractState.complianceProposal.approvals.includes(connectedAddress)"
+              @click="handleApproveComplianceRegistry"
+              class="btn-danger"
+              :disabled="isSubmitting"
+            >
+              Approve Registry Change
+            </button>
+            <span v-else class="already-approved">You have already approved</span>
+
+            <button
+              v-if="contractState.complianceProposal.proposer === connectedAddress"
+              @click="handleCancelComplianceRegistry"
+              class="btn-secondary"
+              :disabled="isSubmitting"
+            >
+              Cancel Proposal
+            </button>
+          </div>
+          <p class="execution-readiness">
+            The change is applied on-chain as soon as
+            {{ contractState.complianceProposal.thresholdSnapshot ?? contractState.threshold }}
+            approval(s) are recorded; the last approval both signs and applies it. Every approval
+            is bound to the proposal digest, so a substituted proposal is rejected.
+          </p>
+        </div>
+
+        <!-- Propose a change -->
+        <div v-else>
+          <div class="form-group">
+            <label>New Compliant-ID registry contract address</label>
+            <input
+              v-model="complianceRegistryAddress"
+              type="text"
+              placeholder="C... (56 characters)"
+              class="input-field"
+              :disabled="isSubmitting"
+              maxlength="56"
+            />
+            <small class="hint">
+              Must be a contract (<code>C…</code>) that answers
+              <code>is_compliant(account, min_level)</code>. The contract probes it before accepting
+              the proposal, so an unreadable address is rejected on purpose.
+            </small>
+            <small v-if="complianceRegistryAddressError" class="hint hint-error">
+              {{ complianceRegistryAddressError }}
+            </small>
+          </div>
+
+          <!-- Address review: a wrong registry denies movement for every holder. -->
+          <div v-if="complianceRegistryReviewed" class="key-review">
+            <h4>Review the new registry</h4>
+            <p class="key-review-value"><code>{{ complianceRegistryAddress }}</code></p>
+            <dl class="key-review-meta">
+              <dt>What it controls</dt>
+              <dd>
+                Every <code>transfer</code>, <code>transfer_from</code> and mint: movement is denied
+                unless this registry reports the holder as compliant.
+              </dd>
+              <dt>Effect of a wrong address</dt>
+              <dd>
+                Movement is denied for every holder until another registry change reaches the
+                threshold.
+              </dd>
+              <dt>Execution</dt>
+              <dd>
+                Immediate on approval:
+                {{ contractState.threshold }}-of-{{ contractState.admins.length }} approvals apply
+                the change. There is no execute step and no timelock.
+              </dd>
+            </dl>
+          </div>
+
+          <div class="proposal-actions">
+            <button
+              v-if="!complianceRegistryReviewed"
+              type="button"
+              class="btn-secondary"
+              :disabled="isSubmitting || !isValidComplianceRegistryAddress"
+              @click="complianceRegistryReviewed = true"
+            >
+              Review Address
+            </button>
+            <template v-else>
+              <button
+                type="button"
+                class="btn-danger"
+                :disabled="isSubmitting"
+                @click="handleProposeComplianceRegistry"
+              >
+                Propose Registry Change
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                :disabled="isSubmitting"
+                @click="resetComplianceRegistryForm"
+              >
+                Edit Address
+              </button>
+            </template>
+          </div>
+        </div>
+      </div>
+
+      <!-- ─── MULTI-SIG: RECOVERY (burn during pause, sweep residue) ─────────── -->
+      <div class="section-card section-danger">
+        <h2>Multi-sig: Recovery (Burn / Sweep)</h2>
+        <p class="description">
+          The only value-moving path available while the token is paused, and the only way to burn
+          during a pause. Needs {{ contractState.threshold }} admin approval(s) and an explicit
+          execution. The contract sets no timelock or expiry on recovery: it becomes executable as
+          soon as the threshold is met.
+        </p>
+
+        <!-- Active proposal -->
+        <div v-if="contractState.recoveryProposal" class="proposal-box">
+          <h3>
+            Active Recovery Proposal:
+            {{ contractState.recoveryProposal.kind === 'sweep' ? 'Sweep residue' : 'Burn' }}
+          </h3>
+          <p>
+            <strong>{{ contractState.recoveryProposal.kind === 'sweep' ? 'Destination' : 'Burn from' }}:</strong>
+            {{ contractState.recoveryProposal.target }}
+          </p>
+          <p><strong>Amount (raw):</strong> {{ contractState.recoveryProposal.amount }}</p>
+          <p><strong>Proposer:</strong> {{ contractState.recoveryProposal.proposer }}</p>
+          <p>
+            <strong>Approvals:</strong>
+            {{ contractState.recoveryProposal.approvals.length }} /
+            {{ contractState.recoveryProposal.thresholdSnapshot ?? contractState.threshold }}
+          </p>
+          <ul class="address-list">
+            <li v-for="a in contractState.recoveryProposal.approvals" :key="a">{{ a }}</li>
+          </ul>
+
+          <ProposalReviewPanel
+            v-if="reviews.recovery"
+            :review="reviews.recovery"
+            :now-seconds="nowSeconds"
+          />
+
+          <div class="proposal-actions">
+            <button
+              v-if="!contractState.recoveryProposal.approvals.includes(connectedAddress)"
+              @click="handleApproveRecovery"
+              class="btn-danger"
+              :disabled="isSubmitting || isWindowClosed(reviews.recovery)"
+            >
+              Approve Recovery
+            </button>
+            <span v-else class="already-approved">You have already approved</span>
+
+            <button
+              @click="handleExecuteRecovery"
+              class="btn-danger"
+              :disabled="isSubmitting || !canExecute(reviews.recovery, contractState.recoveryProposal.approvals.length)"
+            >
+              Execute Recovery
+            </button>
+
+            <button
+              v-if="contractState.recoveryProposal.proposer === connectedAddress"
+              @click="handleCancelRecovery"
+              class="btn-secondary"
+              :disabled="isSubmitting"
+            >
+              Cancel Proposal
+            </button>
+          </div>
+          <p class="execution-readiness">
+            {{ executionHint(reviews.recovery, contractState.recoveryProposal.approvals.length) }}
+          </p>
+        </div>
+
+        <!-- Propose a recovery action -->
+        <div v-else>
+          <div class="tab-bar">
+            <button
+              :class="recoveryTab === 'burn' ? 'tab-active' : 'tab'"
+              @click="recoveryTab = 'burn'"
+            >Burn</button>
+            <button
+              :class="recoveryTab === 'sweep' ? 'tab-active' : 'tab'"
+              @click="recoveryTab = 'sweep'"
+            >Sweep residue</button>
+          </div>
+
+          <form @submit.prevent="recoveryTab === 'burn' ? handleProposeRecoveryBurn() : handleProposeSweep()" class="operation-form">
+            <div class="form-group">
+              <label>{{ recoveryTab === 'burn' ? 'Account to burn from' : 'Sweep destination' }}</label>
+              <input
+                v-model="recoveryTargetAddress"
+                type="text"
+                placeholder="GABC..."
+                class="input-field"
+                :disabled="isSubmitting"
+                required
+              />
+              <small class="hint" v-if="recoveryTab === 'burn'">
+                Tokens are burned from this balance and total supply drops by the same amount.
+              </small>
+              <small class="hint" v-else>
+                Moves tokens accidentally sent to the token contract itself. Cannot be the token contract.
+              </small>
+            </div>
+            <div class="form-group">
+              <label>Amount</label>
+              <input
+                v-model="recoveryAmount"
+                type="number"
+                min="0"
+                step="any"
+                placeholder="100.0"
+                class="input-field"
+                :disabled="isSubmitting"
+                required
+              />
+              <small class="hint">Display units (e.g. 100 = 100 tokens). Must be positive.</small>
+            </div>
+            <button
+              type="submit"
+              class="btn-danger"
+              :disabled="isSubmitting || !isValidStellarAddress(recoveryTargetAddress) || !recoveryAmount"
+            >
+              <span v-if="recoveryTab === 'burn'">Propose Burn</span>
+              <span v-else>Propose Sweep</span>
+            </button>
+          </form>
+        </div>
+      </div>
+
     </div><!-- end .content -->
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { logger } from '@/services/logger'
 import { lunarxyAdminService } from '@/services/stellar/LunarxyAdminService'
 import type { LunarxyContractState } from '@/services/stellar/StellarTypes'
+import ProposalReviewPanel from './ProposalReviewPanel.vue'
+import ComplianceRegistryStatus from './ComplianceRegistryStatus.vue'
+import {
+  buildProposalReview,
+  buildProposalReviews,
+  describeExecutionReadiness,
+  describeProposalWindow,
+  describeReview,
+  formatDuration,
+  proposalApprovalCount,
+  verifyProposalReview,
+  type GuardVerdict,
+  type ProposalReview,
+} from '@/services/stellar/proposalReview'
+import type { ProposalKind } from '@/services/stellar/proposalDigest'
 
 // ─── Props ─────────────────────────────────────────────────────────────────────
 
@@ -746,10 +1193,31 @@ const successMessage  = ref('')
 const errorMessage    = ref('')
 const connectedAddress = ref('')
 
-// Form fields — single-admin
-const mintTo       = ref('')
-const mintAmount   = ref<number | null>(null)
-const signerKeyHex = ref('')
+// ─── Governance review state ───────────────────────────────────────────────────
+//
+// `reviews` holds what the administrator is currently shown. Before signing, the
+// console re-reads the proposal and compares that fresh review with this one, so
+// a proposal that changed after it was displayed can never be approved.
+
+const REVIEWED_KINDS: ProposalKind[] = [
+  'upgrade',
+  'admin',
+  'threshold',
+  'unpause',
+  'freeze',
+  'seizure',
+  'signer_rotation',
+  'recovery',
+  'compliance_registry',
+]
+
+const reviews = reactive<Partial<Record<ProposalKind, ProposalReview>>>({})
+const nowSeconds = ref(Math.floor(Date.now() / 1000))
+let clock: ReturnType<typeof setInterval> | null = null
+
+// Form fields — multi-sig signer rotation
+const signerRotationKeyHex = ref('')
+const signerRotationReviewed = ref(false)
 
 // Form fields — multi-sig upgrade
 const upgradeWasmHash = ref('')
@@ -770,6 +1238,15 @@ const seizureTargetAddress      = ref('')
 const seizureDestinationAddress = ref('')
 const seizureAmount             = ref<number | null>(null)
 
+// Form fields — recovery (burn / sweep)
+const recoveryTab           = ref<'burn' | 'sweep'>('burn')
+const recoveryTargetAddress = ref('')
+const recoveryAmount        = ref<number | null>(null)
+
+// Form fields — compliance registry change
+const complianceRegistryAddress = ref('')
+const complianceRegistryReviewed = ref(false)
+
 // Frozen check
 const frozenCheckAddress = ref('')
 const frozenCheckResult  = ref<boolean | null>(null)
@@ -786,12 +1263,22 @@ const contractState = reactive<LunarxyContractState>({
   unpauseProposal: null,
   freezeProposal: null,
   seizureProposal: null,
+  paymentTokenProposal: null,
+  signerRotationProposal: null,
+  recoveryProposal: null,
+  complianceProposal: null,
+  signerKey: null,
+  governanceTimelock: null,
+  complianceRegistry: { status: 'unavailable' },
 })
 
 // ─── Mount ─────────────────────────────────────────────────────────────────────
 
 onMounted(async () => {
   lunarxyAdminService.initialize()
+  clock = setInterval(() => {
+    nowSeconds.value = Math.floor(Date.now() / 1000)
+  }, 1000)
   lunarxyAdminService.setContractId(props.contractId)
   try {
     const connection = await lunarxyAdminService.checkWalletConnection()
@@ -801,8 +1288,13 @@ onMounted(async () => {
       await loadContractState()
     }
   } catch (err) {
-    console.debug('No existing Freighter connection', err)
+    logger.debug('wallet.connection.absent', err)
   }
+})
+
+onUnmounted(() => {
+  if (clock) clearInterval(clock)
+  clock = null
 })
 
 // Re-scope and reload when the selected invest changes, so no state from the
@@ -819,7 +1311,15 @@ const resetContractState = () => {
     unpauseProposal: null,
     freezeProposal: null,
     seizureProposal: null,
+    paymentTokenProposal: null,
+    signerRotationProposal: null,
+    recoveryProposal: null,
+    complianceProposal: null,
+    signerKey: null,
+    governanceTimelock: null,
+    complianceRegistry: { status: 'unavailable' },
   })
+  for (const kind of REVIEWED_KINDS) delete reviews[kind]
 }
 
 watch(
@@ -866,9 +1366,10 @@ const loadContractState = async () => {
   try {
     const state = await lunarxyAdminService.getContractState()
     Object.assign(contractState, state)
+    refreshReviews(state)
     newThreshold.value = state.threshold || 1
   } catch (err: any) {
-    console.error('Error loading contract state:', err)
+    logger.error('governance.state.load_failed', err)
     errorMessage.value = 'Failed to load contract state: ' + (err.message ?? err)
   } finally {
     isLoadingState.value = false
@@ -886,6 +1387,90 @@ const isValidStellarAddress = (addr: string): boolean => {
   return /^G[A-Z2-7]{55}$/.test(addr)
 }
 
+const abbreviateHex = (hex: string): string => {
+  if (!hex || hex.length <= 20) return hex
+  return hex.slice(0, 10) + '…' + hex.slice(-8)
+}
+
+// ─── Signer rotation form ─────────────────────────────────────────────────────
+
+const normalizedSignerHex = computed(() => signerRotationKeyHex.value.replace(/^0x/, '').toLowerCase())
+
+const signerRotationKeyError = computed(() => {
+  const hex = normalizedSignerHex.value
+  if (!hex) return ''
+  if (!/^[0-9a-f]*$/.test(hex)) return 'Only hexadecimal characters (0-9, a-f) are allowed.'
+  if (hex.length !== 64) return `A key is 32 bytes: ${hex.length} of 64 characters entered.`
+  if (/^0+$/.test(hex)) return 'The all-zero key is not a valid Ed25519 public key; the contract rejects it.'
+  return ''
+})
+
+const isValidSignerKey = computed(() => normalizedSignerHex.value.length === 64 && !signerRotationKeyError.value)
+
+/** Grouped in 8-character blocks so a mistyped character is visible on review. */
+const formattedSignerKey = computed(() =>
+  (normalizedSignerHex.value.match(/.{1,8}/g) ?? []).join(' '),
+)
+
+/** Any edit invalidates the review: the operator must review the key they propose. */
+watch(signerRotationKeyHex, () => {
+  signerRotationReviewed.value = false
+})
+
+const resetSignerRotationForm = () => {
+  signerRotationKeyHex.value = ''
+  signerRotationReviewed.value = false
+}
+
+// ─── Compliance registry form ────────────────────────────────────────────────
+
+const complianceRegistryAddressError = computed(() => {
+  const address = complianceRegistryAddress.value.trim()
+  if (!address) return ''
+  if (/^G/.test(address)) {
+    return 'That is an account address. The registry must be a contract (C…): the token calls is_compliant on it.'
+  }
+  if (!/^[A-Z2-7]+$/.test(address)) return 'Only base32 characters (A-Z, 2-7) are allowed.'
+  if (address.length !== 56) return `A Stellar address is 56 characters: ${address.length} of 56 entered.`
+  if (!/^C[A-Z2-7]{55}$/.test(address)) return 'The address must be a contract (C…).'
+  return ''
+})
+
+const isValidComplianceRegistryAddress = computed(
+  () => complianceRegistryAddressError.value === '' && complianceRegistryAddress.value.trim().length === 56,
+)
+
+/** Any edit invalidates the review: the operator must review the address they propose. */
+watch(complianceRegistryAddress, () => {
+  complianceRegistryReviewed.value = false
+})
+
+const resetComplianceRegistryForm = () => {
+  complianceRegistryAddress.value = ''
+  complianceRegistryReviewed.value = false
+}
+
+const normalizedWasmHash = computed(() => upgradeWasmHash.value.replace(/^0x/, '').toLowerCase())
+
+/** Human phrasing of the contract's governance timelock, when it reports one. */
+const timelockLabel = computed(() => {
+  const timelock = contractState.governanceTimelock
+  if (timelock === null || timelock === undefined) return 'after the governance timelock elapses'
+  return `after a ${formatDuration(timelock)} timelock`
+})
+
+// ─── Execution readiness ──────────────────────────────────────────────────────
+
+/** True when the proposal is approved and inside its execution window. */
+const canExecute = (review: ProposalReview | undefined, approvals: number): boolean =>
+  !!review && describeExecutionReadiness(review, approvals, nowSeconds.value).ok
+
+/** Why execution is or is not available, shown under the execute button. */
+const executionHint = (review: ProposalReview | undefined, approvals: number): string => {
+  if (!review) return ''
+  return describeExecutionReadiness(review, approvals, nowSeconds.value).message
+}
+
 const handleSuccess = async (message: string) => {
   isSubmitting.value = false
   isProcessingTx.value = false
@@ -898,24 +1483,167 @@ const handleError = (err: any) => {
   isSubmitting.value = false
   isProcessingTx.value = false
   errorMessage.value = err?.message ?? String(err)
-  console.error(err)
+  logger.error('governance.action.failed', err)
 }
 
-// ─── Single-admin: Mint ────────────────────────────────────────────────────────
+// ─── Governance review helpers ─────────────────────────────────────────────────
 
-const handleMint = async () => {
-  if (!mintAmount.value || mintAmount.value <= 0) return
+/** Replace the displayed reviews with those of a fresh state snapshot. */
+const refreshReviews = (state: LunarxyContractState) => {
+  const next = buildProposalReviews(state)
+  for (const kind of REVIEWED_KINDS) {
+    const review = next[kind]
+    if (review) reviews[kind] = review
+    else delete reviews[kind]
+  }
+}
+
+/** True when the proposal can no longer be acted on (expired, when it has an expiry). */
+const isWindowClosed = (review?: ProposalReview): boolean =>
+  !!review && describeProposalWindow(review, nowSeconds.value).state === 'expired'
+
+const formatGuardFailure = (verdict: GuardVerdict): string => {
+  const lines = [verdict.message ?? 'Approval blocked.']
+  if (verdict.differences.length > 0) {
+    lines.push('Differences from what was displayed:')
+    for (const diff of verdict.differences) {
+      lines.push(`· ${diff.label}: displayed "${diff.reviewed}" — now "${diff.fresh}"`)
+    }
+    lines.push('Review the values shown now and approve again if they are correct.')
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Approve a proposal, fail-closed.
+ *
+ * 1. Re-read the proposal from the contract right now.
+ * 2. Compare it with the review the administrator is looking at; abort on any
+ *    difference, on an expired proposal, or when the contract does not return a
+ *    digest to bind the approval to.
+ * 3. Ask for an explicit confirmation listing the exact values and the hash.
+ * 4. Sign, passing that hash, so the contract rejects it if anything changed.
+ */
+const signProposalApproval = async (
+  kind: ProposalKind,
+  label: string,
+  sign: (digest: string) => Promise<{ txHash: string; success: boolean; errorMessage?: string }>,
+) => {
   errorMessage.value = ''
   successMessage.value = ''
   isSubmitting.value = true
   isProcessingTx.value = true
-  processingMessage.value = 'Minting tokens — please confirm in Freighter...'
+  processingMessage.value = `Re-reading the ${label} proposal from the contract...`
+
   try {
-    const result = await lunarxyAdminService.mint(connectedAddress.value, mintTo.value, mintAmount.value)
+    const freshState = await lunarxyAdminService.getContractState()
+    const fresh = buildProposalReview(freshState, kind)
+
+    const verdict = verifyProposalReview({
+      reviewed: reviews[kind] ?? null,
+      fresh,
+      nowSeconds: Math.floor(Date.now() / 1000),
+    })
+
+    if (!verdict.ok || !fresh) {
+      Object.assign(contractState, freshState)
+      refreshReviews(freshState)
+      throw new Error(formatGuardFailure(verdict))
+    }
+
+    const confirmed = confirm(
+      `Approve this ${label} proposal?\n\n` +
+        `${describeReview(fresh)}\n\n` +
+        'Your approval is cryptographically bound to the proposal hash above.',
+    )
+    if (!confirmed) {
+      isSubmitting.value = false
+      isProcessingTx.value = false
+      processingMessage.value = ''
+      return
+    }
+
+    Object.assign(contractState, freshState)
+    refreshReviews(freshState)
+
+    processingMessage.value = `Approving ${label} — please confirm in Freighter...`
+    const result = await sign(fresh.digest)
     if (!result.success) throw new Error(result.errorMessage)
-    mintTo.value = ''
-    mintAmount.value = null
-    await handleSuccess(`Minted successfully. TX: ${result.txHash}`)
+    await handleSuccess(`${label} proposal approved. TX: ${result.txHash}`)
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+// ─── Multi-sig: execute ───────────────────────────────────────────────────────
+
+/**
+ * Execute an approved proposal, fail-closed.
+ *
+ * Same re-read and digest comparison as an approval (the contract binds
+ * execution to the digest too), plus the execution precondition check so the
+ * operator sees *why* the button is available: approvals reached, and for the
+ * timelocked kinds, inside `[execute_after, expires_at]`. Nothing is signed
+ * when any of it does not hold.
+ */
+const signProposalExecution = async (
+  kind: ProposalKind,
+  label: string,
+  sign: (digest: string) => Promise<{ txHash: string; success: boolean; errorMessage?: string }>,
+) => {
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = `Re-reading the ${label} proposal from the contract...`
+
+  try {
+    const freshState = await lunarxyAdminService.getContractState()
+    const fresh = buildProposalReview(freshState, kind)
+    const now = Math.floor(Date.now() / 1000)
+
+    const verdict = verifyProposalReview({
+      reviewed: reviews[kind] ?? null,
+      fresh,
+      nowSeconds: now,
+    })
+
+    if (!verdict.ok || !fresh) {
+      Object.assign(contractState, freshState)
+      refreshReviews(freshState)
+      throw new Error(formatGuardFailure(verdict))
+    }
+
+    const approvals = proposalApprovalCount(freshState, kind)
+    const readiness = describeExecutionReadiness(fresh, approvals, now)
+    if (!readiness.ok) {
+      Object.assign(contractState, freshState)
+      refreshReviews(freshState)
+      throw new Error(`Execution is not available yet. ${readiness.message}`)
+    }
+
+    const window = describeProposalWindow(fresh, now)
+    const confirmed = confirm(
+      `Execute this ${label} proposal now? This takes effect on-chain immediately.\n\n` +
+        `${describeReview(fresh)}\n\n` +
+        `Window: ${window.label}\n` +
+        `${readiness.message}\n\n` +
+        'Your execution is bound to the proposal hash above.',
+    )
+    if (!confirmed) {
+      isSubmitting.value = false
+      isProcessingTx.value = false
+      processingMessage.value = ''
+      return
+    }
+
+    Object.assign(contractState, freshState)
+    refreshReviews(freshState)
+
+    processingMessage.value = `Executing ${label} — please confirm in Freighter...`
+    const result = await sign(fresh.digest)
+    if (!result.success) throw new Error(result.errorMessage)
+    await handleSuccess(`${label} executed. TX: ${result.txHash}`)
   } catch (err) {
     handleError(err)
   }
@@ -939,19 +1667,50 @@ const handlePause = async () => {
   }
 }
 
-// ─── Single-admin: Set Signer Key ──────────────────────────────────────────────
+// ─── Multi-sig: Signer key rotation ───────────────────────────────────────────
 
-const handleSetSignerKey = async () => {
+const handleProposeSignerRotation = async () => {
+  if (!isValidSignerKey.value) return
   errorMessage.value = ''
   successMessage.value = ''
   isSubmitting.value = true
   isProcessingTx.value = true
-  processingMessage.value = 'Setting signer key — please confirm in Freighter...'
+  processingMessage.value = 'Proposing signer key rotation — please confirm in Freighter...'
   try {
-    const result = await lunarxyAdminService.setSignerKey(connectedAddress.value, signerKeyHex.value)
+    const newKey = normalizedSignerHex.value
+    const result = await lunarxyAdminService.proposeSignerRotation(connectedAddress.value, newKey)
     if (!result.success) throw new Error(result.errorMessage)
-    signerKeyHex.value = ''
-    await handleSuccess(`Signer key updated. TX: ${result.txHash}`)
+    resetSignerRotationForm()
+    await handleSuccess(
+      `Signer rotation proposed for key ${abbreviateHex(newKey)}. ` +
+        `It needs ${contractState.threshold} approval(s), the timelock, and an explicit execution. ` +
+        `TX: ${result.txHash}`,
+    )
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+const handleApproveSignerRotation = () =>
+  signProposalApproval('signer_rotation', 'signer rotation', digest =>
+    lunarxyAdminService.approveSignerRotation(connectedAddress.value, digest),
+  )
+
+const handleExecuteSignerRotation = () =>
+  signProposalExecution('signer_rotation', 'signer rotation', digest =>
+    lunarxyAdminService.executeSignerRotation(connectedAddress.value, digest),
+  )
+
+const handleCancelSignerRotation = async () => {
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = 'Cancelling signer rotation proposal — please confirm in Freighter...'
+  try {
+    const result = await lunarxyAdminService.cancelSignerRotation(connectedAddress.value)
+    if (!result.success) throw new Error(result.errorMessage)
+    await handleSuccess(`Signer rotation proposal cancelled. TX: ${result.txHash}`)
   } catch (err) {
     handleError(err)
   }
@@ -974,20 +1733,10 @@ const handleProposeUnpause = async () => {
   }
 }
 
-const handleApproveUnpause = async () => {
-  errorMessage.value = ''
-  successMessage.value = ''
-  isSubmitting.value = true
-  isProcessingTx.value = true
-  processingMessage.value = 'Approving unpause — please confirm in Freighter...'
-  try {
-    const result = await lunarxyAdminService.approveUnpause(connectedAddress.value)
-    if (!result.success) throw new Error(result.errorMessage)
-    await handleSuccess(`Unpause approved. TX: ${result.txHash}`)
-  } catch (err) {
-    handleError(err)
-  }
-}
+const handleApproveUnpause = () =>
+  signProposalApproval('unpause', 'unpause', digest =>
+    lunarxyAdminService.approveUnpause(connectedAddress.value, digest),
+  )
 
 const handleCancelUnpause = async () => {
   errorMessage.value = ''
@@ -1022,20 +1771,15 @@ const handleProposeUpgrade = async () => {
   }
 }
 
-const handleApproveUpgrade = async () => {
-  errorMessage.value = ''
-  successMessage.value = ''
-  isSubmitting.value = true
-  isProcessingTx.value = true
-  processingMessage.value = 'Approving upgrade — please confirm in Freighter...'
-  try {
-    const result = await lunarxyAdminService.approveUpgrade(connectedAddress.value)
-    if (!result.success) throw new Error(result.errorMessage)
-    await handleSuccess(`Upgrade approved. TX: ${result.txHash}`)
-  } catch (err) {
-    handleError(err)
-  }
-}
+const handleApproveUpgrade = () =>
+  signProposalApproval('upgrade', 'upgrade', digest =>
+    lunarxyAdminService.approveUpgrade(connectedAddress.value, digest),
+  )
+
+const handleExecuteUpgrade = () =>
+  signProposalExecution('upgrade', 'upgrade', digest =>
+    lunarxyAdminService.executeUpgrade(connectedAddress.value, digest),
+  )
 
 const handleCancelUpgrade = async () => {
   errorMessage.value = ''
@@ -1086,20 +1830,10 @@ const handleProposeRemoveAdmin = async () => {
   }
 }
 
-const handleApproveAdminProposal = async () => {
-  errorMessage.value = ''
-  successMessage.value = ''
-  isSubmitting.value = true
-  isProcessingTx.value = true
-  processingMessage.value = 'Approving admin proposal — please confirm in Freighter...'
-  try {
-    const result = await lunarxyAdminService.approveAdminProposal(connectedAddress.value)
-    if (!result.success) throw new Error(result.errorMessage)
-    await handleSuccess(`Admin proposal approved. TX: ${result.txHash}`)
-  } catch (err) {
-    handleError(err)
-  }
-}
+const handleApproveAdminProposal = () =>
+  signProposalApproval('admin', 'admin', digest =>
+    lunarxyAdminService.approveAdminProposal(connectedAddress.value, digest),
+  )
 
 const handleCancelAdminProposal = async () => {
   errorMessage.value = ''
@@ -1133,20 +1867,10 @@ const handleProposeChangeThreshold = async () => {
   }
 }
 
-const handleApproveThresholdProposal = async () => {
-  errorMessage.value = ''
-  successMessage.value = ''
-  isSubmitting.value = true
-  isProcessingTx.value = true
-  processingMessage.value = 'Approving threshold proposal — please confirm in Freighter...'
-  try {
-    const result = await lunarxyAdminService.approveThresholdProposal(connectedAddress.value)
-    if (!result.success) throw new Error(result.errorMessage)
-    await handleSuccess(`Threshold proposal approved. TX: ${result.txHash}`)
-  } catch (err) {
-    handleError(err)
-  }
-}
+const handleApproveThresholdProposal = () =>
+  signProposalApproval('threshold', 'threshold', digest =>
+    lunarxyAdminService.approveThresholdProposal(connectedAddress.value, digest),
+  )
 
 const handleCancelThresholdProposal = async () => {
   errorMessage.value = ''
@@ -1237,20 +1961,10 @@ const handleProposeUnfreeze = async () => {
   }
 }
 
-const handleApproveFreezeProposal = async () => {
-  errorMessage.value = ''
-  successMessage.value = ''
-  isSubmitting.value = true
-  isProcessingTx.value = true
-  processingMessage.value = 'Approving freeze proposal — please confirm in Freighter...'
-  try {
-    const result = await lunarxyAdminService.approveFreezeProposal(connectedAddress.value)
-    if (!result.success) throw new Error(result.errorMessage)
-    await handleSuccess(`Freeze proposal approved. TX: ${result.txHash}`)
-  } catch (err) {
-    handleError(err)
-  }
-}
+const handleApproveFreezeProposal = () =>
+  signProposalApproval('freeze', 'freeze', digest =>
+    lunarxyAdminService.approveFreezeProposal(connectedAddress.value, digest),
+  )
 
 const handleCancelFreezeProposal = async () => {
   errorMessage.value = ''
@@ -1294,21 +2008,10 @@ const handleProposeSeizure = async () => {
   }
 }
 
-const handleApproveSeizure = async () => {
-  if (!confirm('Are you sure you want to approve this seizure? This action is irreversible once threshold is met.')) return
-  errorMessage.value = ''
-  successMessage.value = ''
-  isSubmitting.value = true
-  isProcessingTx.value = true
-  processingMessage.value = 'Approving seizure — please confirm in Freighter...'
-  try {
-    const result = await lunarxyAdminService.approveSeizure(connectedAddress.value)
-    if (!result.success) throw new Error(result.errorMessage)
-    await handleSuccess(`Seizure approved. TX: ${result.txHash}`)
-  } catch (err) {
-    handleError(err)
-  }
-}
+const handleApproveSeizure = () =>
+  signProposalApproval('seizure', 'seizure', digest =>
+    lunarxyAdminService.approveSeizure(connectedAddress.value, digest),
+  )
 
 const handleCancelSeizure = async () => {
   errorMessage.value = ''
@@ -1320,6 +2023,136 @@ const handleCancelSeizure = async () => {
     const result = await lunarxyAdminService.cancelSeizure(connectedAddress.value)
     if (!result.success) throw new Error(result.errorMessage)
     await handleSuccess(`Seizure proposal cancelled. TX: ${result.txHash}`)
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+// ─── Multi-sig: Compliance registry ───────────────────────────────────────────
+
+const handleProposeComplianceRegistry = async () => {
+  if (!isValidComplianceRegistryAddress.value) return
+  const newRegistry = complianceRegistryAddress.value.trim()
+  if (
+    contractState.complianceRegistry.status === 'configured' &&
+    contractState.complianceRegistry.address === newRegistry
+  ) {
+    errorMessage.value = 'That is already the configured registry: the contract rejects an unchanged address.'
+    return
+  }
+  if (!confirm(
+    `Propose this compliance registry change?\n\nNew registry: ${newRegistry}\n\n` +
+      'The registry decides whether transfers and mints are allowed. Once the approval threshold ' +
+      'is reached it is applied immediately, with no execute step.',
+  )) return
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = 'Proposing compliance registry change — please confirm in Freighter...'
+  try {
+    const result = await lunarxyAdminService.proposeComplianceRegistry(
+      connectedAddress.value,
+      newRegistry,
+    )
+    if (!result.success) throw new Error(result.errorMessage)
+    resetComplianceRegistryForm()
+    await handleSuccess(`Compliance registry change proposed. TX: ${result.txHash}`)
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+const handleApproveComplianceRegistry = () =>
+  signProposalApproval('compliance_registry', 'compliance registry', digest =>
+    lunarxyAdminService.approveComplianceRegistry(connectedAddress.value, digest),
+  )
+
+const handleCancelComplianceRegistry = async () => {
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = 'Cancelling compliance registry proposal — please confirm in Freighter...'
+  try {
+    const result = await lunarxyAdminService.cancelComplianceRegistry(connectedAddress.value)
+    if (!result.success) throw new Error(result.errorMessage)
+    await handleSuccess(`Compliance registry proposal cancelled. TX: ${result.txHash}`)
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+// ─── Multi-sig: Recovery (burn / sweep) ───────────────────────────────────────
+
+const handleProposeRecoveryBurn = async () => {
+  if (!recoveryAmount.value || recoveryAmount.value <= 0) return
+  if (!confirm(
+    'Propose a BURN under recovery? This destroys tokens from the target balance and reduces ' +
+      'total supply. It needs the full admin threshold and an explicit execution.',
+  )) return
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = 'Proposing recovery burn — please confirm in Freighter...'
+  try {
+    const result = await lunarxyAdminService.proposeRecoveryBurn(
+      connectedAddress.value,
+      recoveryTargetAddress.value,
+      recoveryAmount.value,
+    )
+    if (!result.success) throw new Error(result.errorMessage)
+    recoveryTargetAddress.value = ''
+    recoveryAmount.value = null
+    await handleSuccess(`Recovery burn proposed. TX: ${result.txHash}`)
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+const handleProposeSweep = async () => {
+  if (!recoveryAmount.value || recoveryAmount.value <= 0) return
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = 'Proposing sweep — please confirm in Freighter...'
+  try {
+    const result = await lunarxyAdminService.proposeSweep(
+      connectedAddress.value,
+      recoveryTargetAddress.value,
+      recoveryAmount.value,
+    )
+    if (!result.success) throw new Error(result.errorMessage)
+    recoveryTargetAddress.value = ''
+    recoveryAmount.value = null
+    await handleSuccess(`Sweep proposed. TX: ${result.txHash}`)
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+const handleApproveRecovery = () =>
+  signProposalApproval('recovery', 'recovery', digest =>
+    lunarxyAdminService.approveRecovery(connectedAddress.value, digest),
+  )
+
+const handleExecuteRecovery = () =>
+  signProposalExecution('recovery', 'recovery', digest =>
+    lunarxyAdminService.executeRecovery(connectedAddress.value, digest),
+  )
+
+const handleCancelRecovery = async () => {
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = 'Cancelling recovery proposal — please confirm in Freighter...'
+  try {
+    const result = await lunarxyAdminService.cancelRecovery(connectedAddress.value)
+    if (!result.success) throw new Error(result.errorMessage)
+    await handleSuccess(`Recovery proposal cancelled. TX: ${result.txHash}`)
   } catch (err) {
     handleError(err)
   }
@@ -1530,6 +2363,51 @@ const handleCancelSeizure = async () => {
 .input-field:focus { outline: none; border-color: #1565c0; }
 .input-field:disabled { background: #f5f5f5; color: #9e9e9e; }
 .hint { font-size: 0.78rem; color: #888; }
+.hint-error { color: #c62828; }
+
+/* ─── Key / WASM review ───────────────────────────────────────────────────────── */
+.key-review {
+  background: #fafafa;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  padding: 0.9rem 1rem;
+  margin: 0.75rem 0;
+}
+.key-review h4 {
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #666;
+  margin-bottom: 0.5rem;
+}
+.key-review-value {
+  font-family: monospace;
+  font-size: 0.9rem;
+  word-break: break-all;
+  margin-bottom: 0.6rem;
+}
+.key-review-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.5rem;
+}
+.key-review-meta dt { color: #666; font-size: 0.82rem; }
+.key-review-meta dd { font-size: 0.82rem; margin: 0; word-break: break-all; }
+
+.execution-readiness {
+  font-size: 0.82rem;
+  color: #555;
+  margin-top: 0.5rem;
+}
+
+/* ─── Compliance registry status ─────────────────────────────────────────────── */
+.registry-status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 1rem;
+}
 
 /* ─── Buttons ─────────────────────────────────────────────────────────────────── */
 .btn-primary {
@@ -1578,6 +2456,7 @@ const handleCancelSeizure = async () => {
   border-radius: 6px;
   margin-bottom: 1rem;
   font-size: 0.9rem;
+  white-space: pre-line;
 }
 .message.success { background: #e8f5e9; color: #2e7d32; border: 1px solid #a5d6a7; }
 .message.error   { background: #ffebee; color: #c62828; border: 1px solid #ef9a9a; }

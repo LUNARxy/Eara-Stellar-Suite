@@ -19,11 +19,13 @@ export function showAlert(title, msg, isConfirm = false, functionOK: any = null)
         const instance = M.Modal.getInstance(singleModalElem);
         const modal_alert_header = document.getElementById('modal_alert_header');
         if (modal_alert_header != null) {
-            modal_alert_header.innerHTML = title;
+            // Texto plano: los mensajes pueden incluir datos de inversores o del
+            // servidor y nunca deben interpretarse como HTML.
+            modal_alert_header.textContent = title;
         }
         const alert_text = document.getElementById('modal_alert_text');
         if (alert_text != null) {
-            alert_text.innerHTML = msg;
+            alert_text.textContent = msg;
         }
         const modal_alert_bt_cancel = document.getElementById('modal_alert_bt_cancel');
         if (modal_alert_bt_cancel != null) {
@@ -83,7 +85,7 @@ export function showAlertLoading(msg = '') {
     const singleModalElem = document.querySelector('#modal_loading');
     if (singleModalElem != null) {
         if (msg != '') {
-            document.getElementById("msg_modal_loading").innerHTML = msg
+            document.getElementById("msg_modal_loading").textContent = msg
         }
         const instance = M.Modal.getInstance(singleModalElem);
         instance.open();
@@ -472,7 +474,6 @@ export function validateCorrectFile(actualFile, self) {
                         break;
                 }
 
-                console.log(type)
                 if (type === "unknown") {
                     showAlertError(self.$t('views.Tipo de fichero no válido, tiene que ser jpg, jpeg, gif, png'), self)
                     resolve(false);
@@ -484,38 +485,6 @@ export function validateCorrectFile(actualFile, self) {
         });
     }
 }
-
-export function download_table_as_csv(table_id, separator = ',', filename = 'export_') {
-    // Select rows from table_id
-    const rows = document.querySelectorAll('table#' + table_id + ' tr');
-    // Construct csv
-    const csv = [];
-    for (let i = 0; i < rows.length; i++) {
-        const row = [], cols = rows[i].querySelectorAll('td, th');
-        for (let j = 0; j < cols.length; j++) {
-            // Clean innertext to remove multiple spaces and jumpline (break csv)
-            const aux = cols[j] as HTMLElement
-            let data = aux.innerText.replace(/(\r\n|\n|\r)/gm, '').replace(/(\s\s)/gm, ' ');
-            // Escape double-quote with double-double-quote (see https://stackoverflow.com/questions/17808511/properly-escape-a-double-quote-in-csv)
-            data = data.replace(/"/g, '""');
-            // Push escaped string
-            row.push('"' + data + '"');
-        }
-        csv.push(row.join(separator));
-    }
-    const csv_string = csv.join('\n');
-    // Download it
-    //filename = filename + '_' + new Date().toLocaleDateString() + '.csv';
-    const link = document.createElement('a');
-    link.style.display = 'none';
-    link.setAttribute('target', '_blank');
-    link.setAttribute('href', 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv_string));
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-}
-
 
 export function downloadFile(fileData, filename, id) {
     const extensionMatch = filename.match(/\.([^.]+)$/);

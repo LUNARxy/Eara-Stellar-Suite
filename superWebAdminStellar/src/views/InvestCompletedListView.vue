@@ -59,8 +59,8 @@
 <script lang="ts">
 import {Options, Vue} from "vue-class-component";
 import Menu from "@/components/Menu.vue";
+import {downloadCsv, type CsvValue} from "@/services/csv";
 import {
-  download_table_as_csv,
   formatDateFromServer,
   formatNumber,
   hideAlertLoading,
@@ -131,7 +131,31 @@ export default class InvestCompletedListView extends Vue {
   }
 
   exportData(){
-    download_table_as_csv('table_download',',', 'users_invest')
+    const rows: CsvValue[][] = [[
+      this.$t('views.Email'),
+      this.$t('views.Nombre'),
+      this.$t('views.Apellidos'),
+      this.$t('views.Tokens'),
+      this.$t('views.Valor'),
+      this.$t('views.Concepto'),
+      this.$t('views.BIC'),
+      this.$t('views.IBAN'),
+    ]]
+    for (const item of this.list_investors) {
+      rows.push([
+        item.email,
+        item.name,
+        // La tabla en pantalla repite el nombre en la columna de apellidos; el
+        // CSV mantiene exactamente las mismas columnas que ve el operador.
+        item.name,
+        this.myFormatNumber(item.num_tokens),
+        this.myFormatNumber(item.value)+this.VUE_APP_WHITE_LABEL_CURRENCY,
+        this.$t('views.white_label_name')+'_'+this.$t('views.CIERRE')+'_'+this.invest_id,
+        item.bic,
+        item.iban,
+      ])
+    }
+    downloadCsv(rows, 'users_invest')
   }
 
   formatDate(date) {

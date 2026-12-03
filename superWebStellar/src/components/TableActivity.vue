@@ -49,7 +49,7 @@
               <span v-if="item.type === USERS_INVEST_TYPE_DEPOSIT && item.buy_subtype === DEPOSIT_SUBTYPE_REFERRAL">{{ $t('views.Usuarios referidos')}}</span>
             </td>
             <td>
-              <a v-if="item.tx && item.type === USERS_INVEST_TYPE_BUY" :href="SCAN_URL + '/tx/' + item.tx" target="_blank"><img src="@/assets/img/polygon-matic-icon.png" class="ml-6" style="min-width: 40px; width: 40px"></a>
+              <a v-if="item.tx && item.type === USERS_INVEST_TYPE_BUY && scanUrl(item.tx)" :href="scanUrl(item.tx)" target="_blank" rel="noopener noreferrer"><img src="@/assets/img/polygon-matic-icon.png" class="ml-6" style="min-width: 40px; width: 40px"></a>
               <span v-if="item.show_ok" class="green-text">{{ $t("views.Transferencia verificada") }} ({{ $t('views.ID') }}: {{item.child_id}})</span>
               <span v-if="item.show_ko" class="red-text">{{ $t("views.Transferencia rechazada") }} ({{ $t('views.ID') }}: {{item.child_id}})</span>
             </td>
@@ -73,6 +73,7 @@
 import {Options, Vue} from "vue-class-component";
 import {formatDateFromServer, formatNumber, showAlert, showAlertError} from "@/functions";
 import UserServices from "@/services/UserServices";
+import { safeExternalUrl } from "@/services/safeUrl";
 import PaginationDynamic from "@/components/pagination/PaginationDynamic.vue";
 import {
   USERS_INVEST_TYPE_BUY,
@@ -181,6 +182,10 @@ export default class TableActivity extends Vue {
 
   formatDate(date) {
     return formatDateFromServer(date)
+  }
+
+  scanUrl(tx) {
+    return tx ? safeExternalUrl(`${this.SCAN_URL || ''}/tx/${tx}`) : null
   }
 }
 

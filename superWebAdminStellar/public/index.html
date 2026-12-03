@@ -4,32 +4,14 @@
     <meta charset="utf-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width,initial-scale=1.0">
+    <!-- Delivered by vue.config.js (buildCsp). A meta policy cannot express
+         frame-ancestors; the production header is in docker/proxy/nginx.conf. -->
+    <meta http-equiv="Content-Security-Policy" content="<%= VUE_APP_CSP %>">
     <link rel="icon" href="/earastellar/favicon.ico">
     <title>earastellar Admin</title>
 
 
     <link rel="manifest" href="/earastellar/manifest.json">
-    <script>
-        if ("serviceWorker" in navigator) {
-            navigator.serviceWorker.register("sw.js").then(function(reg) {
-                //console.log("register", reg);
-            }).catch(function(err) {
-                //console.log("err", err);
-            });
-        }
-    </script>
-    <script>
-        window.addEventListener('beforeinstallprompt', function(e) {
-            // beforeinstallprompt Event fired
-            // e.userChoice will return a Promise.
-            e.userChoice.then(function(choiceResult) {
-
-            });
-        });
-    </script>
-    <script>
-        //fetch()
-    </script>
 
 </head>
 <body>

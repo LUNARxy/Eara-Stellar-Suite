@@ -2,6 +2,8 @@ import { createApp } from 'vue'
 import App from "@/App.vue";
 import router from "@/router";
 import store from "@/store";
+import { restoreSession } from "@/services/Session";
+import { registerServiceWorker } from "@/services/serviceWorker";
 
 //https://medium.com/js-dojo/manage-vue-i18n-with-typescript-958b2f69846f
 import { createI18n } from 'vue-i18n'
@@ -41,9 +43,15 @@ const i18n = createI18n({
     warnHtmlInMessage: 'off' // disable of the Detected HTML in message
 });
 
-createApp(App)
-    .use(store)
-    .use(router)
-    .use(i18n)
-    .use(VueApexCharts)
-    .mount('#app')
+registerServiceWorker()
+
+// The access token lives in memory only, so a reload has to re-establish the
+// session through the refresh cookie before the router guard runs (task 8.1).
+restoreSession().finally(() => {
+    createApp(App)
+        .use(store)
+        .use(router)
+        .use(i18n)
+        .use(VueApexCharts)
+        .mount('#app')
+})

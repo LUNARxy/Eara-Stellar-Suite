@@ -107,13 +107,13 @@
       <template v-if="blockchain_op_progress.step === 1 && !end">
         <h6 class="pt-2">{{ $t('blockchainDialog.step1') }}</h6>
         <p v-html="$t('blockchainDialog.step1_desc')"></p>
-        <p v-html="blockchain_op_progress.tokensToTransfer"></p>
+        <p>{{ blockchain_op_progress.tokensToTransfer }}</p>
       </template>
 
       <template v-if="blockchain_op_progress.step === 2 && !end">
         <h6 class="pt-2">{{ $t('blockchainDialog.step2') }}</h6>
         <p v-html="$t('blockchainDialog.step2_desc')"></p>
-        <p v-html="blockchain_op_progress.tokensToTransfer"></p>
+        <p>{{ blockchain_op_progress.tokensToTransfer }}</p>
       </template>
 
       <h6 class="pt-2" v-html="$t(blockchain_op_progress.message)"></h6>
@@ -161,6 +161,7 @@ import M from "materialize-css";
 import MenuUserRight from "@/components/dashboard/MenuUserRight.vue";
 import store from "@/store";
 import { stellarService } from "@/services/stellar/StellarService";
+import { logger } from "@/services/logger";
 
 import { funcGetImgUrl } from "@/functions";
 
@@ -233,9 +234,7 @@ export default class MenuUser extends Vue {
   }
 
   async connect () {
-    console.debug("connect")
     let current_address = stellarService.getAccountAddress() || ""
-    console.debug("current_address", current_address)
     if (current_address) {
       this.wallet_connected = true
       store.commit('ADDRESS_CHANGED', current_address)
@@ -246,7 +245,7 @@ export default class MenuUser extends Vue {
         this.wallet_connected = true
       }
     }
-    console.debug("this.current_address", this.current_address, this.wallet_connected)
+    logger.debug("wallet.connect.updated", {connected: this.wallet_connected})
     if (this.current_address) {
       this.current_addressSub = this.current_address.substring(0,10)+"..."
       this.current_addressSubMobile = this.current_address.substring(0,20)+"..."

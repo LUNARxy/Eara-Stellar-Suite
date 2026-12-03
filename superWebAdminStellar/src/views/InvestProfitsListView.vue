@@ -80,15 +80,45 @@
                 </thead>
 
                 <tbody>
-                <tr v-for="item in list_profits" :key="item.id" :id="item.id">
-                  <td>{{ formatDate(item.date_profit) }}</td>
-                  <td>{{ myFormatNumber(item.profit) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
-                  <td>{{ $t('views.white_label_name')}}_{{item.id}}</td>
-                  <td>
-                    <button :disabled="loading" @click="getListUsersProfits(item.id)" class="btn-primary mr-3">{{ $t('views.Ver usuarios') }}</button>
-                    <button :disabled="loading" @click="getListUsersProfitsToExport(item.id, item.date_profit)" class="btn-primary">{{ $t('views.Exportar') }}</button>
-                  </td>
-                </tr>
+                <template v-for="item in list_profits" :key="item.id">
+                  <tr :id="item.id">
+                    <td>{{ formatDate(item.date_profit) }}</td>
+                    <td>{{ myFormatNumber(item.profit) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                    <td>{{ $t('views.white_label_name')}}_{{item.id}}</td>
+                    <td>
+                      <button :disabled="loading" @click="getListUsersProfits(item.id)" class="btn-primary mr-3">{{ $t('views.Ver usuarios') }}</button>
+                      <button :disabled="loading" @click="getListUsersProfitsToExport(item.id, item.date_profit)" class="btn-primary">{{ $t('views.Exportar') }}</button>
+                    </td>
+                  </tr>
+                  <tr v-if="expanded_users[item.id]" :id="'table_row_'+item.id">
+                    <td colspan="4">
+                      <table>
+                        <thead>
+                        <tr>
+                          <th>{{ $t('views.Email') }}</th>
+                          <th>{{ $t('views.Nombre') }}</th>
+                          <th>{{ $t('views.Apellidos') }}</th>
+                          <th>{{ $t('views.Valor') }}</th>
+                          <th>{{ $t('views.Concepto') }}</th>
+                          <th>{{ $t('views.BIC') }}</th>
+                          <th>{{ $t('views.IBAN') }}</th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        <tr v-for="(user, index) in expanded_users[item.id]" :key="index">
+                          <td>{{ user.email }}</td>
+                          <td>{{ user.name }}</td>
+                          <td>{{ user.surname }}</td>
+                          <td>{{ myFormatNumber(user.value) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                          <td>{{ $t('views.white_label_name') }}_{{item.id}}</td>
+                          <td>{{ user.bic }}</td>
+                          <td>{{ user.iban }}</td>
+                        </tr>
+                        </tbody>
+                      </table>
+                    </td>
+                  </tr>
+                </template>
                 </tbody>
               </table>
             </div>
@@ -99,18 +129,14 @@
       </div>
     </div>
   </div>
-
-  <div id="div_table_download" style="display: none;"></div>
 </template>
-
-
 
 <script lang="ts">
 import InvestServices from '@/services/InvestServices'
 import {Options, Vue} from "vue-class-component";
 import Menu from "@/components/Menu.vue";
-import {download_table_as_csv, formatDateFromServer, formatNumber, showAlert, showAlertError} from "@/functions";
-import JQuery from "jquery";
+import {downloadCsv, type CsvValue} from "@/services/csv";
+import {formatDateFromServer, formatNumber, showAlert, showAlertError} from "@/functions";
 
 
 @Options({
@@ -127,6 +153,9 @@ export default class InvestPromoterContributionsListView extends Vue {
 
   list_profits = []
   list_users = []
+  // Investor rows of an expanded profit. Values are rendered by interpolation,
+  // never concatenated into HTML.
+  expanded_users: Record<string, unknown[]> = {}
   is_completed = false
   profit_percentage = 0
   category_id = -1
@@ -192,77 +221,40 @@ export default class InvestPromoterContributionsListView extends Vue {
   getListUsersProfits(profit_id){
     InvestServices.getInvestProfitsUser(profit_id)
         .then(response => {
-          //se borran las tablas expandidas
-          JQuery('#table_row_'+profit_id).html('')
-
-          let content =
-              '<table>' +
-              '                    <thead>' +
-              '                    <tr>' +
-              '                      <th>'+this.$t('views.Email')+'</th>' +
-              '                      <th>'+this.$t('views.Nombre')+'</th>' +
-              '                      <th>'+this.$t('views.Apellidos')+'</th>' +
-              '                      <th>'+this.$t('views.Valor')+'</th>' +
-              '                      <th>'+this.$t('views.Concepto')+'</th>' +
-              '                      <th>'+this.$t('views.BIC')+'</th>' +
-              '                      <th>'+this.$t('views.IBAN')+'</th>' +
-              '                    </tr>' +
-              '                    </thead>' +
-              '                    <tbody>';
-          for (let item of response.data){
-            content +=            '<tr>'+
-                '                      <td>'+item.email+'</td>' +
-                '                      <td>'+item.name+'</td>' +
-                '                      <td>'+item.surname+'</td>' +
-                '                      <td>'+this.myFormatNumber(item.value)+this.VUE_APP_WHITE_LABEL_CURRENCY+'</td>' +
-                '                      <td>'+this.$t('views.white_label_name')+'_'+profit_id+'</td>' +
-                '                      <td>'+item.bic+'</td>' +
-                '                      <td>'+item.iban+'</td>' +
-                '                    </tr>'
-          }
-          content +=
-              '                    </tbody>' +
-              '                  </table>'
-          JQuery('<tr id="table_row_'+profit_id+'"><td colspan="4">'+content+'</td></tr>').insertAfter('#'+profit_id);
+          // Se reemplazan las filas del reparto en lugar de insertar HTML en el DOM.
+          this.expanded_users = {...this.expanded_users, [profit_id]: response.data}
         })
   }
 
   getListUsersProfitsToExport(profit_id, date_profit){
     InvestServices.getInvestProfitsUser(profit_id)
         .then(response => {
-          let content =
-              '<table id="table_download">' +
-              '                    <thead>' +
-              '                    <tr>' +
-              '                      <th>'+this.$t('views.Email')+'</th>' +
-              '                      <th>'+this.$t('views.Nombre')+'</th>' +
-              '                      <th>'+this.$t('views.Apellidos')+'</th>' +
-              '                      <th>'+this.$t('views.Valor')+'</th>' +
-              '                      <th>'+this.$t('views.Concepto')+'</th>' +
-              '                      <th>'+this.$t('views.BIC')+'</th>' +
-              '                      <th>'+this.$t('views.IBAN')+'</th>' +
-              '                    </tr>' +
-              '                    </thead>' +
-              '                    <tbody>';
-          for (let item of response.data){
-            content +=            '<tr>'+
-                '                      <td>'+item.email+'</td>' +
-                '                      <td>'+item.name+'</td>' +
-                '                      <td>'+item.surname+'</td>' +
-                '                      <td>'+this.myFormatNumber(item.value)+this.VUE_APP_WHITE_LABEL_CURRENCY+'</td>' +
-                '                      <td>'+this.$t('views.white_label_name')+'_'+profit_id+'</td>' +
-                '                      <td>'+item.bic+'</td>' +
-                '                      <td>'+item.iban+'</td>' +
-                '                    </tr>'
-          }
-          content +=
-              '                    </tbody>' +
-              '                  </table>'
-
-          JQuery('#div_table_download').html(content)
-
-          download_table_as_csv('table_download',',', 'users_profits_'+date_profit.replace('T', ' '))
+          downloadCsv(this.usersProfitCsvRows(profit_id, response.data), 'users_profits_'+date_profit.replace('T', ' '))
         })
+  }
+
+  usersProfitCsvRows(profit_id, users): CsvValue[][] {
+    const rows: CsvValue[][] = [[
+      this.$t('views.Email'),
+      this.$t('views.Nombre'),
+      this.$t('views.Apellidos'),
+      this.$t('views.Valor'),
+      this.$t('views.Concepto'),
+      this.$t('views.BIC'),
+      this.$t('views.IBAN'),
+    ]]
+    for (const item of users) {
+      rows.push([
+        item.email,
+        item.name,
+        item.surname,
+        this.myFormatNumber(item.value)+this.VUE_APP_WHITE_LABEL_CURRENCY,
+        this.$t('views.white_label_name')+'_'+profit_id,
+        item.bic,
+        item.iban,
+      ])
+    }
+    return rows
   }
 
 

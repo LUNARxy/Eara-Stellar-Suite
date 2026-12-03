@@ -37,7 +37,7 @@
 
               <tbody>
               <tr v-for="item in list_docs" :key="item.id">
-                <td width="80px"><a :href="PUBLIC_URL+item.file" target="_blank"><img src="@/assets/img/pdf.png" class="responsive-img"></a></td>
+                <td width="80px"><a :href="safeExternalUrl(PUBLIC_URL+item.file)" target="_blank" rel="noopener noreferrer"><img src="@/assets/img/pdf.png" class="responsive-img"></a></td>
                 <td>{{ item.description }}</td>
                 <td width="80px">
                   <button class="btn-primary" @click.stop="deleteItem(item.id)"><i class="material-icons">delete</i></button>
@@ -61,6 +61,7 @@ import {Options, Vue} from "vue-class-component";
 import Menu from "@/components/Menu.vue";
 import {showAlert, showAlertError, showAlertLoading, hideAlertLoading} from "@/functions";
 import {PUBLIC_URL} from "@/services/Http-common";
+import { safeExternalUrl } from "@/services/safeUrl";
 
 
 
@@ -71,6 +72,10 @@ import {PUBLIC_URL} from "@/services/Http-common";
 })
 export default class InvestDocumentsListView extends Vue {
   PUBLIC_URL = PUBLIC_URL
+
+  safeExternalUrl(url) {
+    return safeExternalUrl(url)
+  }
   list_docs = []
   loading = false
 
