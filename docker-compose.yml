@@ -31,6 +31,15 @@ x-backend-environment: &backend-env
   DEV_EMAILS: '["dev@example.com"]'
   LOCK_FILE: /tmp/api.lock
   LOCK_FILE_KYC: /tmp/api_kyc.lock
+  # Shared throttling store (D-02). Empty means the in-process limiter, which
+  # is correct for this stack's single API container. To exercise the shared
+  # store locally, export the URL in the shell and start the optional profile:
+  #   RATE_LIMIT_REDIS_URL=redis://:eara-redis-dev@redis:6379/0 \
+  #     docker compose --profile rate-limit up
+  # Export it, do not put it in apitokenStellar/.env: these two explicit values
+  # are part of the service environment, so an empty one here masks the file.
+  RATE_LIMIT_REDIS_URL: ${RATE_LIMIT_REDIS_URL:-}
+  RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS: ${RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS:-false}
   STELLAR_HORIZON_URL: ${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
   STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
   STELLAR_NETWORK_PASSPHRASE: ${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}
@@ -140,6 +149,40 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
+
+  # Optional shared rate-limit store (D-02). Not started by default: without
+  # the `rate-limit` profile the API keeps its in-process counters. No published
+  # port, so it is reachable only from the compose network. Persistence is off:
+  # these are counters measured in minutes, not data worth a volume.
+  redis:
+    profiles: ["rate-limit"]
+    logging: *default-logging
+    image: redis:7.4-alpine
+    container_name: eara-redis
+    user: "999:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=1m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-eara-redis-dev}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-eara-redis-dev}
+    command:
+      - sh
+      - -c
+      - |
+        umask 077
+        printf 'requirepass %s\nsave ""\nappendonly no\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
 
   # One-shot: brings the schema to the packaged Alembic head before anything
   # reads or writes tables. The API repeats the revision check at startup

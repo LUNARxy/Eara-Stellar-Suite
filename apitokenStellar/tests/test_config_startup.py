@@ -87,6 +87,7 @@ def test_production_accepts_a_strong_secret(tmp_path):
             "JWT_SECRET_KEY": STRONG_SECRET,
             "ANTIVIRUS_REQUIRED": "true",
             "ANTIVIRUS_COMMAND": "clamdscan --no-summary --infected",
+            "RATE_LIMIT_REDIS_URL": "redis://:secret@redis:6379/0",
         },
     )
     assert result.returncode == 0, result.stderr
@@ -110,6 +111,8 @@ def _production_env(**overrides):
         "IS_DEVELOPMENT_ENVIROMENT": "false",
         "STELLAR_NETWORK": "testnet",
         "JWT_SECRET_KEY": STRONG_SECRET,
+        # The shared throttling store is mandatory in production (D-02).
+        "RATE_LIMIT_REDIS_URL": "redis://:secret@redis:6379/0",
     }
     env.update(overrides)
     return env
@@ -149,6 +152,49 @@ def test_production_starts_with_a_configured_scanner(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_production_requires_a_shared_rate_limit_store(tmp_path):
+    """D-02: a per-process budget is not a production limit."""
+    result = _import_config(
+        tmp_path,
+        _production_env(
+            RATE_LIMIT_REDIS_URL="",
+            ANTIVIRUS_REQUIRED="true",
+            ANTIVIRUS_COMMAND="clamdscan --no-summary --infected",
+        ),
+    )
+
+    assert result.returncode != 0
+    assert "RATE_LIMIT_REDIS_URL" in result.stderr
+
+
+def test_production_rejects_the_in_process_fallback(tmp_path):
+    result = _import_config(
+        tmp_path,
+        _production_env(
+            RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS="true",
+            ANTIVIRUS_REQUIRED="true",
+            ANTIVIRUS_COMMAND="clamdscan --no-summary --infected",
+        ),
+    )
+
+    assert result.returncode != 0
+    assert "RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS" in result.stderr
+
+
+def test_production_rejects_a_non_redis_store_url(tmp_path):
+    result = _import_config(
+        tmp_path,
+        _production_env(
+            RATE_LIMIT_REDIS_URL="http://redis:6379/0",
+            ANTIVIRUS_REQUIRED="true",
+            ANTIVIRUS_COMMAND="clamdscan --no-summary --infected",
+        ),
+    )
+
+    assert result.returncode != 0
+    assert "RATE_LIMIT_REDIS_URL" in result.stderr
 
 
 def test_test_environment_keeps_the_optional_hook(tmp_path):

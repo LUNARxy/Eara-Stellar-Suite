@@ -33,6 +33,10 @@ configuration.
 - `HVAC_TOKEN` must not be set to a value containing `dev`.
 - `ANTIVIRUS_REQUIRED` must be `true` and `ANTIVIRUS_COMMAND` must be non-empty; without a scanner the
   upload path would store files unscanned (D-04).
+- `RATE_LIMIT_REDIS_URL` must be a non-empty `redis://` or `rediss://` URL, and
+  `RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS` must be `false`. Throttling is only shared when every worker
+  and replica reads the same store; a production process must not start with a per-process budget
+  (D-02). See [`rate-limits.md`](rate-limits.md).
 - Unknown `ENVIRONMENT` values (anything other than `development`, `test`, `production`) are rejected
   in every environment.
 
@@ -63,6 +67,7 @@ These have no usable default. A start without them fails with a clear error.
 |---|---|---|
 | `SQLALCHEMY_DATABASE_URL` | `config.py` (required field) | SQLAlchemy URL for the **DML-only** application user. Compose builds it from `MYSQL_APP_USER` / `MYSQL_APP_PASSWORD`. `api-migrate` overrides it with the DDL user. |
 | `JWT_SECRET_KEY` | `config.py` (required field) | Signs session tokens. Minimum 32 characters in production, no development markers. Generate with `openssl rand -hex 32`. |
+| `RATE_LIMIT_REDIS_URL` | `config.py` (required in production) | Shared throttling store (`redis://` or `rediss://`). Optional in development/test, where an empty value selects the in-process counters; production refuses to start without it (D-02). The URL carries a password, so use a URL-safe value and never log it. |
 
 The local compose stack additionally interpolates these with `${VAR:?…}`, so `docker compose up`
 refuses to start until they are exported (a blank value is also refused):
@@ -105,6 +110,10 @@ Defaults are taken from `config.py` (pydantic-settings) or from the compose file
 | `ANTIVIRUS_COMMAND` | empty | External scanner command line (split with `shlex`; the file path is appended). Required in production. |
 | `ANTIVIRUS_REQUIRED` | `false` | Refuse an upload when no scanner is configured. Must be `true` in production. |
 | `ANTIVIRUS_TIMEOUT_SECONDS` | `60` | Wall clock per scanned file. |
+| `RATE_LIMIT_REDIS_URL` | empty | Shared throttling store. Empty selects the in-process limiter (development/test only). |
+| `RATE_LIMIT_REDIS_KEY_PREFIX` | `eara:rl:` | Key namespace, so one Redis instance can serve several deployments. |
+| `RATE_LIMIT_REDIS_TIMEOUT_SECONDS` | `1` | Per-socket-operation timeout. A timeout is a `503` (fail closed), never an allow. |
+| `RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS` | `false` | Development/test only: use the process counters when Redis is configured but unreachable. Rejected in production. |
 | `LOCK_FILE` | empty | Lock path for one API process; set by compose to `/tmp/api.lock`. |
 | `LOCK_FILE_KYC` | empty | Lock path for the KYC worker; set by compose to `/tmp/api_kyc.lock`. |
 | `AWS_ENDPOINT_URL` | `http://localhost:4566` | S3-compatible endpoint for document storage. The development default is a localstack address; override it for any real object store. |
@@ -247,13 +256,18 @@ For any non-development deployment:
 5. Point `VAULT_ADDR` at the real Vault and give each workload its own scoped token delivered as a
    file readable by uid 10001 (`VAULT_TOKEN_FILE`); do not set `VAULT_DEV_TOKEN` or any root token.
    See [`production-containers.md`](production-containers.md).
-6. Bootstrap the administrator once with a strong `ADMIN_USER` / `ADMIN_PASSWORD`, then remove the
+6. Provide a Redis store for throttling (`RATE_LIMIT_REDIS_URL`, derived from `REDIS_PASSWORD` in
+   `docker-compose.prod.yml`). The API fails closed with `503` if the store is unreachable, so treat
+   it as a dependency with the same availability expectation as MySQL. See
+   [`rate-limits.md`](rate-limits.md).
+7. Bootstrap the administrator once with a strong `ADMIN_USER` / `ADMIN_PASSWORD`, then remove the
    password from the environment.
-7. Run the migration job before the API; the API refuses to start on a stale Alembic revision.
-8. Complete the pre-mainnet key rotation ([checklist](pre-mainnet-key-rotation.md), task 15.4) before pointing anything at mainnet.
+8. Run the migration job before the API; the API refuses to start on a stale Alembic revision.
+9. Complete the pre-mainnet key rotation ([checklist](pre-mainnet-key-rotation.md), task 15.4) before pointing anything at mainnet.
 
 Every process that imports `config.py` with `ENVIRONMENT=production` — the API, `api-migrate` and
-`api-init` — also needs `ANTIVIRUS_COMMAND` and `ANTIVIRUS_REQUIRED=true`, or it exits at startup.
+`api-init` — also needs `ANTIVIRUS_COMMAND`, `ANTIVIRUS_REQUIRED=true` and `RATE_LIMIT_REDIS_URL`,
+or it exits at startup.
 `docker-compose.prod.yml` pins `ANTIVIRUS_REQUIRED=true` and interpolates
 `${ANTIVIRUS_COMMAND:?ANTIVIRUS_COMMAND is required}` into all three services, so export a scanner
 command (for example `clamdscan --no-summary --infected`) before `docker compose up`.

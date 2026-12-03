@@ -73,13 +73,36 @@ Per service:
 
 | Service | Extra constraints | Notes |
 |---|---|---|
-| `api` | `mem_limit: 1g`, `mem_reservation: 384m`, `cpus: 1.0`, publishes `127.0.0.1:8123:8000` | Loopback only. No source mount. |
+| `api` | `mem_limit: 1g`, `mem_reservation: 384m`, `cpus: 1.0`, publishes `127.0.0.1:8123:8000`, attached to `default` and `redis-internal` | Loopback only. No source mount. |
 | `api-migrate` | `mem_limit: 512m`, `cpus: 1.0`, `restart: "no"` | The only process with DDL rights. |
 | `api-init` | `mem_limit: 512m`, `cpus: 1.0`, `restart: "no"` | One-time admin bootstrap. |
 | `mysql` | `mem_limit: 1g`, `cpus: 2.0`, `pids_limit: 512`, digest-pinned image | Deliberately relaxed: the MySQL entrypoint drops root to `mysql` and rewrites its data directory, so it needs a writable root filesystem and `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`. Everything else is dropped and `no-new-privileges` stays on. No published port. |
+| `redis` | `mem_limit: 256m`, `cpus: 0.5`, `pids_limit: 64`, digest-pinned image, `user: 999:999`, read-only root with a 1 MiB `/tmp` tmpfs, no volume, no published port, only on `redis-internal` | Shared rate-limit counters (D-02). Persistence is off (`save ""`, `appendonly no`), so the read-only filesystem is enough. `maxmemory 128mb` with `noeviction`: a full store refuses writes, the limiter answers `503` (fail closed) instead of silently dropping a counter. |
 
 Any relaxation must be written down with its reason in the compose file. `api` depends on
 `mysql` being healthy, then on `api-migrate` and `api-init` completing successfully.
+
+### Shared rate-limit store (D-02)
+
+`redis` is a dependency of `api` (`condition: service_healthy`) and only joins
+the `redis-internal` network. That network is declared `internal: true`, so it
+has no route off the host and the store has no published port; only the API
+container is attached to it. The one-shot jobs (`api-migrate`, `api-init`) get
+`RATE_LIMIT_REDIS_URL` because they import `config.py`, which refuses a
+production start without it, but they never send a command.
+
+The password is `REDIS_PASSWORD`. It reaches the server through the
+`REDIS_PASSWORD` environment variable and a `requirepass` line written to
+`/tmp/redis.conf` inside a tmpfs; it is never a process argument, so
+`docker inspect` and `ps` show only the config path. `redis-cli` in the
+healthcheck reads `REDISCLI_AUTH` for the same reason. Use a URL-safe value
+(`openssl rand -hex 32`): it is also interpolated into
+`RATE_LIMIT_REDIS_URL=redis://:<password>@redis:6379/0`.
+
+An unreachable or full store makes the limiter answer `503` for login, reset,
+registration and KYC uploads. That is deliberate (fail closed): a silent allow
+would let an attacker disable throttling by exhausting the store. Monitor the
+`api` log for `rate_limit.redis_unavailable` and the container healthcheck.
 
 Because the root filesystem is read-only, the only writable paths for the API container are:
 
@@ -207,10 +230,12 @@ creates a production root token.
 | `VAULT_ADDR` | `api` |
 | `VAULT_API_TOKEN_FILE` | Compose, to resolve the secret file |
 | `ANTIVIRUS_COMMAND` | `api`, `api-migrate`, `api-init` (the scanner command line; startup fails without it, D-04) |
+| `REDIS_PASSWORD` | `redis` and the derived `RATE_LIMIT_REDIS_URL` in `api`, `api-migrate`, `api-init` (D-02) |
 | `ADMIN_USER`, `ADMIN_PASSWORD` | `api-init` only; remove after the first successful run |
 
-Every service that imports `config.py` with `ENVIRONMENT=production` needs a scanner: `config.py`
-refuses to start when `ANTIVIRUS_REQUIRED` is not true or `ANTIVIRUS_COMMAND` is empty (D-04). The
+Every service that imports `config.py` with `ENVIRONMENT=production` needs a scanner and a shared
+throttling store: `config.py` refuses to start when `ANTIVIRUS_REQUIRED` is not true,
+`ANTIVIRUS_COMMAND` is empty (D-04) or `RATE_LIMIT_REDIS_URL` is empty (D-02). The
 compose file pins `ANTIVIRUS_REQUIRED=true` through one anchor and interpolates a required
 `ANTIVIRUS_COMMAND` into the `api`, `api-migrate` and `api-init` environments, so the stack cannot
 come up unscanned.

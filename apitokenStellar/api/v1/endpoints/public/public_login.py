@@ -166,14 +166,21 @@ def _reject_if_throttled(
 ) -> None:
     try:
         guard.check()
-    except HTTPException:
+    except HTTPException as exc:
         audit.record(
             db,
             event=event,
             outcome=audit.DENIED,
             request=request,
             account=account,
-            detail="rate_limited",
+            # A 429 is a real denial; a 503 means the shared store could not
+            # decide and the request failed closed. Kept apart so an operator
+            # does not read a Redis outage as an attack.
+            detail=(
+                "rate_limited"
+                if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+                else "rate_limit_unavailable"
+            ),
         )
         raise
 
@@ -384,14 +391,18 @@ async def create_user(
     try:
         limiter.hit(f"ip:{rate_limit.client_ip(request)}")
         limiter.hit(f"account:{rate_limit.account_key(email)}")
-    except HTTPException:
+    except HTTPException as exc:
         audit.record(
             db,
             event=audit.REGISTRATION,
             outcome=audit.DENIED,
             request=request,
             account=email,
-            detail="rate_limited",
+            detail=(
+                "rate_limited"
+                if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+                else "rate_limit_unavailable"
+            ),
         )
         raise
 
@@ -494,13 +505,17 @@ def confirm_password_reset(
     limiter = rate_limit.reset_confirm_limiter()
     try:
         limiter.hit(f"ip:{rate_limit.client_ip(request)}")
-    except HTTPException:
+    except HTTPException as exc:
         audit.record(
             db,
             event=audit.PASSWORD_RESET_CONFIRM,
             outcome=audit.DENIED,
             request=request,
-            detail="rate_limited",
+            detail=(
+                "rate_limited"
+                if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+                else "rate_limit_unavailable"
+            ),
         )
         raise
 

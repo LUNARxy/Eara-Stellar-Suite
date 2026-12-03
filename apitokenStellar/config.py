@@ -135,9 +135,11 @@ class Settings(BaseSettings):
     CORS_ALLOWED_ORIGINS: List[str] = []
 
     # --- Authentication throttling and password reset (task 8.5) -------------
-    # In-process counters (no Redis in this stack): one failure window per
-    # process, with the proxy limit as the independent second layer. See
-    # docs/rate-limits.md before changing these.
+    # The budgets below are enforced by api/v1/services/rate_limit.py. The
+    # store is Redis when RATE_LIMIT_REDIS_URL is set (mandatory in production,
+    # D-02) and the in-process table otherwise (one process, development and
+    # tests). The proxy limit in docker/proxy/nginx.conf remains the
+    # independent second layer. See docs/rate-limits.md.
     AUTH_RATE_LIMIT_WINDOW_SECONDS: int = 900
     AUTH_LOGIN_ACCOUNT_FAILURES: int = 5
     AUTH_LOGIN_IP_FAILURES: int = 20
@@ -149,6 +151,22 @@ class Settings(BaseSettings):
     AUTH_RESET_CONFIRM_IP_ATTEMPTS: int = 20
     AUTH_KYC_SUBMISSION_ATTEMPTS: int = 20
     AUTH_RESET_TOKEN_TTL_MINUTES: int = 15
+
+    # --- Shared throttling store (D-02) --------------------------------------
+    # Empty means the in-process limiter, correct only for a single process.
+    # Production requires a URL: several workers or replicas must share one
+    # budget, and that refusal to start is what makes the limit real.
+    # `rediss://` is accepted for a TLS store. The URL carries a password, so
+    # it is never logged and startup errors never echo it.
+    RATE_LIMIT_REDIS_URL: str = ""
+    RATE_LIMIT_REDIS_KEY_PREFIX: str = "eara:rl:"
+    # Seconds per Redis socket operation. A slow store must fail the request,
+    # not hold it: timeouts surface as 503 (fail closed).
+    RATE_LIMIT_REDIS_TIMEOUT_SECONDS: float = 1.0
+    # Development/test only: when Redis is configured but unreachable, use the
+    # process counters instead of answering 503. Rejected in production,
+    # because a per-process budget is not a shared one.
+    RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS: bool = False
 
     LOCK_FILE: str = ""
     LOCK_FILE_KYC: str = ""
@@ -337,6 +355,50 @@ class Settings(BaseSettings):
                 "ANTIVIRUS_COMMAND must be set when ENVIRONMENT=production"
             )
         return self
+
+    @model_validator(mode="after")
+    def require_shared_rate_limit_store_in_production(self):
+        """D-02: a production limiter without a shared store is not a limit.
+
+        With several workers or replicas an in-process counter multiplies the
+        documented budget by the number of processes (and resets on restart),
+        so production must name a Redis store. The per-request failure mode is
+        `503` from `services/rate_limit.py`; this validator only refuses a
+        configuration that could never fail closed correctly. Development and
+        test keep the in-process store for a single process.
+        """
+        if self.ENVIRONMENT != "production":
+            return self
+        if not str(self.RATE_LIMIT_REDIS_URL or "").strip():
+            raise ValueError(
+                "RATE_LIMIT_REDIS_URL must be set when ENVIRONMENT=production"
+            )
+        if self.RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS:
+            raise ValueError(
+                "RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS must be false "
+                "when ENVIRONMENT=production"
+            )
+        return self
+
+    @field_validator("RATE_LIMIT_REDIS_URL", mode="before")
+    @classmethod
+    def validate_rate_limit_redis_url(cls, v):
+        value = str(v or "").strip()
+        if value and not value.startswith(("redis://", "rediss://")):
+            raise ValueError(
+                "RATE_LIMIT_REDIS_URL must start with redis:// or rediss://"
+            )
+        return value
+
+    @field_validator("RATE_LIMIT_REDIS_TIMEOUT_SECONDS")
+    @classmethod
+    def validate_rate_limit_redis_timeout(cls, v):
+        timeout = float(v)
+        if timeout <= 0:
+            raise ValueError(
+                "RATE_LIMIT_REDIS_TIMEOUT_SECONDS must be positive"
+            )
+        return timeout
 
     @field_validator("CORS_ALLOWED_ORIGINS", mode="before")
     @classmethod

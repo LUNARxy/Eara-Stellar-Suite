@@ -2,9 +2,9 @@
 
 OpenSpec change: `security-hardening` (task 15.5)
 Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
-`make verify` (15.2) was re-run on 2026-12-03 after the four investor-side fixes, the D-05 closure and
-the D-04 closure, and passed (see "Verification gates"). The later D-09 closure touched only the
-`lunarxy-token` contract, so only its suite was re-run; the gates table records the split.
+`make verify` (15.2) was last re-run on 2026-12-03, after the D-02 closure, and passed (see
+"Verification gates"). That run re-executed every suite, so it also covers the D-09, D-05 and D-04
+closures, whose earlier runs had only re-executed their own suites.
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -71,7 +71,7 @@ run; D-07 records it.
 | 32 | Payment-token allowlist and balance delta | signed-mint-quote: only allowlisted payment tokens are accepted | 3.5 | implemented | lunarxy-token `test_non_allowlisted_token_rejected`, `test_fee_on_transfer_shortfall_rejected`, `test_treasury_balance_delta_exact`; SMQ-14...SMQ-16 | — |
 | 33 | Portfolio IDOR | access-control: investor portfolio access is bound to the authenticated investor | 9.3 | implemented | `tests/test_access_control.py::test_investor_portfolio_ignores_foreign_user_filter`, `::test_invest_filter_does_not_widen_portfolio`, `::test_admin_portfolio_endpoint_requires_scope`; AC-07...AC-09 | — |
 | 34 | CORS allowlist | session-security: CORS allows only explicitly listed origins | 8.4 | implemented | `tests/test_transport_hardening.py` (12); SS-12...SS-14 | — |
-| 35 | Rate limiting and password reset | session-security: authentication attempts are rate limited and uniformly answered | 8.5 | partially_implemented | `tests/test_rate_limit.py` (14), `docs/rate-limits.md`; SS-15...SS-18 | D-02 |
+| 35 | Rate limiting and password reset | session-security: authentication attempts are rate limited and uniformly answered | 8.5 | implemented | `tests/test_rate_limit.py` (14), `tests/test_rate_limit_redis.py` (15), `tests/test_config_startup.py` (production store), `api/v1/services/rate_limit.py` (atomic Redis scripts), `docker-compose.prod.yml` (`redis` service); SS-15...SS-18 | — (D-02 resolved) |
 | 36 | KYC document encryption | data-protection: KYC documents are encrypted and access-controlled | 11.5 | implemented | `tests/test_kyc_documents.py` (12), `tests/test_document_storage.py` (15), `api/v1/services/kyc_storage.py`, `api/v1/services/document_storage.py`, `api/v1/services/document_migration.py`, `vault/transit.py`; DP-15...DP-18 | — |
 | 37 | Asynchronous confirmation | purchase-lifecycle: transaction confirmation is asynchronous and bounded | 4.6 | implemented | `tests/test_receipts.py::test_successful_confirmation_credits_once` (202 plus bounded timeout), `::test_malformed_hash_is_rejected_synchronously`, `::test_repeated_polls_do_not_duplicate_work`; PL-17...PL-19 | — |
 | 38 | Deployment script hygiene | deployment-security: deployment scripts do not expose secrets | 12.8 | implemented | `tests/test_deploy_scripts.py` (10), `stellar_contracts/scripts/lib/secret-safety.sh`; DS-15...DS-17 | — |
@@ -89,8 +89,8 @@ run; D-07 records it.
 | 50 | Safe query and path encoding | client-api-contract: API calls encode identifiers and parameters safely | 12.4 | implemented | `superWeb*/src/services/apiPath.ts` plus `tests/apiClient.test.ts` in both apps; CAC-04...CAC-06 | — |
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
-**Counts:** 51 decisions — 48 `implemented`, 3 `partially_implemented` (15, 27, 35),
-0 `deferred`, 0 `blocked`. Seven deviations remain open (D-02, D-03, D-06…D-08, D-10, D-12); D-01,
+**Counts:** 51 decisions — 49 `implemented`, 2 `partially_implemented` (15, 27),
+0 `deferred`, 0 `blocked`. Six deviations remain open (D-03, D-06…D-08, D-10, D-12); D-01, D-02,
 D-04, D-05, D-09, D-11 and D-13 are kept below as resolved history and are not counted. D-06 is
 mitigated in the compose configuration and documented, but it is still counted because at-rest
 encryption remains a host/collector requirement rather than a repository control. No decision is
@@ -101,8 +101,8 @@ acceptance gate, and its absence is recorded as D-07.
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Seven are open
-(D-02, D-03, D-06…D-08, D-10, D-12); D-01, D-04, D-05, D-09, D-11 and D-13 are retained below as
+planned follow-up. Line numbers are from the files at the time of this appendix. Six are open
+(D-03, D-06…D-08, D-10, D-12); D-01, D-02, D-04, D-05, D-09, D-11 and D-13 are retained below as
 resolved history and are excluded from that count. D-06 has been reduced to its host-side remainder
 but stays open until that remainder is a verified deployment control, not a checklist item.
 
@@ -126,15 +126,43 @@ but stays open until that remainder is a verified deployment control, not a chec
 - **Impact:** the "separate transfer" scenario is enforced by the backend instead of an operator
   transfer outside it; the ledger and the chain move in the same guarded operation.
 
-### D-02 — Rate limiting is per process; there is no shared store
+### D-02 — (resolved 2026-12-03) Rate limiting was per process; there is no shared store
 
-- **Decision:** 35. **Status:** partially implemented.
-- **Evidence:** `api/v1/services/rate_limit.py:3-10` ("This stack has no Redis, so the backend is
-  in-process"), `config.py:133`, `docs/rate-limits.md:9-17`.
-- **Impact:** with N uvicorn workers the effective budget is about N times the documented table, and
-  counters reset on restart. The proxy layer (`docker/proxy/nginx.conf`, SS-18) is the second layer
-  and is not optional. A multi-worker production deployment that relies on the application limiter
-  alone would be outside the design.
+- **Decision:** 35. **Status:** resolved. This entry is not counted among the six open deviations.
+- **Was:** `api/v1/services/rate_limit.py` kept every counter in a dictionary behind a lock ("This
+  stack has no Redis, so the backend is in-process"). With N uvicorn workers or replicas the
+  effective budget was about N times the documented table, and counters reset on restart.
+- **Now:** when `RATE_LIMIT_REDIS_URL` is set, `AttemptLimiter` and `WindowLimiter` are backed by
+  Redis and every decision is one Lua script: a fixed-window hit is `INCR` plus the first-hit
+  expiry in the same script, and a failure record reads the state hash, prunes the window, applies
+  the progressive backoff and writes the new block atomically. Two workers cannot both see the last
+  allowed attempt, and counters survive a restart. The key namespace is
+  `RATE_LIMIT_REDIS_KEY_PREFIX` (default `eara:rl:`); every key carries a TTL.
+- **Production contract:** `config.py` refuses to start with `ENVIRONMENT=production` unless
+  `RATE_LIMIT_REDIS_URL` is a `redis://`/`rediss://` URL, and refuses
+  `RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS=true`. An error while deciding (connection refused,
+  timeout, `noeviction`) is a `503` with `server.Rate limit backend unavailable`, never a silent
+  allow. Development and test keep the in-process store, and may fall back to it only with the
+  explicit flag.
+- **Deployment:** `docker-compose.prod.yml` adds a `redis` service (digest-pinned, password via
+  `REDIS_PASSWORD`, no published port, only on the `internal: true` `redis-internal` network,
+  healthcheck, persistence off, `noeviction`). `api` depends on it being healthy; the one-shot jobs
+  get the URL because they import `config.py`. The development compose file exposes the same
+  service behind the optional `rate-limit` profile.
+- **Evidence:** `tests/test_rate_limit_redis.py` (15 tests: a window and a failure budget shared by
+  two limiter instances, INCR+expiry, state TTL and success clearing, backoff growth and cap,
+  quiet-window reset, no extension of an active block, 50 concurrent failures with no lost update,
+  exactly the excess of concurrent window hits rejected, `503` for attempts and windows, an
+  end-to-end login `503`, the explicit development fallback, production selects Redis with no
+  fallback, and empty URL keeps the process store); `tests/test_config_startup.py`
+  (`test_production_requires_a_shared_rate_limit_store`,
+  `test_production_rejects_the_in_process_fallback`,
+  `test_production_rejects_a_non_redis_store_url`); `docs/rate-limits.md`,
+  `docs/environments.md`, `docs/production-containers.md`.
+- **Residual:** the store is a new availability dependency for login, reset, registration and KYC
+  uploads. That is the intended trade (fail closed) and is documented with the healthcheck and the
+  `rate_limit.redis_unavailable` log line. The proxy layer remains the independent second layer,
+  because it still enforces a budget when the API or Redis is down.
 
 ### D-03 — CSP retains `style-src-attr 'unsafe-inline'`
 
@@ -369,17 +397,17 @@ a green suite for proof.
 
 | Gate | State | Consequence |
 |---|---|---|
-| 15.2 full regression (`make verify`) | passed 2026-12-03 after the investor-side fixes and the D-05 and D-04 closures: contracts 253 (56 `compliant-id` + 186 `lunarxy-token` + 11 `simple-token`), backend 496 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
+| 15.2 full regression (`make verify`) | passed 2026-12-03 after the D-02 closure: contracts 259 (56 `compliant-id` + 192 `lunarxy-token` + 11 `simple-token`), backend 514 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
 | 15.3 testnet rehearsal | blocked (D-07) | The end-to-end path has never run against a real network; system-level acceptance is pending. |
 | 15.4 pre-mainnet key rotation | complete, not executed by design | `docs/pre-mainnet-key-rotation.md` inventories every exposed credential and no rotation was performed; mainnet launch is gated on running it. |
 
-The row above is the `make verify` run that predates D-09. The D-09 closure changed only
-`lunarxy-token` (six tests added, two fixtures moved to real keys), so only the contract suite was
-re-run after it landed: `cargo test` from `stellar_contracts/` gives 56 / 192 / 11 = 259, and those
-six tests are the evidence named in row 5 and TG-05. No file outside the contract package changed, so
-the backend and frontend numbers above still describe this tree. The WASM size in the "Why a
-dependency" bullet of the D-09 entry is from `stellar contract build` in `contracts/lunarxy-token`
-before and after that change.
+The row above is the full `make verify` run after the D-02 closure, so it includes D-09: the
+contract suite reports 56 / 192 / 11 = 259, and the six D-09 tests are the evidence named in row 5
+and TG-05. The D-02 closure added 18 backend tests (15 in `tests/test_rate_limit_redis.py` and 3
+production-store checks in `tests/test_config_startup.py`), which is the 496 -> 514 difference; it
+changed no contract or frontend file, so the admin (196) and investor (154) numbers are unchanged.
+The WASM size in the "Why a dependency" bullet of the D-09 entry is from `stellar contract build` in
+`contracts/lunarxy-token` before and after that change.
 
 ## Method
 

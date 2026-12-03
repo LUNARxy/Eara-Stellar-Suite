@@ -304,7 +304,7 @@ Spec: `specs/session-security/spec.md`
 | SS-12 | Unknown origin is refused | tests/test_transport_hardening.py::test_unknown_origin_gets_no_cors_approval | pytest | exists | 8.4 |
 | SS-13 | Preflight is answered only for allowed origins | tests/test_transport_hardening.py::test_preflight_lists_only_the_permitted_methods_and_headers | pytest | exists | 8.4 |
 | SS-14 | Cross-site form post is refused | tests/test_transport_hardening.py::test_cross_site_refresh_without_csrf_is_refused, tests/test_transport_hardening.py::test_cross_site_logout_without_csrf_leaves_the_session_open | pytest | exists | 8.4 |
-| SS-15 | Repeated failures trigger backoff | tests/test_rate_limit.py::test_repeated_failures_trigger_backoff, ...::test_backoff_grows_and_is_capped | pytest | exists | 8.5 |
+| SS-15 | Repeated failures trigger backoff | tests/test_rate_limit.py::test_repeated_failures_trigger_backoff, ...::test_backoff_grows_and_is_capped; shared store: tests/test_rate_limit_redis.py::test_failure_budget_is_shared_between_two_instances, ...::test_backoff_grows_and_is_capped_on_redis, ...::test_concurrent_failures_are_not_lost | pytest | exists | 8.5 |
 | SS-16 | Unknown account looks like a wrong password | tests/test_rate_limit.py::test_unknown_account_matches_wrong_password | pytest | exists | 8.5 |
 | SS-17 | Reset token is single-use and expiring | tests/test_rate_limit.py::test_reset_token_single_use_and_expiry, ...::test_a_new_request_invalidates_the_previous_token | pytest | exists | 8.5 |
 | SS-18 | Limits apply at two layers | tests/test_rate_limit.py::test_proxy_config_provides_an_independent_limit; manual: after the API limiter is idle, the proxy must still return 429 (see docs/rate-limits.md) | pytest + manual | exists | 8.5 |

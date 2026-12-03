@@ -1,20 +1,66 @@
 # Rate limits and password reset
 
 Implementation of OpenSpec `security-hardening` task 8.5. Two independent
-layers, one per-process and one at the edge, plus a replacement for the old
-"e-mail a temporary password" recovery flow.
+layers - the application limiter (a shared Redis store in production, an
+in-process table for a single development process) and the edge proxy - plus a
+replacement for the old "e-mail a temporary password" recovery flow.
 
 ## Application layer
 
-`apitokenStellar/api/v1/services/rate_limit.py`. Counters live in this process:
-there is no Redis in this stack and the change must not invent infrastructure
-it does not use. Consequences, stated plainly:
+`apitokenStellar/api/v1/services/rate_limit.py` implements the budgets in the
+table below against one of two stores:
 
-- One process, one budget. With N uvicorn workers each worker has its own
-  counters, so the effective limit is about N times the table below.
-- Counters reset on deploy/restart. The failure window is 15 minutes, so that
-  blast radius is small and the audit table keeps the history.
-- The proxy layer exists because of the first two points. It is not optional.
+| `RATE_LIMIT_REDIS_URL` | `ENVIRONMENT` | Store | Budget is |
+|---|---|---|---|
+| set | any | Redis | shared by every worker and replica, survives restarts |
+| empty | `development`, `test` | in-process dictionary | per process; correct for a single process |
+| empty | `production` | — | refused at startup (D-02) |
+
+Production must set the URL. `config.py` refuses to start without it, and also
+refuses `RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS=true`, because a per-process
+budget behind N workers is N times the documented limit. Development and test
+keep the in-process store so a checkout starts with no extra service.
+
+### Shared store
+
+Set `RATE_LIMIT_REDIS_URL=redis://:<password>@<host>:6379/0` (or `rediss://`
+for TLS). Production derives it from `REDIS_PASSWORD` in
+`docker-compose.prod.yml`; the optional `rate-limit` profile in
+`docker-compose.yml` provides a local instance. The password must be URL-safe
+(e.g. `openssl rand -hex 32`) because it is interpolated into the URL. It is
+never logged and a startup validation error never echoes the URL.
+
+Every decision is one Lua script, so it is atomic across processes:
+
+- **Fixed window** (`WindowLimiter`): `INCR` plus the first-hit `PEXPIRE` in the
+  same script, so a counter cannot exist without a TTL, and a key written by an
+  older version is repaired on the next hit.
+- **Failure window and backoff** (`AttemptLimiter`): one script reads the state
+  hash (`f` failure timestamps, `s` step, `b` blocked-until, `l` last failure),
+  prunes the window, decides whether this failure crosses the threshold,
+  escalates the step, records the block and writes the hash. Two workers cannot
+  both see the last allowed attempt or overwrite each other's escalation.
+- Keys are `RATE_LIMIT_REDIS_KEY_PREFIX` + limiter name + the same `ip:` /
+  `account:` / `user:` key the process store uses, and always carry a TTL
+  (window, or block + window for a failure state).
+
+**Redis failures fail closed.** Any error while deciding (connection refused,
+timeout, `noeviction` on a full store) raises `503` with
+`{"detail": "server.Rate limit backend unavailable"}`. It is never a silent
+allow: otherwise exhausting the store would disable throttling. The socket
+timeouts are `RATE_LIMIT_REDIS_TIMEOUT_SECONDS` (default 1 s), so a hung store
+fails the request instead of holding it. An unreachable store cannot clear a
+counter either; that is bookkeeping, so it is logged and ignored rather than
+turning a correct password into an error.
+
+In development and test only, `RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS=true`
+falls back to the process counters when Redis is configured but unavailable.
+That keeps a local stack usable without pretending the budget is shared.
+
+The proxy layer (`docker/proxy/nginx.conf`) is still required. It is an
+independent second layer: it enforces its own budget when the API process is
+down or restructuring, and it caps connection and body size before the
+application sees the request.
 
 ### Exact limits (defaults, all configurable in `.env`)
 
@@ -29,7 +75,10 @@ it does not use. Consequences, stated plainly:
 | `PUT /v1/private/users/upload_kyc_images/{id}` | authenticated account and IP | 20 attempts | 15 min | 429 with `Retry-After` |
 | `POST /v1/private/users/documents_others/{id}` | authenticated account and IP | 20 attempts | 15 min | 429 with `Retry-After` |
 
-Settings: `AUTH_RATE_LIMIT_WINDOW_SECONDS`, `AUTH_LOGIN_ACCOUNT_FAILURES`,
+Store settings: `RATE_LIMIT_REDIS_URL`, `RATE_LIMIT_REDIS_KEY_PREFIX`,
+`RATE_LIMIT_REDIS_TIMEOUT_SECONDS`, `RATE_LIMIT_REDIS_FALLBACK_IN_PROCESS`.
+
+Budget settings: `AUTH_RATE_LIMIT_WINDOW_SECONDS`, `AUTH_LOGIN_ACCOUNT_FAILURES`,
 `AUTH_LOGIN_IP_FAILURES`, `AUTH_BACKOFF_BASE_SECONDS`,
 `AUTH_BACKOFF_MAX_SECONDS`, `AUTH_REGISTER_ATTEMPTS`,
 `AUTH_RESET_REQUEST_ACCOUNT_ATTEMPTS`, `AUTH_RESET_REQUEST_IP_ATTEMPTS`,
@@ -43,7 +92,9 @@ blocks the key for `AUTH_BACKOFF_BASE_SECONDS * 2**step`, capped at
 `AUTH_BACKOFF_MAX_SECONDS` (30s, 60s, 120s, 240s, 480s, 900s, 900s...). A quiet
 window - no failure for `AUTH_RATE_LIMIT_WINDOW_SECONDS` - resets the step, and
 a successful login clears the account key. The per-IP key is never cleared by a
-success: one valid account must not buy back the IP budget.
+success: one valid account must not buy back the IP budget. Both stores
+implement exactly this; the Redis scripts are the same rules, executed
+atomically.
 
 ### Uniform answers
 
@@ -131,9 +182,24 @@ itself - it is client-controlled.
 ```bash
 cd apitokenStellar
 uv run pytest tests/test_rate_limit.py            # backoff, timing parity, reset reuse, audit
+uv run pytest tests/test_rate_limit_redis.py      # shared store, atomicity, concurrency, 503
+uv run pytest tests/test_config_startup.py        # production refuses an in-process budget
 uv run pytest tests/test_session_security.py      # login/refresh still behave
 nginx -t -c docker/proxy/nginx.conf               # syntax of the edge example
 ```
+
+The Redis tests use `fakeredis[lua]`, which runs the real scripts, so they need
+no server. To check a real store:
+
+```bash
+redis-cli -h 127.0.0.1 -p 6379 -a "$REDIS_PASSWORD" ping
+redis-cli -h 127.0.0.1 -p 6379 -a "$REDIS_PASSWORD" --scan --pattern 'eara:rl:*'
+redis-cli -h 127.0.0.1 -p 6379 -a "$REDIS_PASSWORD" ttl 'eara:rl:login-account:account:<hash>'
+```
+
+The last two must show a positive TTL and keys that disappear after the window;
+`redis-cli` warns that `-a` is visible in the process list, so use
+`REDISCLI_AUTH` in scripts.
 
 Manual check for the second layer: with the proxy in front, exceed the app limit
 and then the proxy limit separately; the proxy must still return `429` after
