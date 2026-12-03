@@ -61,7 +61,7 @@ removal that would leave fewer administrators than the threshold.
 | Rotate one administrator | `propose_rotation`, `approve_rotation_proposal`, `execute_rotation_proposal`, `cancel_rotation_proposal`, `get_rotation_proposal`, `get_rotation_proposal_hash` | yes | yes | explicit |
 | Pause / unpause the registry | `propose_pause`, `propose_unpause`, `approve_pause_proposal`, `execute_pause_proposal`, `cancel_pause_proposal`, `get_pause_proposal`, `get_pause_proposal_hash` | yes | **no** | explicit, as soon as the approvals exist |
 | Upgrade the WASM | `propose_upgrade`, `approve_upgrade`, `execute_upgrade`, `cancel_upgrade`, `get_upgrade_proposal`, `get_upgrade_proposal_hash` | yes | yes | explicit |
-| **Add/remove a trusted issuer** | `add_trusted_issuer`, `remove_trusted_issuer` | **no — one administrator** | no | immediately |
+| **Add/remove a trusted issuer** | `propose_issuer_change`, `approve_issuer_change`, `execute_issuer_change`, `cancel_issuer_change`, `get_issuer_proposal`, `get_issuer_proposal_hash` | yes | yes | explicit |
 | **Add/remove a restricted country** | `add_restricted_country`, `remove_restricted_country` | **no — one administrator** | no | immediately |
 
 Timelock and validity:
@@ -73,12 +73,12 @@ Timelock and validity:
   `ProposalExpired` and the change must be re-proposed.
 - Pause is deliberately **not** timelocked: an emergency deny should not wait 72 h. It is still
   threshold-gated, and an unpause runs through the same machine.
-- Add and remove share one open `AdminProposal` slot; rotation, pause and upgrade each have their own
-  (`DataKey::{AdminProposal,RotationProposal,PauseProposal,UpgradeProposal}`). Proposing into an
-  occupied add/remove, rotation or pause slot returns `ProposalActive`; an upgrade slot returns
-  `panic!("an upgrade proposal is already active")` unless the stored proposal has already expired,
-  which lets a new proposal replace a dead one. Cancelling is restricted to the proposer (`cancel_*`
-  compares `proposal.proposer`, otherwise `NotAdmin`).
+- Add and remove share one open `AdminProposal` slot; rotation, pause, upgrade and issuer changes each
+  have their own (`DataKey::{AdminProposal,RotationProposal,PauseProposal,UpgradeProposal,IssuerProposal}`).
+  Proposing into an occupied add/remove, rotation, pause or issuer slot returns `ProposalActive`; an
+  upgrade slot returns `panic!("an upgrade proposal is already active")` unless the stored proposal has
+  already expired, which lets a new proposal replace a dead one. Cancelling is restricted to the
+  proposer (`cancel_*` compares `proposal.proposer`, otherwise `NotAdmin`).
 
 ### 2.3 Proposal digests
 
@@ -97,6 +97,7 @@ sha256( "CID-GOV" | layout_version:u8 (=1) | kind:u8 | body... )
 | 2 | pause/unpause | action `u32` (1 pause, 2 unpause) |
 | 3 | upgrade | wasm_hash `BytesN<32>` |
 | 4 | rotation | old_admin `Address`, new_admin `Address` |
+| 5 | issuer change | action `u32` (1 add, 2 remove), issuer `Address` |
 
 Proposer, approvals, `execute_after` and `expires_at` are excluded because approvals are appended as
 the proposal advances. A console that rebuilds these digests off-chain must reproduce the layout
@@ -108,7 +109,10 @@ Each proposal stores `committee_epoch` and `threshold_snapshot`. Both are re-che
 is recorded and again before execution; a mismatch returns `GovernanceChanged`. Executing an add,
 remove or rotation bumps `GovernanceEpoch`, so every other open proposal becomes stale: its stored
 epoch no longer matches and any approval or execution against it returns `GovernanceChanged` until it
-is re-proposed. The executed family's own slot is cleared immediately.
+is re-proposed. The executed family's own slot is cleared immediately. An issuer-change execution
+does not bump the epoch — the committee did not change — but it does re-validate the current trusted
+set, so an add of an already-trusted issuer or a removal of an absent one fails closed instead of
+silently applying a stale intent.
 
 ### 2.5 Recovery
 
@@ -118,18 +122,23 @@ is re-proposed. The executed family's own slot is cleared immediately.
 - **Lost administrator, removal needed:** an add/remove proposal works only while the resulting set
   stays within 3–5 and at or above the threshold. Removing below the threshold is
   `InvalidAdminSet`; add the replacement first, then remove.
-- **Compromised issuer:** `remove_trusted_issuer` takes effect immediately for reads — every read
-  re-checks the certificate's issuer against the trusted set, so the removed issuer's existing
-  certificates stop counting without touching the records.
+- **Compromised issuer:** removal is itself a governed change. An administrator opens
+  `propose_issuer_change(..., IssuerAction::Remove, issuer)`, the committee approves, and after the
+  timelock `execute_issuer_change` applies it. Once executed it takes effect immediately for reads —
+  every read re-checks the certificate's issuer against the trusted set, so the removed issuer's
+  existing certificates stop counting without touching the records. Removal is not instant because a
+  single administrator can no longer change the set; rotating an administrator or pausing the registry
+  are the faster emergency levers.
 - **Paused registry:** unpause requires the threshold. While paused, reads deny and `set_compliance`
   is refused; only the deny-only writes (revoke, suspend) still land.
 
 Events cover every step: `AdminProposalCreated` / `AdminProposalApproved`, `AdminAdded` /
 `AdminRemoved`, `RotationProposed` / `RotationApproved` / `AdminRotated`, `PauseProposed` /
 `UnpauseProposed` / `PauseProposalApproved` / `Paused` / `Unpaused`, `UpgradeProposed` /
-`UpgradeApproved` / `UpgradeExecuted`, plus the `*Cancelled` events and `TrustedIssuerAdded` /
-`TrustedIssuerRemoved` / `CountryRestricted` / `CountryUnrestricted`. Record writes emit
-`ComplianceUpdated`.
+`UpgradeApproved` / `UpgradeExecuted`, `IssuerProposalCreated` / `IssuerProposalApproved` /
+`IssuerChangeExecuted` / `IssuerProposalCancelled`, plus the `*Cancelled` events and
+`TrustedIssuerAdded` / `TrustedIssuerRemoved` / `CountryRestricted` / `CountryUnrestricted`. Record
+writes emit `ComplianceUpdated`.
 
 ## 3. The certificate
 
@@ -204,7 +213,8 @@ While paused:
 | `is_compliant(user, min_level)` | none (view) | `true` only when every condition in §3.1 holds | never errors; `false` on anything else, including no record |
 | `check_compliance_with_country(user, min_level)` | none (view) | `is_compliant` **and** the certificate's `country_code` is not in the restricted list | never errors; `false` on anything else |
 | `is_trusted_issuer(issuer)` | none (view) | issuer is in the trusted set | never errors |
-| `add_trusted_issuer(admin, issuer)` / `remove_trusted_issuer(admin, issuer)` | administrator | set updated, event emitted | `NotAdmin` 1, `AlreadyTrustedIssuer` 7 / `IssuerNotFound` 8 |
+| `propose_issuer_change(proposer, action, issuer)` / `approve_issuer_change(approver, hash)` / `execute_issuer_change(caller, hash)` / `cancel_issuer_change(caller)` | administrator | governed set change, events emitted | `NotAdmin` 1, `AlreadyTrustedIssuer` 7 / `IssuerNotFound` 8 at propose or execution, `ProposalActive` 18, `NoActiveProposal` 19, `AlreadyApproved` 20, `InsufficientApprovals` 21, `TimelockNotElapsed` 22, `ProposalExpired` 23, `GovernanceChanged` 24, `ProposalHashMismatch` 25 |
+| `get_issuer_proposal()` / `get_issuer_proposal_hash()` | none (view) | active issuer proposal and its digest, or `None` | — |
 | `add_restricted_country(admin, code)` / `remove_restricted_country(admin, code)` | administrator | list updated, event emitted | `NotAdmin` 1, `CountryAlreadyRestricted` 9 / `CountryNotRestricted` 10 |
 | `get_trusted_issuers()` / `get_restricted_countries()` | none (view) | current lists | — |
 | `is_country_restricted(code)` | none (view) | membership test | — |
@@ -319,8 +329,12 @@ Entry points on the token: `propose_compliance_registry(proposer, new_registry)`
 The order is fixed, and it is the risky part of a rollout:
 
 1. **Deploy or upgrade Compliant-ID first.** Record the contract id.
-2. **Ensure the platform issuer is trusted** on that registry. The backend adds it on the first KYC
-   approval (`ensure_platform_issuer_trusted`), and `add_trusted_issuer` is a single-admin call.
+2. **Ensure the platform issuer is trusted** on that registry. This is a governed change: an
+   administrator opens `propose_issuer_change(proposer, IssuerAction::Add, platform_issuer)`, the
+   committee approves, and after the 72 h timelock any administrator executes it (driven by the
+   admin console's *Trusted Issuer Governance* panel or by
+   `stellar_contracts/scripts/set-issuer.sh`). The backend no longer adds it: a KYC approval against a
+   registry where the platform issuer is missing fails closed with a 409 pointing at the governance.
 3. **Propose the registry on the token** with `propose_compliance_registry`. This fails if the address
    does not answer `is_compliant`.
 4. **Approve until the threshold is reached.** The change executes on the last approval.
@@ -341,13 +355,11 @@ to recover from a bad address, propose a working one. Removing the check is not 
 These are deliberate, known gaps in the current revision — document them rather than implying
 otherwise:
 
-1. **Issuer and restricted-country management are single-administrator.** `add_trusted_issuer`,
-   `remove_trusted_issuer`, `add_restricted_country` and `remove_restricted_country` each need one
-   current administrator and are not timelocked. The M-of-N machine covers **administrators, pause,
-   upgrade and rotation** on the registry, and the **registry address** on the token. A compromised
-   administrator key can therefore add an issuer or restrict a country without a second approval.
-   Rotating the committee (rotation proposal) is the mitigation, and removing a rogue issuer is
-   immediate.
+1. **Restricted-country management is single-administrator.** `add_restricted_country` and
+   `remove_restricted_country` each need one current administrator and are not timelocked. The M-of-N
+   machine covers **administrators, pause, upgrade, rotation and trusted issuers** on the registry, and
+   the **registry address** on the token. A compromised administrator key can therefore restrict a
+   country without a second approval. Rotating the committee (rotation proposal) is the mitigation.
 2. **Registry change is not timelocked** (token side), unlike the registry's own proposals.
 3. **`threshold = 1` is accepted by the constructor.** The "one administrator cannot change it"
    property assumes a threshold above 1.
@@ -374,6 +386,9 @@ traceability is [`security-test-matrix.md`](security-test-matrix.md); these are 
 | Digest mismatch and duplicate approval are rejected | `compliant-id:test_proposal_hash_mismatch_rejected`, `test_duplicate_approval_rejected` |
 | Pause/unpause need the threshold; unpause needs a pause | `compliant-id:test_pause_and_unpause_require_threshold`, `test_unpause_requires_paused_state` |
 | Upgrade is timelocked and hash-bound | `compliant-id:test_upgrade_is_timelocked_and_hash_bound` |
+| Issuer change needs threshold and timelock; digest-bound | `compliant-id:test_issuer_change_adds_after_threshold_and_emits`, `test_issuer_change_requires_threshold`, `test_issuer_change_timelocked`, `test_issuer_change_expires`, `test_issuer_change_hash_mismatch_rejected`, `test_issuer_change_duplicate_approval_rejected` |
+| Issuer change is revalidated and stale after a committee change | `compliant-id:test_issuer_change_revalidated_at_execution`, `test_remove_issuer_change_revalidated_at_execution`, `test_issuer_change_stale_committee_rejected` |
+| Issuer proposal slot is single; cancel is proposer-only | `compliant-id:test_issuer_change_proposal_slot_is_single`, `test_cancel_issuer_change_only_by_proposer` |
 | Removed issuer's certificate is ignored | `compliant-id:test_removed_issuer_certificate_ignored` |
 | Epoch advance invalidates earlier certificates | `compliant-id:test_epoch_advance_invalidates_certificates` |
 | Invalidation is O(1) with many records | `compliant-id:test_epoch_advance_o1_with_many_records` |
@@ -385,8 +400,8 @@ traceability is [`security-test-matrix.md`](security-test-matrix.md); these are 
 | A registry without `is_paused` still enforces compliance | `lunarxy-token:test_registry_without_pause_entry_point_still_enforces_compliance` |
 | Registry change needs the threshold and emits an event | `lunarxy-token:test_registry_address_change_requires_threshold` |
 | Registry approval is digest-bound; proposer-only cancel | `lunarxy-token:test_registry_change_approval_binds_to_the_digest`, `test_registry_change_requires_admin`, `test_registry_change_cancel_only_by_proposer` |
-| KYC neither grants issuer authority nor changes the issuer | `apitokenStellar/tests/test_kyc_compliance.py::test_kyc_approval_writes_platform_attributed_record` |
-| Investor issuer grants are revoked and reissued idempotently | `apitokenStellar/tests/test_compliance_issuer_grants.py::test_run_revokes_and_reissues_idempotently`, `::test_dry_run_plans_without_writing` |
+| KYC neither grants issuer authority nor changes the issuer | `apitokenStellar/tests/test_kyc_compliance.py::test_kyc_approval_writes_platform_attributed_record`, `::test_kyc_approval_fails_closed_when_platform_issuer_is_untrusted` |
+| Investor issuer grants are reported for governance and reissued | `apitokenStellar/tests/test_compliance_issuer_grants.py::test_run_reports_and_reissues_idempotently`, `::test_dry_run_plans_without_writing` |
 | A cached `kyc_valid` never overrides the chain | `apitokenStellar/tests/test_compliance.py::test_cached_kyc_does_not_override_chain` |
 | A registry failure denies rather than allows | `apitokenStellar/tests/test_compliance.py::test_registry_failure_denies`, `test_compliance_issuer_grants.py::test_unreadable_registry_fails_closed` |
 | A country mismatch is denied; the country-aware check is used | `apitokenStellar/tests/test_compliance.py::test_country_mismatch_denied`, `::test_approval_uses_country_aware_check` |

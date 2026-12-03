@@ -283,9 +283,11 @@ proven. Each item is therefore treated as compromised until rotation and verific
   timelock; then write the new secret to Vault. If add/remove was used, remove the old administrator only
   after the new one is active.
 - **Verification:** `get_admins` contains the new address and not the old; the old key cannot
-  `set_compliance` or `add_trusted_issuer`; a KYC approval through the backend writes a record; the
-  rotation event is on-chain; the Vault secret derives the new public address. If mainnet starts with a
-  fresh registry, set the new committee at construction and do not migrate the testnet administrator.
+  `set_compliance`; issuer grants are a timelocked M-of-N change driven by
+  `stellar_contracts/scripts/set-issuer.sh`, not a single-admin call; a KYC approval through the
+  backend writes a record; the rotation event is on-chain; the Vault secret derives the new public
+  address. If mainnet starts with a fresh registry, set the new committee at construction and do not
+  migrate the testnet administrator.
 - **Order / dependencies:** on-chain before Vault; never remove the old administrator before the new one
   is active and Vault is updated. Coordinate with K-16.
 - **Owner:** Compliance Lead, with Contracts Lead.

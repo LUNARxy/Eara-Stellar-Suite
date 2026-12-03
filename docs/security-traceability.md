@@ -2,9 +2,10 @@
 
 OpenSpec change: `security-hardening` (task 15.5)
 Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
-`make verify` (15.2) was last re-run on 2026-12-03, after the D-02 closure, and passed (see
-"Verification gates"). That run re-executed every suite, so it also covers the D-09, D-05 and D-04
-closures, whose earlier runs had only re-executed their own suites.
+`make verify` (15.2) was last re-run on 2026-12-03, after the D-12 residual closure (console
+migration plus the kind-5 digest parity test), and passed (see "Verification gates"). That run
+re-executed every suite, so it also covers the D-09, D-05, D-04 and D-02 closures, whose earlier runs
+had only re-executed their own suites.
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -55,7 +56,7 @@ run; D-07 records it.
 | 16 | Upload and PDF limits | data-protection: uploads and PDF processing are bounded | 11.4, 11.6 | implemented | `tests/test_uploads.py` (20), `tests/test_antivirus.py` (13), `tests/test_config_startup.py::test_production_requires_the_antivirus_flag`, `::test_production_requires_an_antivirus_command`; DP-11...DP-14, DP-19, DP-20 | — (D-04 resolved) |
 | 17 | Deploy is single-flight | deployment-security: contract deployment is single-flight and recoverable; invest-contract-registry: read-only projection | 10.1-10.4 | implemented | `tests/test_deployment.py` (13); DS-07...DS-10, ICR-01...ICR-05 | — |
 | 18 | Payments go to treasury; residue only through M-of-N sweep | signed-mint-quote: payments settle in the treasury; token-governance: sweep is a governed recovery | 3.5, 3.6, 13.9 | implemented | lunarxy-token `test_payment_routed_to_treasury`, `test_treasury_balance_delta_exact`, `test_sweep_residue_executes_with_threshold_and_event`; SMQ-12...SMQ-16 | D-10 |
-| 19 | Compliant-ID governance | compliance-registry: the registry is governed by M-of-N administrators | 14.1 | implemented | compliant-id `test_single_admin_cannot_change_registry`, `test_admin_change_timelocked_and_emitted`, `test_lost_administrator_recovery`; CR-04...CR-06 | D-12 |
+| 19 | Compliant-ID governance | compliance-registry: the registry is governed by M-of-N administrators | 14.1 | implemented | compliant-id `test_single_admin_cannot_change_registry`, `test_admin_change_timelocked_and_emitted`, `test_lost_administrator_recovery`, `test_issuer_change_adds_after_threshold_and_emits`, `test_issuer_change_requires_threshold`, `test_issuer_change_timelocked`, `test_issuer_change_stale_committee_rejected`, `test_issuer_change_revalidated_at_execution`; CR-04...CR-06, CR-18...CR-20 | — (D-12 resolved) |
 | 20 | Issuer- and epoch-scoped certificates | compliance-registry: certificates are scoped to issuer and epoch | 14.2, 14.3 | implemented | compliant-id `test_removed_issuer_certificate_ignored`, `test_epoch_advance_invalidates_certificates`; CR-07, CR-08 | — |
 | 21 | On-chain compliance is authoritative | compliance-registry: on-chain compliance is authoritative and fails closed; country participates | 3.7, 6.6, 14.4 | implemented | `tests/test_compliance.py` (6), `tests/test_signing.py::test_compliance_lookup_failure_returns_503`, lunarxy-token `test_registry_unreachable_denies_movement`; CR-09...CR-12, SMQ-21, SMQ-22 | D-08 |
 | 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`, `test_burn_by_non_compliant_holder_refused`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`; CR-13...CR-17 | D-10 |
@@ -90,8 +91,8 @@ run; D-07 records it.
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
 **Counts:** 51 decisions — 49 `implemented`, 2 `partially_implemented` (15, 27),
-0 `deferred`, 0 `blocked`. Six deviations remain open (D-03, D-06…D-08, D-10, D-12); D-01, D-02,
-D-04, D-05, D-09, D-11 and D-13 are kept below as resolved history and are not counted. D-06 is
+0 `deferred`, 0 `blocked`. Five deviations remain open (D-03, D-06…D-08, D-10); D-01, D-02,
+D-04, D-05, D-09, D-11, D-12 and D-13 are kept below as resolved history and are not counted. D-06 is
 mitigated in the compose configuration and documented, but it is still counted because at-rest
 encryption remains a host/collector requirement rather than a repository control. No decision is
 marked `blocked` because none of the 51 depends on the 15.3 rehearsal for its implementation: every
@@ -101,8 +102,8 @@ acceptance gate, and its absence is recorded as D-07.
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Six are open
-(D-03, D-06…D-08, D-10, D-12); D-01, D-02, D-04, D-05, D-09, D-11 and D-13 are retained below as
+planned follow-up. Line numbers are from the files at the time of this appendix. Five are open
+(D-03, D-06…D-08, D-10); D-01, D-02, D-04, D-05, D-09, D-11, D-12 and D-13 are retained below as
 resolved history and are excluded from that count. D-06 has been reduced to its host-side remainder
 but stays open until that remainder is a verified deployment control, not a checklist item.
 
@@ -348,15 +349,51 @@ but stays open until that remainder is a verified deployment control, not a chec
   existing `test_frozen_account_cannot_burn` and `test_burn_blocked_when_paused` still pass.
   `docs/security-test-matrix.md` CR-17.
 
-### D-12 — Compliant-ID issuer management remains single-administrator
+### D-12 — (resolved 2026-12-03) Compliant-ID issuer management was single-administrator
 
-- **Decision:** 19. **Status:** partially implemented.
-- **Evidence:** `docs/compliance-model.md:315,336` — `add_trusted_issuer` is a single-admin call,
-  and issuer and restricted-country management are listed as single-administrator. The 3-5 admin M-of-N
-  governance (14.1) covers admin set, pause, upgrade and rotation, not issuer grants.
-- **Impact:** one compromised registry administrator can mint compliance records for arbitrary wallets
-  by adding an issuer key, which is the authority 14.2/14.3 then scope. The admin-set threshold does
-  not protect this path.
+- **Decision:** 19. **Status:** resolved. This entry is not counted among the five open deviations.
+- **Was:** `add_trusted_issuer` and `remove_trusted_issuer` were single-administrator calls with no
+  threshold or timelock, so one compromised registry administrator could mint compliance records for
+  arbitrary wallets by adding an issuer key. The 14.1 M-of-N machine covered the committee, pause,
+  upgrade and rotation, not issuer grants.
+- **Now:** `stellar_contracts/contracts/compliant-id/src/issuer.rs` implements one shared
+  `IssuerProposal` slot driven by `propose_issuer_change(proposer, action, issuer)`,
+  `approve_issuer_change(approver, proposal_hash)` and
+  `execute_issuer_change(caller, proposal_hash)`, plus `cancel_issuer_change`,
+  `get_issuer_proposal` and `get_issuer_proposal_hash`. The proposal snapshots the committee epoch
+  and threshold, carries the 72 h `execute_after` timelock and the 7-day `PROPOSAL_VALIDITY` window,
+  and binds to `CID-GOV` layout kind 5 (`action u32` + `issuer Address`). Execution re-checks the
+  committee, the digest, the threshold, the timelock, the expiry and the current trusted set before
+  writing, then emits `TrustedIssuerAdded`/`TrustedIssuerRemoved` and `IssuerChangeExecuted`.
+  The single-admin entry points were removed from the contract ABI; every call site now uses the
+  governance flow.
+- **Backend:** `ensure_platform_issuer_trusted` no longer writes. It reads `is_trusted_issuer` and
+  fails closed with 409 (missing grant, with the governance entry points in the message) or 503
+  (registry unreadable). `compliance_maintenance.run` never calls `remove_trusted_issuer`; it reports
+  each investor issuer as requiring an M-of-N proposal and only reissues records not already
+  attributed to the platform issuer.
+- **Evidence:** compliant-id `test_issuer_change_adds_after_threshold_and_emits`,
+  `test_issuer_change_requires_threshold`, `test_issuer_change_timelocked`,
+  `test_issuer_change_expires`, `test_issuer_change_stale_committee_rejected`,
+  `test_issuer_change_hash_mismatch_rejected`, `test_issuer_change_duplicate_approval_rejected`,
+  `test_issuer_change_proposal_slot_is_single`, `test_issuer_change_revalidated_at_execution`,
+  `test_remove_issuer_change_revalidated_at_execution`, `test_cancel_issuer_change_only_by_proposer`,
+  `test_issuer_digest_matches_the_console_golden_vectors` (the four kind-5 golden hashes, shared with
+  the console);
+  `apitokenStellar/tests/test_kyc_compliance.py::test_kyc_approval_fails_closed_when_platform_issuer_is_untrusted`,
+  `::test_kyc_approval_fails_closed_when_registry_read_fails`;
+  `apitokenStellar/tests/test_compliance_issuer_grants.py::test_run_reports_and_reissues_idempotently`,
+  `::test_run_fails_closed_when_platform_issuer_is_untrusted`.
+- **Operations:** `stellar_contracts/scripts/set-issuer.sh propose|approve|execute|status` drives the
+  flow and reads the digest from the contract; no secret is passed on argv. The admin console is
+  migrated: `CompliantIdService` exposes `proposeIssuerChange` / `approveIssuerChange` /
+  `executeIssuerChange` / `cancelIssuerChange`, `CompliantIdAdminGovernance.vue` drives the review
+  and the fail-closed guard, and `compliantIdDigest.ts` reproduces the kind-5 preimage. Digest
+  parity is pinned on both sides: `superWebAdminStellar/tests/compliantIdGovernance.test.ts` asserts
+  the four golden hashes off-chain, and compliant-id
+  `test_issuer_digest_matches_the_console_golden_vectors` asserts the same four against
+  `governance::issuer_hash`, so a layout change fails both suites instead of failing only when an
+  operator signs.
 
 ### D-13 — (resolved 2026-12-03) The investor client validates the quote; typed confirmation is still missing
 
@@ -397,17 +434,23 @@ a green suite for proof.
 
 | Gate | State | Consequence |
 |---|---|---|
-| 15.2 full regression (`make verify`) | passed 2026-12-03 after the D-02 closure: contracts 259 (56 `compliant-id` + 192 `lunarxy-token` + 11 `simple-token`), backend 514 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
+| 15.2 full regression (`make verify`) | passed 2026-12-03 after the D-12 residual closure: contracts 270 (67 `compliant-id` + 192 `lunarxy-token` + 11 `simple-token`), backend 517 passed / 1 skipped, admin 219, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
 | 15.3 testnet rehearsal | blocked (D-07) | The end-to-end path has never run against a real network; system-level acceptance is pending. |
 | 15.4 pre-mainnet key rotation | complete, not executed by design | `docs/pre-mainnet-key-rotation.md` inventories every exposed credential and no rotation was performed; mainnet launch is gated on running it. |
 
-The row above is the full `make verify` run after the D-02 closure, so it includes D-09: the
-contract suite reports 56 / 192 / 11 = 259, and the six D-09 tests are the evidence named in row 5
-and TG-05. The D-02 closure added 18 backend tests (15 in `tests/test_rate_limit_redis.py` and 3
-production-store checks in `tests/test_config_startup.py`), which is the 496 -> 514 difference; it
-changed no contract or frontend file, so the admin (196) and investor (154) numbers are unchanged.
-The WASM size in the "Why a dependency" bullet of the D-09 entry is from `stellar contract build` in
-`contracts/lunarxy-token` before and after that change.
+The row above is the full `make verify` run after the D-12 residual closure, so it includes D-09 and
+D-02: the contract suite reports 67 / 192 / 11 = 270, and the six D-09 tests are the evidence named
+in row 5 and TG-05. The D-02 closure added 18 backend tests (15 in `tests/test_rate_limit_redis.py`
+and 3 production-store checks in `tests/test_config_startup.py`), which is the 496 -> 514 difference;
+the D-12 closure adds three backend tests (two in `tests/test_kyc_compliance.py`, one in
+`tests/test_compliance_issuer_grants.py`), which is the 514 -> 517 difference, and ten compliant-id
+tests, which is the 56 -> 66 difference. The residual closure adds the kind-5 digest parity test,
+`test_issuer_digest_matches_the_console_golden_vectors` (66 -> 67), and records the 23 console tests
+in `superWebAdminStellar/tests/compliantIdGovernance.test.ts` that accompany the migrated
+`CompliantIdAdminGovernance` panel (admin 196 -> 219). It changed no LunarXY contract or investor
+app file, so lunarxy-token (192) and investor (154) are unchanged. The WASM size in the "Why a
+dependency" bullet of the D-09 entry is from `stellar contract build` in `contracts/lunarxy-token`
+before and after that change.
 
 ## Method
 

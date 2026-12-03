@@ -1,9 +1,10 @@
 # Governance console: review before signing
 
-The admin governance console (`superWebAdminStellar/src/components/LunarxyAdminGovernance.vue`)
-never signs an approval for content it has not just read back from the contract. This document
-records the binding, the digest layout and the one operational consequence: the console and the
-`lunarxy-token` contract must be deployed together.
+The admin governance console (`superWebAdminStellar/src/components/LunarxyAdminGovernance.vue` for a
+LunarXY token, `CompliantIdAdminGovernance.vue` for the Compliant-ID registry) never signs an
+approval for content it has not just read back from the contract. This document records the binding,
+the digest layouts and the one operational consequence: each console and the contract it drives must
+be deployed together.
 
 ## Flow
 
@@ -82,6 +83,81 @@ probes `is_compliant` on the proposed address, so proposing an address that is n
 registry is rejected; a single administrator cannot make the change unless the token's threshold is
 1. See `docs/deployment-lifecycle.md` and `docs/compliance-model.md`.
 
+Trusted-issuer management on that registry is driven from the same console
+(`CompliantIdAdminGovernance.vue`, reached from *Compliant-ID Registry*). Adding or removing an
+issuer is an M-of-N, timelocked decision; there is no single-administrator write.
+
+## Compliant-ID issuer governance (CID-GOV, kind 5)
+
+The registry has its own digest family. Do not confuse it with `LXY-GOV`: same construction,
+different domain separator and kind table.
+
+```text
+sha256( "CID-GOV" | layout_version:u8 (1) | kind:u8 | body... )
+```
+
+| kind | id | body |
+|---|---|---|
+| admin | 1 | action u32 (1 add, 2 remove), target Address |
+| pause | 2 | action u32 (1 pause, 2 unpause) |
+| upgrade | 3 | `wasm_hash` BytesN\<32\> |
+| rotation | 4 | `old_admin` Address, `new_admin` Address |
+| issuer | 5 | action u32 (1 add, 2 remove), issuer Address |
+
+`superWebAdminStellar/src/services/stellar/compliantIdDigest.ts` implements kind 5 (the only family
+this console drives); `compliantIdProposal.ts` builds the review and runs the guard. Values are
+XDR-encoded exactly as in the contract, including the SCVal wrapper around the `u32` action.
+
+Flow for a trusted-issuer change:
+
+1. **Propose.** With no open proposal, pick Add or Remove, enter the issuer address, press *Review
+   Proposal*, then type the issuer address again to confirm. The review shows the action, the
+   issuer, the approval threshold, the timelock and the computed proposal hash. `POST` the proposal
+   with `propose_issuer_change(proposer, IssuerAction, issuer)`. Add and remove share one slot: a
+   second proposal while one is open returns `ProposalActive`.
+2. **Approve.** On *Approve Issuer Change* the console re-reads `get_issuer_proposal` and
+   `get_issuer_proposal_hash`, rebuilds the review and runs the same fail-closed guard described
+   above: a missing proposal, an expiry, a missing digest, a digest the contract would not
+   reproduce, or any changed field aborts before the wallet is touched. It then signs
+   `approve_issuer_change(approver, digest)`.
+3. **Execute.** *Execute Issuer Change* is disabled until the approval count reaches
+   `threshold_snapshot` **and** `now >= execute_after`, and stays disabled once
+   `now > expires_at`. It re-reads, re-verifies and signs `execute_issuer_change(caller, digest)`.
+4. **Cancel.** Only the proposer sees *Cancel Proposal*; `cancel_issuer_change(caller)` clears the
+   slot.
+
+The panel shows action, issuer, proposer, approvals vs threshold, `execute_after`, `expires_at`, a
+single status label (awaiting approvals / timelocked / executable / expired) and the digest read
+back from the contract. Execution is never offered before the 72 h timelock or after the 7-day
+expiry; the contract returns `TimelockNotElapsed` and `ProposalExpired` respectively if a client
+tries anyway.
+
+### Deployment consequence for the registry pair
+
+The console and the Compliant-ID contract must be deployed together:
+
+- **New console against an old registry** fails closed. The console probes
+  `get_issuer_proposal_hash`; a simulation failure means the entry point does not exist, so the
+  panel states the issuer-proposal ABI is unavailable and disables propose, approve, execute and
+  cancel. Nothing is signed. An old registry also lacks `propose_issuer_change`, so an attempt
+  would fail at simulation.
+- **Old console against the new registry** cannot change the trusted set: it would call the removed
+  `add_trusted_issuer` / `remove_trusted_issuer`, which no longer exist.
+
+The registry address is baked into the console build (`VUE_APP_COMPLIANT_ID_CONTRACT_ADDRESS`), so
+replacing the contract requires rebuilding the console with the new address. Until both are
+updated, drive issuer changes with `stellar_contracts/scripts/set-issuer.sh propose|approve|execute|status`
+against a contract that already implements the proposal flow; that script reads the digest back from
+the contract and never recomputes it.
+
+Golden vectors for kind 5 are pinned in `tests/compliantIdGovernance.test.ts` (add/remove for two
+fixed addresses), derived independently from the documented layout and the contract's `issuer_hash`.
+The contract pins the same four digests in
+`stellar_contracts/contracts/compliant-id/src/test.rs::test_issuer_digest_matches_the_console_golden_vectors`,
+so a layout change fails the Rust suite and the console suite together. A green contract suite with a
+red console suite (or the reverse) means the two were built against different digests; redeploy them
+as a pair.
+
 ## Timelock and expiry
 
 The console reads `execute_after` and `expires_at` from each proposal, shows the remaining time and
@@ -104,4 +180,6 @@ yarn test:governance   # tsc -p tsconfig.test.json && node --test .test-dist/tes
 
 The suite covers the digest layout and its golden vectors, a changed proposal hash, a display that no
 longer matches the fresh read, a proposal that disappeared, a missing contract digest, and an expired
-proposal. `make verify` runs it with the contract suite.
+proposal. `tests/compliantIdGovernance.test.ts` adds the same coverage for the Compliant-ID issuer
+digest (CID-GOV kind 5) and its approval/execution gate. `make verify` runs it with the contract
+suite.

@@ -88,7 +88,7 @@ Spec: `specs/compliance-registry/spec.md`
 |---|---|---|---|---|---|
 | CR-01 | Approval does not create a global issuer | tests/test_kyc_compliance.py::test_kyc_approval_writes_platform_attributed_record (asserts no issuer was added and the investor wallet is not in the trusted set) | pytest | exists | 6.1 |
 | CR-02 | Platform issuer writes the record | tests/test_kyc_compliance.py::test_kyc_approval_writes_platform_attributed_record (the signing key resolves to the platform public key, never the investor wallet) | pytest | exists | 6.2 |
-| CR-03 | Existing investor grants are revoked | tests/test_compliance_issuer_grants.py::test_run_revokes_and_reissues_idempotently (plus `::test_dry_run_plans_without_writing` and `::test_unreadable_registry_fails_closed`); the fixture registry confirms the plan, so re-confirm against testnet before release | pytest | exists | 6.3 |
+| CR-03 | Existing investor grants are reported for governed removal and records reissued | tests/test_compliance_issuer_grants.py::test_run_reports_and_reissues_idempotently (plus `::test_dry_run_plans_without_writing`, `::test_run_fails_closed_when_platform_issuer_is_untrusted`, `::test_unreadable_registry_fails_closed`); the job never revokes, so the fixture registry confirms the reported plan | pytest | exists | 6.3 |
 | CR-04 | Single administrator cannot change the registry | compliant-id:test_single_admin_cannot_change_registry | cargo test | exists | 14.1 |
 | CR-05 | Administrator change is timelocked and emitted | compliant-id:test_admin_change_timelocked_and_emitted | cargo test | exists | 14.1 |
 | CR-06 | Lost administrator can be recovered | compliant-id:test_lost_administrator_recovery (plus `test_remove_admin_respects_minimum_set`) | cargo test | exists | 14.1 |
@@ -103,13 +103,17 @@ Spec: `specs/compliance-registry/spec.md`
 | CR-15 | Registry pause blocks token movement | lunarxy-token:test_registry_pause_blocks_token_movement (plus `test_registry_unreachable_denies_movement`, `test_registry_not_configured_denies_movement`, `test_registry_without_pause_entry_point_still_enforces_compliance`) | cargo test | exists | 14.4 |
 | CR-16 | Registry address change is governed | lunarxy-token:test_registry_address_change_requires_threshold (plus `test_registry_change_approval_binds_to_the_digest`, `test_registry_change_requires_admin`, `test_registry_change_cancel_only_by_proposer`) | cargo test | exists | 14.5 |
 | CR-17 | Burn paths require compliance | lunarxy-token:test_burn_by_non_compliant_holder_refused (plus `test_burn_by_compliant_holder_succeeds`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_from_by_compliant_holder_succeeds`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`, `test_token_pause_still_blocks_a_compliant_burn`, `test_recovery_burn_is_exempt_from_compliance`) | cargo test | exists | 14.4 |
+| CR-18 | Issuer add/remove requires the M-of-N threshold and the 72 h timelock | compliant-id:test_issuer_change_adds_after_threshold_and_emits, `::test_issuer_change_requires_threshold`, `::test_issuer_change_timelocked`, `::test_issuer_change_expires` | cargo test | exists | 14.1 |
+| CR-19 | Issuer change is digest-bound, committee-scoped and revalidated at execution | compliant-id:test_issuer_change_hash_mismatch_rejected, `::test_issuer_change_duplicate_approval_rejected`, `::test_issuer_change_stale_committee_rejected`, `::test_issuer_change_proposal_slot_is_single`, `::test_issuer_change_revalidated_at_execution`, `::test_remove_issuer_change_revalidated_at_execution`, `::test_cancel_issuer_change_only_by_proposer`; digest parity pinned on both sides by `::test_issuer_digest_matches_the_console_golden_vectors` and `superWebAdminStellar/tests/compliantIdGovernance.test.ts` (same four kind-5 golden hashes) | cargo test, node | exists | 14.1 |
+| CR-20 | The backend never grants or revokes issuer authority itself | tests/test_kyc_compliance.py::test_kyc_approval_fails_closed_when_platform_issuer_is_untrusted, `::test_kyc_approval_fails_closed_when_registry_read_fails`, tests/test_compliance_issuer_grants.py::test_run_reports_and_reissues_idempotently | pytest | exists | 6.3 |
 
 Documentation cross-check for task 14.6 (not a spec scenario, so no matrix ID): re-read
 [`compliance-model.md`](compliance-model.md) against `compliant-id/src/{contract,admin,governance,
-upgrade,storage_types}.rs`, `lunarxy-token/src/{compliance,contract}.rs` and
-`apitokenStellar/api/v1/services/compliance.py`. Entry-point names, error variants, the 3–5 bound, the
-72 h timelock, the 7-day validity, the `MIN_COMPLIANCE_LEVEL = 1` floor and the fail-closed matrix are
-the claims most likely to drift; a diff is a documentation bug and the code wins.
+issuer,upgrade,storage_types}.rs`, `scripts/set-issuer.sh`, `lunarxy-token/src/{compliance,contract}.rs`
+and `apitokenStellar/api/v1/services/{compliance,compliance_maintenance}.py`. Entry-point names, error
+variants, the 3–5 bound, the 72 h timelock, the 7-day validity, the `MIN_COMPLIANCE_LEVEL = 1` floor
+and the fail-closed matrix are the claims most likely to drift; a diff is a documentation bug and the
+code wins.
 
 
 Behavioral checks for the compliance surface that no spec scenario names explicitly. They are tracked
@@ -420,7 +424,7 @@ Each row cites at least one scenario ID above, so a decision cannot be orphaned 
 | 16 | Upload/PDF limits | DP-11, DP-12, DP-13, DP-14 | 11.4, 11.6 |
 | 17 | Deploy concurrency | DS-07, DS-08, DS-09, DS-10 | 10.1, 10.2, 10.3, 10.4 |
 | 18 | Payments to treasury; M-of-N sweep | SMQ-12, SMQ-13, SMQ-16 | 3.5, 3.6, 13.9 |
-| 19 | Compliant-ID governance | CR-04, CR-05, CR-06 | 14.1 |
+| 19 | Compliant-ID governance | CR-04, CR-05, CR-06, CR-18, CR-19, CR-20 | 14.1 |
 | 20 | Issuer/epoch certificates | CR-07, CR-08 | 14.2, 14.3 |
 | 21 | On-chain authoritative compliance | CR-09, CR-10, SMQ-21, CR-13 | 3.7, 6.6, 14.4 |
 | 22 | LunarXY registry enforcement | CR-13, CR-14, CR-15, CR-16, CR-17 | 14.4, 14.5 |

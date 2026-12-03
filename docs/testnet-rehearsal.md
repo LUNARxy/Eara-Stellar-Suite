@@ -80,7 +80,7 @@ them through the Stellar testnet friendbot or an existing funded account.
 | Account | Purpose | Needs |
 |---|---|---|
 | `platform/deploy` | Uploads WASM and creates contracts; pays deploy fees | XLM only; keeps no authority over created contracts |
-| `platform/compliance-admin` | Issuer that signs `set_compliance` and `add_trusted_issuer` on the registry | XLM; **must be in the registry admin set** |
+| `platform/compliance-admin` | Issuer that signs `set_compliance` on the registry | XLM; **must be trusted through the M-of-N issuer governance** |
 | 2–3 admin profiles | Contract admins for the M-of-N threshold | XLM each |
 | `invests/{id}/relayer` | Treasury for custodial (fiat) mints; pays each mint fee | XLM; checked by `_require_relayer_funds()` before signing |
 | Investor wallet | Bound wallet that pays crypto purchases and receives tokens | XLM plus the payment token balance |
