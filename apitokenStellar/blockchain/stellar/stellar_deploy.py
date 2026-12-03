@@ -11,6 +11,7 @@ constructor escribe los admins recibidos como parámetro, así que esta cuenta n
 conserva autoridad sobre el contrato creado.
 """
 
+import base64
 import logging
 import os
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from stellar_sdk import scval, xdr
 from stellar_sdk.contract import ContractClient
 from stellar_sdk.utils import sha256
 
+from blockchain.stellar.mint_preimage import network_id_from_passphrase
 from config import STELLAR_NETWORK_PASSPHRASE, STELLAR_RPC_URL
 from vault.vault_client import get_vault_client
 
@@ -122,6 +124,11 @@ def deploy_lunarxy_contract(
         scval.to_uint32(threshold),
         scval.to_string(name),
         scval.to_string(symbol),
+        # The contract binds the network into the signed mint preimage, so the
+        # constructor must receive the same 32-byte id the signer uses:
+        # SHA-256 of the active network passphrase. Hardcoding it would let a
+        # testnet-deployed contract verify mainnet-signed mints, or vice versa.
+        scval.to_bytes(network_id_from_passphrase(STELLAR_NETWORK_PASSPHRASE)),
     ]
 
     logging.info("Uploading LunarXY wasm (%d bytes)", len(wasm))
@@ -182,14 +189,66 @@ def derive_contract_id(
     return StrKey.encode_contract(sha256(preimage.to_xdr_bytes()))
 
 
+def _decode_entry_data(raw: bytes) -> "xdr.LedgerEntryData":
+    """Decode a base64 payload into contract-data XDR.
+
+    `getLedgerEntries` returns the entry *data* (the RPC's `xdr` field is a
+    `LedgerEntryData`), while older fixtures and callers may hand over a full
+    `LedgerEntry`. Both are accepted; the data union is what the parser needs.
+    """
+    try:
+        return xdr.LedgerEntryData.from_xdr_bytes(raw)
+    except Exception:
+        return xdr.LedgerEntry.from_xdr_bytes(raw).data
+
+
+def _as_ledger_entry_data(entry) -> Optional["xdr.LedgerEntryData"]:
+    """Normalise the payloads `get_contract_data` callers may hand us.
+
+    Accepted shapes:
+
+    * `LedgerEntryResult` (the SDK's return type): `.xdr` is a base64 string.
+    * a dict with an `xdr` field (raw RPC JSON).
+    * a decoded `LedgerEntryData` or `LedgerEntry`.
+    * a pre-decoded entry-like object (legacy tests).
+    """
+    if entry is None:
+        return None
+    if isinstance(entry, xdr.LedgerEntryData):
+        return entry
+    if isinstance(entry, xdr.LedgerEntry):
+        return entry.data
+
+    raw = entry.get("xdr") if isinstance(entry, dict) else getattr(entry, "xdr", None)
+    if isinstance(raw, (bytes, bytearray)):
+        return _decode_entry_data(bytes(raw))
+    if isinstance(raw, str):
+        return _decode_entry_data(base64.b64decode(raw.encode()))
+
+    # Legacy entry-like object: either the data itself or a LedgerEntry wrapper.
+    if hasattr(entry, "data"):
+        return entry.data
+    if raw is not None and hasattr(raw, "data"):
+        return raw.data
+    raise TypeError("unsupported ledger entry payload")
+
+
 def wasm_hash_from_instance_entry(entry) -> Optional[str]:
     """WASM hash of the contract instance in a `get_contract_data` result.
 
-    Returns None when the instance is a Stellar Asset Contract (no wasm) or the
-    entry does not hold a contract instance. Pure: no RPC, so it is testable.
+    Accepts a `LedgerEntryResult` (base64 `.xdr`), a decoded `LedgerEntry` or
+    `LedgerEntryData`, a dict with an `xdr` field, or a pre-decoded entry-like
+    object. Returns None when the entry is absent or does not hold a WASM
+    contract instance (for example a Stellar Asset Contract). Pure: no RPC, so
+    it is testable.
+
+    Raises `ValueError`/`TypeError` when the payload cannot be decoded; callers
+    that need to tell "absent" from "unreadable" must handle that.
     """
+    data = _as_ledger_entry_data(entry)
+    if data is None:
+        return None
     try:
-        data = entry.xdr.data
         if data.type != xdr.LedgerEntryType.CONTRACT_DATA:
             return None
         val = data.contract_data.val
@@ -199,12 +258,18 @@ def wasm_hash_from_instance_entry(entry) -> Optional[str]:
         if executable.type != xdr.ContractExecutableType.CONTRACT_EXECUTABLE_WASM:
             return None
         return bytes(executable.wasm_hash.hash).hex()
-    except (AttributeError, TypeError):
-        return None
+    except AttributeError as exc:
+        raise TypeError("ledger entry does not hold a contract instance") from exc
 
 
 def read_contract_wasm_hash(contract_id: str) -> Optional[str]:
     """WASM hash currently deployed at `contract_id`, or None when it is absent.
+
+    Distinguishes three outcomes:
+
+    * None: the contract does not exist (real absence).
+    * a hash: the contract exists and its WASM hash was read.
+    * `WasmHashUnavailable`: the contract exists but the hash could not be read.
 
     Raises `ContractProbeError` when the RPC cannot answer: "could not check"
     must never be reported as "does not exist", because the reconciler would
@@ -220,7 +285,15 @@ def read_contract_wasm_hash(contract_id: str) -> Optional[str]:
         raise ContractProbeError(contract_id) from exc
     if entry is None:
         return None
-    return wasm_hash_from_instance_entry(entry)
+    try:
+        wasm_hash = wasm_hash_from_instance_entry(entry)
+    except Exception as exc:  # noqa: BLE001 - any decode failure is "unreadable"
+        raise WasmHashUnavailable(contract_id) from exc
+    if wasm_hash is None:
+        # The entry exists but carries no WASM executable: the recorded contract
+        # is there, its hash is just not readable. Never treat this as absence.
+        raise WasmHashUnavailable(contract_id)
+    return wasm_hash
 
 
 class ContractProbeError(RuntimeError):
@@ -229,6 +302,17 @@ class ContractProbeError(RuntimeError):
     def __init__(self, contract_id: str):
         self.contract_id = contract_id
         super().__init__(f"could not read contract {contract_id} from the Soroban RPC")
+
+
+class WasmHashUnavailable(ContractProbeError):
+    """The contract exists, but its WASM hash cannot be read from the entry."""
+
+    def __init__(self, contract_id: str):
+        self.contract_id = contract_id
+        RuntimeError.__init__(
+            self,
+            f"contract {contract_id} exists but its WASM hash is unavailable",
+        )
 
 
 @dataclass(frozen=True)

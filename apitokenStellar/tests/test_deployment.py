@@ -315,6 +315,319 @@ def test_wasm_hash_parser_reads_contract_instance():
     assert wasm_hash_from_instance_entry(NS(xdr=NS(data=NS(type="other")))) is None
 
 
+# ---------------------------------------------------------------------------
+# 10.3b - constructor network id and ledger-entry parsing
+# ---------------------------------------------------------------------------
+
+TESTNET_PASSPHRASE = "Test SDF Network ; September 2015"
+MAINNET_PASSPHRASE = "Public Global Stellar Network ; September 2015"
+# sha256("Test SDF Network ; September 2015"): the id the contract must store.
+TESTNET_NETWORK_ID = bytes.fromhex(
+    "cee0302d59844d32bdca915c8203dd44b33fbb7edc19051ea37abedf28ecd472"
+)
+
+
+def _instance_entry_data(wasm: bytes, contract: str = CONTRACT):
+    """Real XDR `LedgerEntryData` for a WASM contract instance."""
+    from stellar_sdk import Address, xdr
+
+    instance = xdr.SCContractInstance(
+        executable=xdr.ContractExecutable(
+            xdr.ContractExecutableType.CONTRACT_EXECUTABLE_WASM,
+            wasm_hash=xdr.Hash(wasm),
+        ),
+        storage=None,
+    )
+    return xdr.LedgerEntryData(
+        xdr.LedgerEntryType.CONTRACT_DATA,
+        contract_data=xdr.ContractDataEntry(
+            ext=xdr.ExtensionPoint(0),
+            contract=Address(contract).to_xdr_sc_address(),
+            key=xdr.SCVal(xdr.SCValType.SCV_LEDGER_KEY_CONTRACT_INSTANCE),
+            durability=xdr.ContractDataDurability.PERSISTENT,
+            val=xdr.SCVal(xdr.SCValType.SCV_CONTRACT_INSTANCE, instance=instance),
+        ),
+    )
+
+
+def _ledger_entry_result(data):
+    """The shape the SDK actually returns: base64 `xdr`, not a LedgerEntry."""
+    from stellar_sdk.soroban_rpc import LedgerEntryResult
+
+    return LedgerEntryResult(
+        key="instance", xdr=data.to_xdr(), lastModifiedLedgerSeq=1
+    )
+
+
+def _non_wasm_entry_data(contract: str = CONTRACT):
+    """An existing contract-data entry whose value is not a contract instance."""
+    from stellar_sdk import Address, xdr
+
+    return xdr.LedgerEntryData(
+        xdr.LedgerEntryType.CONTRACT_DATA,
+        contract_data=xdr.ContractDataEntry(
+            ext=xdr.ExtensionPoint(0),
+            contract=Address(contract).to_xdr_sc_address(),
+            key=xdr.SCVal(xdr.SCValType.SCV_LEDGER_KEY_CONTRACT_INSTANCE),
+            durability=xdr.ContractDataDurability.PERSISTENT,
+            val=xdr.SCVal(xdr.SCValType.SCV_I32, i32=xdr.Int32(7)),
+        ),
+    )
+
+
+def _fake_server(entry):
+    class _Server:
+        def __init__(self, url):
+            self.url = url
+
+        def get_contract_data(self, contract_id, key):
+            return entry
+
+    return _Server
+
+
+def test_network_id_is_sha256_of_passphrase():
+    from blockchain.stellar.mint_preimage import network_id_from_passphrase
+
+    assert network_id_from_passphrase(TESTNET_PASSPHRASE) == TESTNET_NETWORK_ID
+    assert network_id_from_passphrase(TESTNET_PASSPHRASE) != network_id_from_passphrase(
+        MAINNET_PASSPHRASE
+    )
+
+
+def test_deploy_sends_network_id_as_fifth_constructor_arg(monkeypatch):
+    """The constructor takes 5 args; the last is the active network id."""
+    from types import SimpleNamespace
+
+    from blockchain.stellar import stellar_deploy
+    from stellar_sdk import xdr
+
+    admins = [Keypair.random().public_key for _ in range(3)]
+    captured = {}
+
+    class FakeContractClient:
+        @staticmethod
+        def upload_contract_wasm(**_):
+            return bytes(range(32))
+
+        @staticmethod
+        def create_contract(**kwargs):
+            captured.update(kwargs)
+            return CONTRACT
+
+    secret = Keypair.random().secret
+    monkeypatch.setattr(stellar_deploy, "ContractClient", FakeContractClient)
+    monkeypatch.setattr(stellar_deploy, "SorobanServer", lambda _url: object())
+    monkeypatch.setattr(
+        stellar_deploy,
+        "get_vault_client",
+        lambda: SimpleNamespace(get_platform_deploy=lambda: secret),
+    )
+    monkeypatch.setattr(
+        stellar_deploy, "STELLAR_NETWORK_PASSPHRASE", TESTNET_PASSPHRASE
+    )
+
+    result = stellar_deploy.deploy_lunarxy_contract(
+        admins=admins,
+        threshold=2,
+        name="Lunar Test",
+        symbol="LUN",
+        wasm=b"\0asm",
+        salt=bytes(32),
+    )
+
+    args = captured["constructor_args"]
+    assert len(args) == 5
+    assert args[4].type == xdr.SCValType.SCV_BYTES
+    assert bytes(args[4].bytes.sc_bytes) == TESTNET_NETWORK_ID
+    assert result.contract_id == CONTRACT
+
+
+def test_deploy_network_id_changes_with_the_network(monkeypatch):
+    """A different passphrase must produce a different constructor network id."""
+    from types import SimpleNamespace
+
+    from blockchain.stellar import stellar_deploy
+    from blockchain.stellar.mint_preimage import network_id_from_passphrase
+
+    admins = [Keypair.random().public_key for _ in range(3)]
+    captured = {}
+
+    class FakeContractClient:
+        @staticmethod
+        def upload_contract_wasm(**_):
+            return bytes(range(32))
+
+        @staticmethod
+        def create_contract(**kwargs):
+            captured.update(kwargs)
+            return CONTRACT
+
+    secret = Keypair.random().secret
+    monkeypatch.setattr(stellar_deploy, "ContractClient", FakeContractClient)
+    monkeypatch.setattr(stellar_deploy, "SorobanServer", lambda _url: object())
+    monkeypatch.setattr(
+        stellar_deploy,
+        "get_vault_client",
+        lambda: SimpleNamespace(get_platform_deploy=lambda: secret),
+    )
+    monkeypatch.setattr(
+        stellar_deploy, "STELLAR_NETWORK_PASSPHRASE", MAINNET_PASSPHRASE
+    )
+
+    stellar_deploy.deploy_lunarxy_contract(
+        admins=admins,
+        threshold=2,
+        name="Lunar Test",
+        symbol="LUN",
+        wasm=b"\0asm",
+        salt=bytes(32),
+    )
+
+    network_id = bytes(captured["constructor_args"][4].bytes.sc_bytes)
+    assert network_id == network_id_from_passphrase(MAINNET_PASSPHRASE)
+    assert network_id != TESTNET_NETWORK_ID
+
+
+def test_wasm_hash_parser_reads_ledger_entry_result():
+    """The SDK returns `LedgerEntryResult.xdr` base64, not a LedgerEntry."""
+    from blockchain.stellar.stellar_deploy import wasm_hash_from_instance_entry
+
+    wasm = bytes(range(32))
+    result = _ledger_entry_result(_instance_entry_data(wasm))
+    assert isinstance(result.xdr, str)
+    assert wasm_hash_from_instance_entry(result) == wasm.hex()
+
+
+def test_wasm_hash_parser_accepts_a_decoded_ledger_entry():
+    """A caller that already decoded a full `LedgerEntry` keeps working."""
+    from blockchain.stellar.stellar_deploy import wasm_hash_from_instance_entry
+    from stellar_sdk import xdr
+
+    wasm = bytes(range(32))
+    entry = xdr.LedgerEntry(
+        xdr.Uint32(1), _instance_entry_data(wasm), xdr.LedgerEntryExt(0)
+    )
+    assert wasm_hash_from_instance_entry(entry) == wasm.hex()
+
+
+def test_wasm_hash_parser_accepts_a_dict_payload():
+    """Raw RPC JSON (`{"xdr": <base64>}`) is accepted too."""
+    from blockchain.stellar.stellar_deploy import wasm_hash_from_instance_entry
+
+    wasm = bytes(range(32))
+    payload = {"xdr": _instance_entry_data(wasm).to_xdr()}
+    assert wasm_hash_from_instance_entry(payload) == wasm.hex()
+
+
+def test_read_contract_wasm_hash_raises_on_malformed_xdr(monkeypatch):
+    """Undecodable XDR is "unreadable", never "does not exist"."""
+    from blockchain.stellar import stellar_deploy
+
+    monkeypatch.setattr(
+        stellar_deploy, "SorobanServer", _fake_server({"xdr": "not-valid-xdr"})
+    )
+    with pytest.raises(stellar_deploy.WasmHashUnavailable):
+        stellar_deploy.read_contract_wasm_hash(CONTRACT)
+
+
+def test_read_contract_wasm_hash_returns_none_when_absent(monkeypatch):
+    from blockchain.stellar import stellar_deploy
+
+    monkeypatch.setattr(stellar_deploy, "SorobanServer", _fake_server(None))
+    assert stellar_deploy.read_contract_wasm_hash(CONTRACT) is None
+
+
+def test_read_contract_wasm_hash_raises_when_hash_is_unreadable(monkeypatch):
+    """An existing entry with no WASM executable is not "does not exist"."""
+    from blockchain.stellar import stellar_deploy
+
+    entry = _ledger_entry_result(_non_wasm_entry_data())
+    monkeypatch.setattr(stellar_deploy, "SorobanServer", _fake_server(entry))
+
+    with pytest.raises(stellar_deploy.WasmHashUnavailable):
+        stellar_deploy.read_contract_wasm_hash(CONTRACT)
+
+
+def test_reconcile_adopts_contract_from_ledger_entry_result(world, monkeypatch):
+    """A real RPC entry is adopted, never reported as missing (old code: failed)."""
+    from blockchain.stellar import stellar_deploy
+
+    invest = world.invest(
+        deploy_state=const.DEPLOY_STATUS_DEPLOYING,
+        contract_address=CONTRACT,
+        deploy_claimed_at=_now(),
+    )
+    wasm = bytes(range(32))
+    entry = _ledger_entry_result(_instance_entry_data(wasm))
+    monkeypatch.setattr(stellar_deploy, "SorobanServer", _fake_server(entry))
+
+    session = SessionLocal()
+    try:
+        reports = deployment.reconcile_deployments(session)
+    finally:
+        session.close()
+
+    assert [r["status"] for r in reports if r["invest_id"] == invest["id"]] == [
+        deployment.STATUS_RECONCILED
+    ]
+    row = _read(invest["id"])
+    assert row.deploy_state == const.DEPLOY_STATUS_DEPLOYED
+    assert row.wasm_hash == wasm.hex()
+
+
+def test_reconcile_does_not_fail_when_hash_is_unreadable(world, monkeypatch):
+    """Contract exists but hash is unreadable -> `unavailable`, state untouched."""
+    from blockchain.stellar import stellar_deploy
+
+    invest = world.invest(
+        deploy_state=const.DEPLOY_STATUS_DEPLOYING,
+        contract_address=CONTRACT,
+        deploy_claimed_at=_now(),
+        wasm_hash=None,
+    )
+    entry = _ledger_entry_result(_non_wasm_entry_data())
+    monkeypatch.setattr(stellar_deploy, "SorobanServer", _fake_server(entry))
+
+    session = SessionLocal()
+    try:
+        reports = deployment.reconcile_deployments(session)
+    finally:
+        session.close()
+
+    assert [r["status"] for r in reports if r["invest_id"] == invest["id"]] == [
+        deployment.STATUS_UNAVAILABLE
+    ]
+    row = _read(invest["id"])
+    assert row.deploy_state == const.DEPLOY_STATUS_DEPLOYING
+    assert row.wasm_hash is None
+    assert row.deploy_failed_reason is None
+
+
+def test_reconcile_fails_only_when_contract_is_really_absent(world, monkeypatch):
+    """Absence is the one read result that may mark a deployment failed."""
+    from blockchain.stellar import stellar_deploy
+
+    invest = world.invest(
+        deploy_state=const.DEPLOY_STATUS_DEPLOYED,
+        contract_address=CONTRACT,
+        wasm_hash=WASM_HASH,
+        deployed_at=_now(),
+    )
+    monkeypatch.setattr(stellar_deploy, "SorobanServer", _fake_server(None))
+
+    session = SessionLocal()
+    try:
+        reports = deployment.reconcile_deployments(session)
+    finally:
+        session.close()
+
+    assert [r["status"] for r in reports if r["invest_id"] == invest["id"]] == [
+        deployment.STATUS_MISMATCH
+    ]
+    assert _read(invest["id"]).deploy_state == const.DEPLOY_STATUS_FAILED
+
+
 def test_contract_id_recorded_once(client, world, vault, no_contract_on_chain, monkeypatch):
     """ICR-04: the same request replays the recorded id; a different one is refused."""
     invest = world.invest()

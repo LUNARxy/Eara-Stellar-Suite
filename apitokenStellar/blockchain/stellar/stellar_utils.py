@@ -1044,6 +1044,49 @@ def get_trusted_issuers(caller_public_key: str, contract_id: str) -> List[str]:
 _COMPLIANCE_STATUS_NAMES = ("Unverified", "Verified", "Suspended", "Revoked")
 
 
+def _decode_symbol(sc_val) -> Optional[str]:
+    """Text of an `SCV_SYMBOL`, or `None` when the value is anything else."""
+    if sc_val is None or sc_val.sym is None:
+        return None
+    return sc_val.sym.sc_symbol.decode()
+
+
+def _decode_compliance_status(value) -> str:
+    """Name for either on-chain encoding of `ComplianceStatus`.
+
+    A `#[contracttype]` unit variant travels as `SCV_VEC [Symbol("Verified")]`,
+    which is what the deployed registry actually returns. The earlier `u32`
+    index form is still accepted. Anything else is invalid, so the caller fails
+    closed instead of guessing "verified".
+    """
+    if value.u32 is not None:
+        index = int(value.u32.uint32)
+        if index >= len(_COMPLIANCE_STATUS_NAMES):
+            raise ValueError(f"unknown compliance status index {index}")
+        return _COMPLIANCE_STATUS_NAMES[index]
+    if value.vec is not None and len(value.vec.sc_vec) == 1:
+        name = _decode_symbol(value.vec.sc_vec[0])
+        if name in _COMPLIANCE_STATUS_NAMES:
+            return name
+    raise ValueError("unknown compliance status encoding")
+
+
+def _optional_u32(value) -> Optional[int]:
+    if value is None:
+        return None
+    if value.u32 is None:
+        raise ValueError("expected a u32")
+    return int(value.u32.uint32)
+
+
+def _optional_address(value) -> Optional[str]:
+    if value is None:
+        return None
+    from stellar_sdk import Address
+
+    return Address.from_xdr_sc_val(value).address
+
+
 def get_compliance_record(
     caller_public_key: str,
     contract_id: str,
@@ -1051,9 +1094,19 @@ def get_compliance_record(
 ) -> Optional[Dict[str, Any]]:
     """Read a user's compliance record, or `None` when it does not exist.
 
-    Returns `{status, level, expires_at, country_code}`. Any RPC/simulation
-    failure other than "user not found" is raised: the maintenance job must not
-    treat an unreadable registry as an empty one.
+    Returns `{status, level, expires_at, country_code, epoch, issuer}`. Both
+    on-chain layouts are accepted:
+
+    - legacy (the registry currently deployed): five fields, `status` as
+      `SCV_VEC [Symbol("Verified")]`, no subject epoch;
+    - hardened (this repository's contract): the same fields plus `epoch`.
+
+    `epoch` is therefore optional and stays `None` for a legacy record: it is
+    never fabricated. `issuer` is likewise optional and reported verbatim, as
+    the authority that signed the attestation. Any other shape is invalid and
+    raises, and any RPC or simulation failure other than "user not found" is
+    raised too: the maintenance job must not treat an unreadable registry as an
+    empty one.
     """
     from stellar_sdk import scval
     from stellar_sdk.xdr import SCVal
@@ -1079,20 +1132,35 @@ def get_compliance_record(
 
     values = {}
     for entry in sc_val.map.sc_map:
-        if entry.key.sym is None:
+        name = _decode_symbol(entry.key)
+        if name is None:
             continue
-        values[entry.key.sym.sc_symbol.decode()] = entry.val
+        values[name] = entry.val
 
     try:
-        status_index = int(values["status"].u32.uint32)
-        return {
-            "status": _COMPLIANCE_STATUS_NAMES[status_index],
-            "level": int(values["level"].u32.uint32),
-            "expires_at": int(values["expires_at"].u64.uint64),
-            "country_code": values["country_code"].sym.sc_symbol.decode(),
-        }
-    except Exception as exc:
+        status = _decode_compliance_status(values["status"])
+        level = int(values["level"].u32.uint32)
+        expires_at = int(values["expires_at"].u64.uint64)
+        country_code = _decode_symbol(values["country_code"])
+        epoch = _optional_u32(values.get("epoch"))
+        issuer = _optional_address(values.get("issuer"))
+    except KeyError as exc:
+        raise ValueError(
+            f"unparseable compliance record: missing {exc.args[0]}"
+        ) from exc
+    except (AttributeError, TypeError, ValueError) as exc:
         raise ValueError("unparseable compliance record") from exc
+    if country_code is None:
+        raise ValueError("unparseable compliance record: missing country_code")
+
+    return {
+        "status": status,
+        "level": level,
+        "expires_at": expires_at,
+        "country_code": country_code,
+        "epoch": epoch,
+        "issuer": issuer,
+    }
 
 
 def is_compliant(

@@ -1,0 +1,29 @@
+{
+  "description": "Real testnet Soroban RPC simulation results for the deployed CompliantId registry. Captured 2026-12-03 with simulate_transaction on get_compliance / is_compliant / check_compliance_with_country. Kept verbatim: the parser has to accept this exact legacy encoding, not a hand-written approximation.",
+  "network": "testnet",
+  "rpc_url": "https://soroban-testnet.stellar.org",
+  "contract_id": "CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC",
+  "wallet": "GDAFCCSUHUVLOTCO74UK5POMKMY7EADCWWW3LY3TAACJEOJHHG6WPYQC",
+  "captured_at": "2026-12-03T12:10:00Z",
+  "results": {
+    "get_compliance": {
+      "result_xdr": "AAAAEQAAAAEAAAAFAAAADwAAAAxjb3VudHJ5X2NvZGUAAAAPAAAAAkVTAAAAAAAPAAAACmV4cGlyZXNfYXQAAAAAAAUAAAAAbPKPBAAAAA8AAAAGaXNzdWVyAAAAAAASAAAAAAAAAABmR5SI80sEmX8ytLkKdA6Rq31xs5SOi2UcmHoRod2UMAAAAA8AAAAFbGV2ZWwAAAAAAAADAAAAAQAAAA8AAAAGc3RhdHVzAAAAAAAQAAAAAQAAAAEAAAAPAAAACFZlcmlmaWVk",
+      "decoded": {
+        "status": "Verified",
+        "level": 1,
+        "expires_at": 1827835652,
+        "country_code": "ES",
+        "issuer": "GBTEPFEI6NFQJGL7GK2LSCTUB2I2W7LRWOKI5C3FDSMHUENB3WKDA5O6",
+        "epoch": null
+      }
+    },
+    "is_compliant": {
+      "result_xdr": "AAAAAAAAAAE=",
+      "decoded": true
+    },
+    "check_compliance_with_country": {
+      "result_xdr": "AAAAAAAAAAE=",
+      "decoded": true
+    }
+  }
+}
