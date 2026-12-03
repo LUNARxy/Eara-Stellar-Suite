@@ -18,7 +18,6 @@ from stellar_sdk import Keypair
 
 from api.v1.models import models_user
 from blockchain.stellar.stellar_utils import (
-    add_trusted_issuer,
     check_compliance_with_country,
     get_compliance_record,
     is_trusted_issuer,
@@ -69,14 +68,33 @@ def platform_issuer_public_key(secret: str) -> str:
     return Keypair.from_secret(secret).public_key
 
 
-def ensure_platform_issuer_trusted(
-    secret: str, contract_id: str, platform_public_key: str
-) -> bool:
-    """Add the platform issuer to the trusted set once. Returns True if added."""
-    if is_trusted_issuer(platform_public_key, contract_id):
-        return False
-    add_trusted_issuer(secret, contract_id, platform_public_key)
-    return True
+def ensure_platform_issuer_trusted(contract_id: str, platform_public_key: str) -> None:
+    """Fail closed unless the platform issuer is already trusted.
+
+    The trusted set is governed by the Compliant-ID committee: adding an issuer
+    is a timelocked M-of-N proposal (`propose_issuer_change` /
+    `approve_issuer_change` / `execute_issuer_change`). The backend holds no
+    administrator key and must never grant issuer authority to itself, so a
+    missing grant is an operator action, not a write this function performs.
+    """
+    try:
+        trusted = is_trusted_issuer(platform_public_key, contract_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Compliance registry unavailable",
+        ) from exc
+
+    if not trusted:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "server.Platform compliance issuer is not a trusted issuer; "
+                "add it through the M-of-N issuer governance "
+                "(propose_issuer_change / approve_issuer_change / "
+                "execute_issuer_change)"
+            ),
+        )
 
 
 def approve_wallet_compliance(db: Session, *, user) -> dict:
@@ -106,7 +124,7 @@ def approve_wallet_compliance(db: Session, *, user) -> dict:
     secret = _compliance_secret()
     platform_public = platform_issuer_public_key(secret)
     try:
-        ensure_platform_issuer_trusted(secret, COMPLIANT_ID_CONTRACT_ID, platform_public)
+        ensure_platform_issuer_trusted(COMPLIANT_ID_CONTRACT_ID, platform_public)
         expires_at = int(time.time()) + COMPLIANCE_VALIDITY_DAYS * 86400
         set_compliance(
             issuer_secret_key=secret,

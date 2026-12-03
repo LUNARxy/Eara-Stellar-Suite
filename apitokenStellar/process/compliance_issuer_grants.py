@@ -1,11 +1,14 @@
-"""Revoke investor-wallet issuer grants and reissue their compliance records.
+"""Report investor-wallet issuer grants and reissue their compliance records.
 
     cd apitokenStellar
     uv run python -m process.compliance_issuer_grants --dry-run
     uv run python -m process.compliance_issuer_grants
 
-`--dry-run` reads the registry and prints the plan without writing. The job is
-idempotent: once grants are removed, a second run finds nothing to do.
+`--dry-run` reads the registry and prints the plan without writing. The job
+never revokes a grant: an investor issuer is reported as requiring an M-of-N
+issuer-change proposal, while records already attributed to another issuer are
+reissued with the platform issuer. Re-running is safe: a record already
+attributed to the platform issuer is not rewritten.
 
 Exit status: 0 on success, 1 when the registry or Vault could not be read.
 """
@@ -23,7 +26,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="report the planned revocations without writing to the chain",
+        help="report the required issuer proposals without writing to the chain",
     )
     args = parser.parse_args(argv)
 

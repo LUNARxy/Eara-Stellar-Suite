@@ -68,7 +68,7 @@ def seeded(migrated_database):
 @pytest.fixture
 def chain(seeded, monkeypatch):
     platform = Keypair.random()
-    state = {"trusted": {platform.public_key}, "set": [], "added": []}
+    state = {"trusted": {platform.public_key}, "set": []}
 
     class _Vault:
         def get_platform_compliance_admin(self):
@@ -79,11 +79,6 @@ def chain(seeded, monkeypatch):
         compliance,
         "is_trusted_issuer",
         lambda wallet, _contract: wallet in state["trusted"],
-    )
-    monkeypatch.setattr(
-        compliance,
-        "add_trusted_issuer",
-        lambda secret, contract, issuer: state["added"].append(issuer),
     )
     monkeypatch.setattr(
         compliance,
@@ -118,8 +113,44 @@ def test_kyc_approval_writes_platform_attributed_record(
     assert call["expires_at"] > int(datetime.now().timestamp())
 
     # 6.1: approval never grants issuer authority to the investor wallet.
-    assert chain["added"] == []
     assert seeded["wallet"] not in chain["trusted"]
+
+
+def test_kyc_approval_fails_closed_when_platform_issuer_is_untrusted(
+    seeded, chain, client, monkeypatch
+):
+    monkeypatch.setattr(compliance, "is_trusted_issuer", lambda _wallet, _contract: False)
+
+    response = client.put(
+        f"/v1/private/users/update_kyc_status/{seeded['user_id']}",
+        data={"type_validate": 1},
+        headers=_admin_headers(seeded["admin_id"]),
+    )
+    assert response.status_code == 409
+    assert "issuer governance" in response.text
+
+    # No self-grant and no certificate write happened.
+    assert chain["set"] == []
+    session = SessionLocal()
+    assert session.get(models_user.User, seeded["user_id"]).kyc_valid == 0
+    session.close()
+
+
+def test_kyc_approval_fails_closed_when_registry_read_fails(
+    seeded, chain, client, monkeypatch
+):
+    def failing(_wallet, _contract):
+        raise RuntimeError("rpc down")
+
+    monkeypatch.setattr(compliance, "is_trusted_issuer", failing)
+
+    response = client.put(
+        f"/v1/private/users/update_kyc_status/{seeded['user_id']}",
+        data={"type_validate": 1},
+        headers=_admin_headers(seeded["admin_id"]),
+    )
+    assert response.status_code == 503
+    assert chain["set"] == []
 
 
 def test_kyc_approval_without_country_is_refused(seeded, chain, client):
