@@ -26,13 +26,20 @@
 //! | seizure       | 6 | target `Address`, destination `Address`, amount `i128` |
 //! | payment token | 7 | action `u32` (1 add, 2 remove), token `Address`   |
 //! | signer rotation | 8 | new_signer `BytesN<32>`                         |
-//! | recovery      | 9 | kind `u32` (1 burn, 2 sweep), target `Address`, amount `i128` |
+//! | recovery      | 9 | kind `u32` (1 burn, 2 sweep), target `Address`, amount `i128`, execute_after `u64`, expires_at `u64` |
 //! | compliance registry | 10 | new_registry `Address`                    |
 //!
 //! Proposer and approvals are deliberately excluded: approvals are appended as
 //! the proposal advances, and the digest must stay stable across them. The
 //! domain separator plus the kind byte keep digests of different proposal
 //! families from ever colliding.
+//!
+//! `LAYOUT_VERSION` stays `1` even though the kind-9 body gained its two
+//! trailing `u64` fields: it is a single shared byte, and bumping it would
+//! change every digest, including a pending signer rotation (kind 8) whose
+//! approvals are already being collected. Kinds 1-8 and 10 are byte-for-byte
+//! unchanged here, so an open rotation keeps its digest; only kind 9
+//! (recovery) is new, and no deployment has approved one under the old body.
 //!
 //! The frontend reproduces this layout byte-for-byte
 //! (`superWebAdminStellar/src/services/stellar/proposalDigest.ts`) and the
@@ -170,11 +177,20 @@ fn recovery_tag(kind: &RecoveryKind) -> u32 {
     }
 }
 
-pub fn recovery_hash(e: &Env, kind: &RecoveryKind, target: &Address, amount: i128) -> BytesN<32> {
+pub fn recovery_hash(
+    e: &Env,
+    kind: &RecoveryKind,
+    target: &Address,
+    amount: i128,
+    execute_after: u64,
+    expires_at: u64,
+) -> BytesN<32> {
     let mut buf = buffer(e, KIND_RECOVERY);
     push(e, &mut buf, recovery_tag(kind));
     push(e, &mut buf, target.clone());
     push(e, &mut buf, amount);
+    push(e, &mut buf, execute_after);
+    push(e, &mut buf, expires_at);
     finish(e, &buf)
 }
 
@@ -221,7 +237,14 @@ pub fn signer_rotation_proposal_hash(e: &Env, proposal: &SignerRotationProposal)
 }
 
 pub fn recovery_proposal_hash(e: &Env, proposal: &RecoveryProposal) -> BytesN<32> {
-    recovery_hash(e, &proposal.kind, &proposal.target, proposal.amount)
+    recovery_hash(
+        e,
+        &proposal.kind,
+        &proposal.target,
+        proposal.amount,
+        proposal.execute_after,
+        proposal.expires_at,
+    )
 }
 
 pub fn compliance_registry_proposal_hash(

@@ -57,12 +57,12 @@
 use soroban_sdk::{Address, BytesN, Env, IntoVal, Symbol, Vec};
 
 use crate::admin::{
-    extend_instance_ttl, read_governance_epoch, read_threshold, require_admin,
-    require_committee_current,
+    extend_instance_ttl, read_governance_epoch, read_governance_timelock, read_threshold,
+    require_admin, require_committee_current,
 };
 use crate::event;
 use crate::governance;
-use crate::storage_types::{ComplianceRegistryProposal, DataKey};
+use crate::storage_types::{ComplianceRegistryProposal, DataKey, PROPOSAL_VALIDITY};
 
 /// Minimum compliance level required of a holder or recipient. Level 1 is the
 /// KYC floor the backend uses; it is part of the read so a registry can raise
@@ -118,6 +118,12 @@ pub fn require_compliant(e: &Env, account: &Address) {
 // ============================================================
 // Registry address change (M-of-N)
 // ============================================================
+//
+// One proposal at a time, bound to the digest the approver reviewed, with the
+// same 72 h timelock and 7-day validity the upgrade and signer-rotation
+// proposals use. Reaching the threshold records the last approval; the address
+// changes only when an administrator explicitly calls
+// `execute_registry_change` inside the window.
 
 fn active_proposal(e: &Env) -> Option<ComplianceRegistryProposal> {
     e.storage()
@@ -155,11 +161,15 @@ pub fn propose_registry_change(e: &Env, proposer: &Address, new_registry: &Addre
     require_admin(e, proposer);
     extend_instance_ttl(e);
 
+    let now = e.ledger().timestamp();
+    if let Some(existing) = active_proposal(e) {
+        // An expired proposal authorizes nothing; a new one may replace it.
+        if now <= existing.expires_at {
+            panic!("a compliance registry proposal is already active");
+        }
+    }
     if read_registry(e).as_ref() == Some(new_registry) {
         panic!("registry address is unchanged");
-    }
-    if active_proposal(e).is_some() {
-        panic!("a compliance registry proposal is already active");
     }
     require_readable_registry(e, new_registry);
 
@@ -172,15 +182,24 @@ pub fn propose_registry_change(e: &Env, proposer: &Address, new_registry: &Addre
         approvals,
         threshold_snapshot: read_threshold(e),
         committee_epoch: read_governance_epoch(e),
+        execute_after: now + read_governance_timelock(e),
+        expires_at: now + PROPOSAL_VALIDITY,
     };
 
     e.storage()
         .instance()
         .set(&DataKey::ComplianceRegistryProposal, &proposal);
 
-    event::compliance_registry_proposal_created(e, proposer, new_registry);
+    event::compliance_registry_proposal_created(
+        e,
+        proposer,
+        new_registry,
+        proposal.execute_after,
+        proposal.expires_at,
+    );
 
-    maybe_execute_registry_proposal(e);
+    // Approvals only record consent. Execution is a separate, explicit step
+    // that must happen inside [execute_after, expires_at].
 }
 
 pub fn approve_registry_change(e: &Env, approver: &Address, proposal_hash: &BytesN<32>) {
@@ -210,8 +229,6 @@ pub fn approve_registry_change(e: &Env, approver: &Address, proposal_hash: &Byte
         .set(&DataKey::ComplianceRegistryProposal, &proposal);
 
     event::compliance_registry_proposal_approved(e, approver, proposal.approvals.len());
-
-    maybe_execute_registry_proposal(e);
 }
 
 pub fn cancel_registry_change(e: &Env, caller: &Address) {
@@ -239,19 +256,45 @@ pub fn get_registry_proposal(e: &Env) -> Option<ComplianceRegistryProposal> {
     active_proposal(e)
 }
 
-fn maybe_execute_registry_proposal(e: &Env) {
-    let proposal: ComplianceRegistryProposal = match active_proposal(e) {
-        Some(p) => p,
-        None => return,
-    };
+/// Apply an approved registry change inside its window.
+///
+/// The caller re-states the digest they reviewed; the contract recomputes it
+/// from the stored proposal. Approval count, committee generation, threshold
+/// snapshot, timelock, expiry and the target precondition (still different from
+/// the configured registry, still readable) are all revalidated here,
+/// immediately before the address is replaced.
+pub fn execute_registry_change(e: &Env, caller: &Address, proposal_hash: &BytesN<32>) {
+    caller.require_auth();
+    require_admin(e, caller);
+    extend_instance_ttl(e);
+
+    let proposal: ComplianceRegistryProposal = e
+        .storage()
+        .instance()
+        .get(&DataKey::ComplianceRegistryProposal)
+        .expect("no active compliance registry proposal");
+
+    require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot);
+    governance::require_proposal_hash(
+        proposal_hash,
+        &governance::compliance_registry_proposal_hash(e, &proposal),
+    );
 
     if proposal.approvals.len() < proposal.threshold_snapshot {
-        return;
+        panic!("insufficient approvals to execute");
     }
-    require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot);
+
+    let now = e.ledger().timestamp();
+    if now < proposal.execute_after {
+        panic!("registry change timelock not elapsed");
+    }
+    if now > proposal.expires_at {
+        panic!("registry change proposal expired");
+    }
 
     // Re-check the target against current state before applying: it may have
-    // become the configured registry while the proposal was open.
+    // become the configured registry while the proposal was open, or stopped
+    // answering.
     if read_registry(e).as_ref() == Some(&proposal.new_registry) {
         panic!("registry address is unchanged");
     }

@@ -52,7 +52,7 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4"
                 },
                 {
-                  "bytes": "f3c9fb3c507ca5c9d7f0e2d0b27fd11603ed56bcf0889458b4e62989e71083e8"
+                  "bytes": "16a4c6b4a7bbb26f4138cb6ee510f26d9a01c23971e755bb3fe6348adefd12db"
                 }
               ]
             }
@@ -75,7 +75,7 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
                 },
                 {
-                  "bytes": "f3c9fb3c507ca5c9d7f0e2d0b27fd11603ed56bcf0889458b4e62989e71083e8"
+                  "bytes": "16a4c6b4a7bbb26f4138cb6ee510f26d9a01c23971e755bb3fe6348adefd12db"
                 }
               ]
             }
@@ -98,7 +98,7 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
                 },
                 {
-                  "bytes": "f3c9fb3c507ca5c9d7f0e2d0b27fd11603ed56bcf0889458b4e62989e71083e8"
+                  "bytes": "16a4c6b4a7bbb26f4138cb6ee510f26d9a01c23971e755bb3fe6348adefd12db"
                 }
               ]
             }
@@ -115,7 +115,7 @@
   "ledger": {
     "protocol_version": 25,
     "sequence_number": 0,
-    "timestamp": 0,
+    "timestamp": 259200,
     "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
     "base_reserve": 0,
     "min_persistent_entry_ttl": 4096,

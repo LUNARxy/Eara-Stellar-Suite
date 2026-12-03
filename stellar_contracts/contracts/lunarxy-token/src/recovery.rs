@@ -14,6 +14,11 @@
 //! Both are committee-scoped like every other proposal: the epoch and the
 //! threshold are snapshotted at proposal time and re-checked at approval and at
 //! execution, and the approver restates the proposal digest they reviewed.
+//! The proposal also carries a review window: it becomes executable only after
+//! the governance timelock (72 h by default, the same clock upgrades and signer
+//! rotations use) and stops authorizing anything after `PROPOSAL_VALIDITY`
+//! (7 days). Reaching the threshold records the last approval; it never moves
+//! value on its own.
 //!
 //! ## Deliberate compliance exemption
 //!
@@ -36,13 +41,13 @@
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
 use crate::admin::{
-    extend_instance_ttl, read_governance_epoch, read_threshold, require_admin,
-    require_committee_current,
+    extend_instance_ttl, read_governance_epoch, read_governance_timelock, read_threshold,
+    require_admin, require_committee_current,
 };
 use crate::balance::{decrease_total_supply, read_balance, receive_balance, spend_balance};
 use crate::event;
 use crate::governance;
-use crate::storage_types::{DataKey, RecoveryKind, RecoveryProposal};
+use crate::storage_types::{DataKey, RecoveryKind, RecoveryProposal, PROPOSAL_VALIDITY};
 
 fn has_approved(approvals: &Vec<Address>, addr: &Address) -> bool {
     approvals.contains(addr)
@@ -75,8 +80,13 @@ fn reserve_proposal(
     amount: i128,
     kind_label: &str,
 ) {
-    if active_proposal(e).is_some() {
-        panic!("a recovery proposal is already active");
+    let now = e.ledger().timestamp();
+    if let Some(existing) = active_proposal(e) {
+        // An expired proposal no longer authorizes anything; let a new one
+        // replace it instead of blocking recovery until the proposer cancels.
+        if now <= existing.expires_at {
+            panic!("a recovery proposal is already active");
+        }
     }
 
     let mut approvals = Vec::new(e);
@@ -90,13 +100,23 @@ fn reserve_proposal(
         approvals,
         threshold_snapshot: read_threshold(e),
         committee_epoch: read_governance_epoch(e),
+        execute_after: now + read_governance_timelock(e),
+        expires_at: now + PROPOSAL_VALIDITY,
     };
 
     e.storage()
         .instance()
         .set(&DataKey::RecoveryProposal, &proposal);
 
-    event::recovery_proposal_created(e, proposer, target, kind_label, amount);
+    event::recovery_proposal_created(
+        e,
+        proposer,
+        target,
+        kind_label,
+        amount,
+        proposal.execute_after,
+        proposal.expires_at,
+    );
 }
 
 /// Propose burning `amount` from `target`. Works while the token is paused.
@@ -190,11 +210,12 @@ pub fn get_recovery_proposal(e: &Env) -> Option<RecoveryProposal> {
     active_proposal(e)
 }
 
-/// Execute an approved recovery action.
+/// Execute an approved recovery action inside its window.
 ///
-/// Revalidates, in order: the committee generation, the threshold snapshot, the
-/// digest the caller reviewed, the approval count, the reentrancy guard and the
-/// current balance/destination preconditions. Only then does it move value.
+/// Revalidates, in order: the reentrancy guard, the committee generation, the
+/// threshold snapshot, the digest the caller reviewed, the approval count, the
+/// timelock, the expiry and the current balance/destination preconditions. Only
+/// then does it move value.
 pub fn execute_recovery(e: &Env, caller: &Address, proposal_hash: &BytesN<32>) {
     caller.require_auth();
     require_admin(e, caller);
@@ -219,6 +240,17 @@ pub fn execute_recovery(e: &Env, caller: &Address, proposal_hash: &BytesN<32>) {
     if proposal.approvals.len() < proposal.threshold_snapshot {
         panic!("insufficient approvals to execute");
     }
+
+    // Approvals only record consent. The value move waits for the governance
+    // timelock and is refused once the proposal has expired.
+    let now = e.ledger().timestamp();
+    if now < proposal.execute_after {
+        panic!("recovery timelock not elapsed");
+    }
+    if now > proposal.expires_at {
+        panic!("recovery proposal expired");
+    }
+
     check_positive_amount(proposal.amount);
 
     e.storage().instance().set(&DataKey::RecoveryLock, &true);

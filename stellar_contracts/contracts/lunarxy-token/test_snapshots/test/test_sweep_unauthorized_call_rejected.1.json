@@ -49,7 +49,7 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4"
                 },
                 {
-                  "bytes": "3c72712ca5d6f99cdd8a5905da5fa2f3401612c30958a8595b5f441823052f2d"
+                  "bytes": "2ea1ed742a44bddb690d82a836fe1ae776ed113cf20e24f08c561d7e4a786b9c"
                 }
               ]
             }
@@ -72,7 +72,7 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M"
                 },
                 {
-                  "bytes": "3c72712ca5d6f99cdd8a5905da5fa2f3401612c30958a8595b5f441823052f2d"
+                  "bytes": "2ea1ed742a44bddb690d82a836fe1ae776ed113cf20e24f08c561d7e4a786b9c"
                 }
               ]
             }
@@ -340,6 +340,22 @@
                             },
                             "val": {
                               "u32": 1
+                            }
+                          },
+                          {
+                            "key": {
+                              "symbol": "execute_after"
+                            },
+                            "val": {
+                              "u64": "259200"
+                            }
+                          },
+                          {
+                            "key": {
+                              "symbol": "expires_at"
+                            },
+                            "val": {
+                              "u64": "604800"
                             }
                           },
                           {

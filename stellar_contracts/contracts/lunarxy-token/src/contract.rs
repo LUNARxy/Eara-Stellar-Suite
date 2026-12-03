@@ -48,8 +48,17 @@ pub struct LunarxyToken;
 // paused. The governance console and the contract must be deployed together,
 // and any caller of the removed entry points (`LunarxyAdminService.mint` /
 // `setSignerKey`, `scripts/set-signer-key.sh`) must move to the new flow.
-// The console does not build recovery approvals yet: it needs the new digest
-// kind 9 before it can propose or approve a recovery action.
+//
+// Recovery and registry windows (D-10): `RecoveryProposal` and
+// `ComplianceRegistryProposal` now carry `execute_after` and `expires_at`, both
+// use the governance timelock (72 h default) and the 7-day `PROPOSAL_VALIDITY`,
+// and pressing the threshold no longer moves value or changes the registry.
+// `execute_recovery` and the new `execute_compliance_registry` perform the
+// change; the latter is the only way the registry address changes now. The
+// kind-9 digest gained those two `u64` fields, so the console's recovery
+// approval path is stale until it is updated (see `docs/governance-console.md`);
+// kinds 1-8 and 10 are unchanged, so a pending signer rotation (kind 8) and a
+// pending registry change (kind 10) keep their digests.
 //
 // Storage note: `DataKey` only gained variants at the end, so existing
 // balances, nonces and configuration keep their encodings. Proposal structs
@@ -58,7 +67,7 @@ pub struct LunarxyToken;
 //
 // Compliance note (security-hardening 14.4 / 14.5): this revision adds
 // `get_compliance_registry`, `get_min_compliance_level` and the
-// `propose/approve/cancel_compliance_registry` family. `transfer`,
+// `propose/approve/execute/cancel_compliance_registry` family. `transfer`,
 // `transfer_from`, `burn`, `burn_from`, `user_mint` and `user_mint_with_token`
 // now consult the stored Compliant-ID registry and deny the action when it is
 // unset, paused, unreachable or reports the address as non-compliant. The two
@@ -729,7 +738,9 @@ impl LunarxyToken {
     // mint fail closed (14.4). Replacing it is therefore as sensitive as the
     // signer key, and only an M-of-N proposal can do it (14.5): one
     // administrator can propose, but the change needs the configured threshold
-    // and emits `ComplianceRegistryChanged` with the old and new addresses.
+    // and the 72 h review window, and it lands only when an administrator calls
+    // `execute_compliance_registry`. It emits `ComplianceRegistryChanged` with
+    // the old and new addresses.
 
     /// The Compliant-ID registry this token consults, if configured.
     pub fn get_compliance_registry(env: Env) -> Option<Address> {
@@ -752,6 +763,12 @@ impl LunarxyToken {
     /// Approve a pending registry change, bound to the reviewed digest.
     pub fn approve_compliance_registry(env: Env, approver: Address, proposal_hash: BytesN<32>) {
         compliance::approve_registry_change(&env, &approver, &proposal_hash);
+    }
+
+    /// Execute an approved registry change inside its `[execute_after,
+    /// expires_at]` window. Reaching the threshold no longer applies it.
+    pub fn execute_compliance_registry(env: Env, caller: Address, proposal_hash: BytesN<32>) {
+        compliance::execute_registry_change(&env, &caller, &proposal_hash);
     }
 
     /// Cancel a pending registry change (only the proposer).
@@ -919,9 +936,9 @@ impl LunarxyToken {
     // ============================================================
     //
     // These are the only value-moving entry points available while the token is
-    // paused. They need the full threshold and an explicit execution call, so
-    // the emergency pause stays immediate while a value move still cannot
-    // happen without the committee.
+    // paused. They need the full threshold, a review window and an explicit
+    // execution call, so the emergency pause stays immediate while a value move
+    // still cannot happen without the committee.
 
     /// Propose burning `amount` from `target`'s balance. Available while the
     /// token is paused.
@@ -940,8 +957,9 @@ impl LunarxyToken {
         recovery::approve_recovery(&env, &approver, &proposal_hash);
     }
 
-    /// Execute an approved recovery action. Refused while another recovery
-    /// execution holds the reentrancy guard.
+    /// Execute an approved recovery action inside its `[execute_after,
+    /// expires_at]` window. Refused while another recovery execution holds the
+    /// reentrancy guard.
     pub fn execute_recovery(env: Env, caller: Address, proposal_hash: BytesN<32>) {
         recovery::execute_recovery(&env, &caller, &proposal_hash);
     }

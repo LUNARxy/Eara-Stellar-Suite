@@ -207,8 +207,8 @@ pub struct SignerRotationProposal {
 //
 // Recovery is the only value-moving path that stays available while the token
 // is paused, and the only way to burn during a pause (decision 30). It is
-// deliberately slower than the emergency pause: it needs M-of-N approval and
-// an explicit execution call.
+// deliberately slower than the emergency pause: it needs M-of-N approval, a
+// timelocked review window and an explicit execution call.
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
@@ -231,6 +231,14 @@ pub struct RecoveryProposal {
     pub approvals: soroban_sdk::Vec<Address>,
     pub threshold_snapshot: u32,
     pub committee_epoch: u32,
+    /// When the proposal becomes executable (proposal time + the governance
+    /// timelock). Appended, so an older stored proposal cannot decode: cancel
+    /// any open proposal before upgrading a live contract.
+    pub execute_after: u64,
+    /// When the proposal stops being executable (proposal time +
+    /// [`PROPOSAL_VALIDITY`]). An expired proposal authorizes nothing and a new
+    /// one may replace it.
+    pub expires_at: u64,
 }
 
 // --- Freeze / Seizure Types ---
@@ -275,6 +283,13 @@ pub struct ComplianceRegistryProposal {
     pub approvals: soroban_sdk::Vec<Address>,
     pub threshold_snapshot: u32,
     pub committee_epoch: u32,
+    /// When the change becomes executable (proposal time + the governance
+    /// timelock). Appended: cancel any open proposal before upgrading a live
+    /// contract, exactly as for the other proposal structs.
+    pub execute_after: u64,
+    /// When the change stops being executable (proposal time +
+    /// [`PROPOSAL_VALIDITY`]).
+    pub expires_at: u64,
 }
 
 // --- Payment Token Allowlist Types ---

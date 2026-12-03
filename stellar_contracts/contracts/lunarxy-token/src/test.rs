@@ -286,6 +286,14 @@ fn approve_registry_signed(c: &LunarxyTokenClient, approver: &Address) {
     c.approve_compliance_registry(approver, &hash);
 }
 
+/// Move the ledger to the first second at which a proposal opened at timestamp
+/// 0 is executable. Tests start at timestamp 0, so the default window is
+/// `[DEFAULT_GOVERNANCE_TIMELOCK, PROPOSAL_VALIDITY]`.
+fn advance_past_the_timelock(env: &Env) {
+    env.ledger()
+        .set_timestamp(crate::storage_types::DEFAULT_GOVERNANCE_TIMELOCK);
+}
+
 // ============================================================
 // Constructor Tests
 // ============================================================
@@ -3366,12 +3374,25 @@ fn test_golden_proposal_digests() {
         ),
     );
     // Kind 10 (compliance registry): body is the new registry `Address`. The
-    // console reproduces this in `proposalDigest.ts` before an approval.
+    // console reproduces this in `proposalDigest.ts` before an approval. The
+    // body is unchanged by D-10: the timelock and expiry are revalidated at
+    // execution, not bound in the digest, so an existing console still matches.
     assert_eq!(
         governance::compliance_registry_hash(&env, &b),
         hex32(
             &env,
             "6e2a8b2aa401f3f003127e0f9bd7a985cddc571395b67932a587c013340bbcbf"
+        ),
+    );
+    // Kind 9 (recovery): kind u32 (1 burn), target Address, amount i128, then
+    // the execution window (execute_after u64, expires_at u64). Derived
+    // independently from the documented SCVal XDR layout; the same
+    // implementation reproduces kinds 6, 7 and 10 above.
+    assert_eq!(
+        governance::recovery_hash(&env, &RecoveryKind::Burn, &a, 1000, 259_200, 604_800),
+        hex32(
+            &env,
+            "09b56a348a0bdfb734388d77363f409289b103b68ed674e169b4154f0e09cb17"
         ),
     );
 }
@@ -4066,12 +4087,23 @@ fn test_recovery_burn_while_paused() {
 
     client.propose_recovery_burn(&admins[0], &user, &200);
     let hash = client.get_recovery_proposal_hash().unwrap();
+    let proposal = client.get_recovery_proposal().unwrap();
+    assert_eq!(
+        proposal.execute_after,
+        crate::storage_types::DEFAULT_GOVERNANCE_TIMELOCK
+    );
+    assert_eq!(proposal.expires_at, crate::storage_types::PROPOSAL_VALIDITY);
     approve_recovery_signed(&client, &admins[1]);
 
     // Reaching the threshold does not burn: execution is a separate step.
     approve_recovery_signed(&client, &admins[2]);
     assert_eq!(client.balance(&user), 500);
 
+    // And it waits for the timelock even with the full threshold.
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+    assert_eq!(client.balance(&user), 500);
+
+    advance_past_the_timelock(&env);
     client.execute_recovery(&admins[0], &hash);
 
     assert_eq!(client.balance(&user), 300);
@@ -4092,6 +4124,7 @@ fn test_recovery_burn_available_while_not_paused() {
     let hash = client.get_recovery_proposal_hash().unwrap();
     approve_recovery_signed(&client, &admins[1]);
     approve_recovery_signed(&client, &admins[2]);
+    advance_past_the_timelock(&env);
     client.execute_recovery(&admins[0], &hash);
 
     assert_eq!(client.balance(&user), 400);
@@ -4123,6 +4156,7 @@ fn test_sweep_residue_executes_with_threshold_and_event() {
     approve_recovery_signed(&client, &admins[2]);
     assert_eq!(client.balance(&destination), 0);
 
+    advance_past_the_timelock(&env);
     client.execute_recovery(&admins[0], &hash);
 
     // Read the events immediately: the test host keeps only the events of the
@@ -4197,6 +4231,7 @@ fn test_recovery_reentrant_execution_rejected() {
     env.as_contract(&client.address, || {
         env.storage().instance().set(&DataKey::RecoveryLock, &false);
     });
+    advance_past_the_timelock(&env);
     client.execute_recovery(&admins[0], &hash);
     assert_eq!(client.balance(&destination), 250);
     assert!(client.get_recovery_proposal().is_none());
@@ -4226,9 +4261,158 @@ fn test_recovery_approval_binds_to_the_reviewed_digest() {
     client.propose_recovery_burn(&admins[0], &user, &100);
 
     // A different amount is a different proposal.
-    let other = governance::recovery_hash(&env, &RecoveryKind::Burn, &user, 101);
+    let proposal = client.get_recovery_proposal().unwrap();
+    let other = governance::recovery_hash(
+        &env,
+        &RecoveryKind::Burn,
+        &user,
+        101,
+        proposal.execute_after,
+        proposal.expires_at,
+    );
     assert!(client.try_approve_recovery(&admins[1], &other).is_err());
     assert_eq!(client.get_recovery_proposal().unwrap().approvals.len(), 1);
+
+    // A different execution window is also a different proposal: the digest
+    // binds the timelock and the expiry an approver reviewed.
+    let shifted = governance::recovery_hash(
+        &env,
+        &RecoveryKind::Burn,
+        &user,
+        100,
+        proposal.execute_after + 1,
+        proposal.expires_at,
+    );
+    assert!(client.try_approve_recovery(&admins[1], &shifted).is_err());
+    assert_eq!(client.get_recovery_proposal().unwrap().approvals.len(), 1);
+}
+
+#[test]
+fn test_recovery_before_the_timelock_is_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+
+    // One second before the window opens the burn is refused.
+    env.ledger()
+        .set_timestamp(crate::storage_types::DEFAULT_GOVERNANCE_TIMELOCK - 1);
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+    assert_eq!(client.balance(&user), 500);
+    assert!(client.get_recovery_proposal().is_some());
+
+    // The first second of the window is enough.
+    advance_past_the_timelock(&env);
+    client.execute_recovery(&admins[0], &hash);
+    assert_eq!(client.balance(&user), 400);
+}
+
+#[test]
+fn test_expired_recovery_is_refused_and_can_be_replaced() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+
+    env.ledger()
+        .set_timestamp(crate::storage_types::PROPOSAL_VALIDITY + 1);
+
+    // Past the expiry the action authorizes nothing.
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+    assert_eq!(client.balance(&user), 500);
+    assert!(client.get_recovery_proposal().is_some());
+
+    // The expired slot does not block a new proposal from scratch.
+    client.propose_recovery_burn(&admins[0], &user, &50);
+    let proposal = client.get_recovery_proposal().unwrap();
+    assert_eq!(proposal.amount, 50);
+    assert_eq!(
+        proposal.execute_after,
+        crate::storage_types::PROPOSAL_VALIDITY
+            + 1
+            + crate::storage_types::DEFAULT_GOVERNANCE_TIMELOCK
+    );
+}
+
+#[test]
+fn test_recovery_requires_the_whole_threshold() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+
+    // Two of three approvals and an open window: still refused.
+    advance_past_the_timelock(&env);
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+    assert_eq!(client.balance(&user), 500);
+    assert_eq!(client.get_recovery_proposal().unwrap().approvals.len(), 2);
+}
+
+#[test]
+fn test_recovery_stale_committee_is_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+
+    // A committee change bumps the generation, so the approvals collected
+    // under the old one no longer authorize the burn.
+    client.propose_add_admin(&admins[0], &Address::generate(&env));
+    let admin_hash = client.get_admin_proposal_hash().unwrap();
+    client.approve_admin_proposal(&admins[1], &admin_hash);
+    client.approve_admin_proposal(&admins[2], &admin_hash);
+
+    advance_past_the_timelock(&env);
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+    assert_eq!(client.balance(&user), 500);
+    assert!(client.get_recovery_proposal().is_some());
+}
+
+#[test]
+fn test_recovery_executes_exactly_once() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+
+    advance_past_the_timelock(&env);
+    client.execute_recovery(&admins[0], &hash);
+    assert_eq!(client.balance(&user), 400);
+    assert!(client.get_recovery_proposal().is_none());
+
+    // The slot is cleared, so replaying the same digest finds no proposal.
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+    assert_eq!(client.balance(&user), 400);
+    assert_eq!(client.total_supply(), 400);
 }
 
 // ============================================================
@@ -4937,6 +5121,7 @@ fn test_recovery_burn_is_exempt_from_compliance() {
     let hash = client.get_recovery_proposal_hash().unwrap();
     approve_recovery_signed(&client, &admins[1]);
     approve_recovery_signed(&client, &admins[2]);
+    advance_past_the_timelock(&env);
     client.execute_recovery(&admins[0], &hash);
 
     assert_eq!(client.balance(&user), 300);
@@ -4944,11 +5129,13 @@ fn test_recovery_burn_is_exempt_from_compliance() {
 }
 
 // ============================================================
-// Compliance registry change (security-hardening 14.5)
+// Compliance registry change (security-hardening 14.5, D-10)
 //
 // The registry address is configuration, so it changes only through the same
-// M-of-N flow as the payment-token allowlist: one administrator can open a
-// proposal, but nothing moves until the configured threshold approves it.
+// M-of-N flow as the payment-token allowlist, plus the governance review
+// window: one administrator can open a proposal, the threshold records consent,
+// and an explicit `execute_compliance_registry` lands the change between
+// `execute_after` and `expires_at`.
 // ============================================================
 
 fn register_second_registry<'a>(env: &'a Env) -> MockComplianceRegistryClient<'a> {
@@ -4974,7 +5161,26 @@ fn test_registry_address_change_requires_threshold() {
     approve_registry_signed(&client, &admins[1]);
     assert_eq!(client.get_compliance_registry(), Some(current.clone()));
 
+    // The threshold is reached; the address still does not change.
     approve_registry_signed(&client, &admins[2]);
+    assert_eq!(client.get_compliance_registry(), Some(current.clone()));
+    let proposal = client.get_compliance_proposal().unwrap();
+    assert_eq!(proposal.approvals.len(), 3);
+    assert_eq!(
+        proposal.execute_after,
+        crate::storage_types::DEFAULT_GOVERNANCE_TIMELOCK
+    );
+    assert_eq!(proposal.expires_at, crate::storage_types::PROPOSAL_VALIDITY);
+
+    // ... and it still waits for the timelock.
+    let hash = client.get_compliance_proposal_hash().unwrap();
+    assert!(client
+        .try_execute_compliance_registry(&admins[0], &hash)
+        .is_err());
+    assert_eq!(client.get_compliance_registry(), Some(current.clone()));
+
+    advance_past_the_timelock(&env);
+    client.execute_compliance_registry(&admins[0], &hash);
 
     // Read the events before any other contract call: the test host keeps only
     // the events of the last invocation.
@@ -5016,14 +5222,157 @@ fn test_registry_change_approval_binds_to_the_digest() {
     assert!(client
         .try_approve_compliance_registry(&admins[1], &wrong)
         .is_err());
-    assert_eq!(client.get_compliance_registry(), Some(current));
+    assert_eq!(client.get_compliance_registry(), Some(current.clone()));
 
     approve_registry_signed(&client, &admins[1]);
     approve_registry_signed(&client, &admins[2]);
+    assert_eq!(client.get_compliance_registry(), Some(current.clone()));
+
+    advance_past_the_timelock(&env);
+    let hash = client.get_compliance_proposal_hash().unwrap();
+    client.execute_compliance_registry(&admins[0], &hash);
     assert_eq!(
         client.get_compliance_registry(),
         Some(new_registry.address.clone())
     );
+}
+
+#[test]
+fn test_registry_change_requires_the_whole_threshold() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let current = client.get_compliance_registry().unwrap();
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+    approve_registry_signed(&client, &admins[1]);
+
+    // Two of three approvals, and the window is open: still refused.
+    advance_past_the_timelock(&env);
+    let hash = client.get_compliance_proposal_hash().unwrap();
+    assert!(client
+        .try_execute_compliance_registry(&admins[0], &hash)
+        .is_err());
+    assert_eq!(client.get_compliance_registry(), Some(current));
+    assert_eq!(client.get_compliance_proposal().unwrap().approvals.len(), 2);
+}
+
+#[test]
+fn test_registry_change_expires() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let current = client.get_compliance_registry().unwrap();
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+    approve_registry_signed(&client, &admins[1]);
+    approve_registry_signed(&client, &admins[2]);
+    let hash = client.get_compliance_proposal_hash().unwrap();
+
+    env.ledger()
+        .set_timestamp(crate::storage_types::PROPOSAL_VALIDITY + 1);
+
+    assert!(client
+        .try_execute_compliance_registry(&admins[0], &hash)
+        .is_err());
+    assert_eq!(client.get_compliance_registry(), Some(current));
+    assert!(client.get_compliance_proposal().is_some());
+
+    // An expired proposal authorizes nothing, so a fresh one may replace it.
+    let third = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &third.address);
+    assert_eq!(
+        client.get_compliance_proposal().unwrap().new_registry,
+        third.address
+    );
+}
+
+#[test]
+fn test_registry_change_executes_once_and_requires_an_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+    approve_registry_signed(&client, &admins[1]);
+    approve_registry_signed(&client, &admins[2]);
+    advance_past_the_timelock(&env);
+    let hash = client.get_compliance_proposal_hash().unwrap();
+
+    let outsider = Address::generate(&env);
+    assert!(client
+        .try_execute_compliance_registry(&outsider, &hash)
+        .is_err());
+    assert_eq!(client.get_compliance_proposal().unwrap().approvals.len(), 3);
+
+    client.execute_compliance_registry(&admins[0], &hash);
+    assert_eq!(
+        client.get_compliance_registry(),
+        Some(new_registry.address.clone())
+    );
+    assert!(client.get_compliance_proposal().is_none());
+
+    // The slot is gone: a second execution has nothing to execute.
+    assert!(client
+        .try_execute_compliance_registry(&admins[0], &hash)
+        .is_err());
+}
+
+#[test]
+fn test_registry_change_stale_committee_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let current = client.get_compliance_registry().unwrap();
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+    approve_registry_signed(&client, &admins[1]);
+    approve_registry_signed(&client, &admins[2]);
+    let hash = client.get_compliance_proposal_hash().unwrap();
+
+    // The committee changes after the proposal was approved: the change opened
+    // under the old generation can no longer be executed, even inside its
+    // window.
+    client.propose_add_admin(&admins[0], &Address::generate(&env));
+    let admin_hash = client.get_admin_proposal_hash().unwrap();
+    client.approve_admin_proposal(&admins[1], &admin_hash);
+    client.approve_admin_proposal(&admins[2], &admin_hash);
+
+    advance_past_the_timelock(&env);
+    assert!(client
+        .try_execute_compliance_registry(&admins[0], &hash)
+        .is_err());
+    assert_eq!(client.get_compliance_registry(), Some(current));
+    assert!(client.get_compliance_proposal().is_some());
+}
+
+#[test]
+fn test_registry_change_revalidates_the_target_at_execution() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let current = client.get_compliance_registry().unwrap();
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+    approve_registry_signed(&client, &admins[1]);
+    approve_registry_signed(&client, &admins[2]);
+    let hash = client.get_compliance_proposal_hash().unwrap();
+
+    // The proposed registry stops answering between proposal and execution:
+    // writing it would freeze every movement, so execution refuses it.
+    new_registry.set_unreachable(&true);
+
+    advance_past_the_timelock(&env);
+    assert!(client
+        .try_execute_compliance_registry(&admins[0], &hash)
+        .is_err());
+    assert_eq!(client.get_compliance_registry(), Some(current));
+    assert!(client.get_compliance_proposal().is_some());
 }
 
 #[test]

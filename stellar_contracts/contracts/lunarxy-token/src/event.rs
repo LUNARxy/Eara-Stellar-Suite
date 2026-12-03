@@ -255,6 +255,10 @@ pub struct ComplianceProposalCreated {
     pub proposer: Address,
     #[topic]
     pub new_registry: Address,
+    /// When the change becomes executable.
+    pub execute_after: u64,
+    /// When the proposal stops being executable.
+    pub expires_at: u64,
 }
 
 #[contractevent(data_format = "single-value")]
@@ -327,6 +331,10 @@ pub struct RecoveryProposalCreated {
     pub target: Address,
     pub kind: soroban_sdk::String,
     pub amount: i128,
+    /// When the action becomes executable.
+    pub execute_after: u64,
+    /// When the proposal stops being executable.
+    pub expires_at: u64,
 }
 
 #[contractevent(data_format = "single-value")]
@@ -679,10 +687,18 @@ pub fn payment_token_removed(e: &Env, token: &Address, approvals: &Vec<Address>)
 
 // --- Compliance registry event helpers ---
 
-pub fn compliance_registry_proposal_created(e: &Env, proposer: &Address, new_registry: &Address) {
+pub fn compliance_registry_proposal_created(
+    e: &Env,
+    proposer: &Address,
+    new_registry: &Address,
+    execute_after: u64,
+    expires_at: u64,
+) {
     ComplianceProposalCreated {
         proposer: proposer.clone(),
         new_registry: new_registry.clone(),
+        execute_after,
+        expires_at,
     }
     .publish(e);
 }
@@ -765,12 +781,16 @@ pub fn recovery_proposal_created(
     target: &Address,
     kind: &str,
     amount: i128,
+    execute_after: u64,
+    expires_at: u64,
 ) {
     RecoveryProposalCreated {
         proposer: proposer.clone(),
         target: target.clone(),
         kind: soroban_sdk::String::from_str(e, kind),
         amount,
+        execute_after,
+        expires_at,
     }
     .publish(e);
 }
