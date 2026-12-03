@@ -72,7 +72,13 @@ def create_challenge(db: Session, *, user, wallet: str) -> Dict:
             detail="server.Wallet is already bound to another account",
         )
 
-    now = _utcnow()
+    # The signed payload carries whole seconds but MySQL `DATETIME` (precision
+    # 0) rounds half away from zero on write. A challenge issued at .5s or
+    # later would therefore persist `floor(now) + 1` while the client signs
+    # `floor(now)`, and the binding would answer 409 for the rest of that
+    # window. Canonicalise once, store exactly those seconds, and read the
+    # timestamps back from the row so the payload is literally what is stored.
+    now = _utcnow().replace(microsecond=0)
     expires = now + timedelta(seconds=CHALLENGE_TTL_SECONDS)
     nonce = secrets.token_hex(32)
     challenge = models_security.WalletBindingChallenge(
@@ -86,9 +92,10 @@ def create_challenge(db: Session, *, user, wallet: str) -> Dict:
     )
     db.add(challenge)
     db.commit()
+    db.refresh(challenge)
 
-    issued_ts = _timestamp(now)
-    expires_ts = _timestamp(expires)
+    issued_ts = _timestamp(challenge.issued_at)
+    expires_ts = _timestamp(challenge.expires_at)
     return {
         "domain": WALLET_BINDING_DOMAIN,
         "user_id": int(user.id),

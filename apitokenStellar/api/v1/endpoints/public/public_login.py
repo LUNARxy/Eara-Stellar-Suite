@@ -60,6 +60,21 @@ class Token(BaseModel):
     csrf_token: str
 
 
+class CreatedUser(BaseModel):
+    """Stable response for `POST /v1/public/login/create_user`.
+
+    The endpoint used to return the ORM row, which FastAPI serialized as `{}`.
+    The client needs the id of the account it just created plus its state, and
+    the password hash must never leave the database.
+    """
+
+    id: int
+    email: str
+    is_active: bool
+    kyc_valid: int
+    language: str
+
+
 class PasswordResetRequest(BaseModel):
     email: str = Field(..., max_length=100)
     language: str = Field("es", max_length=2)
@@ -354,7 +369,7 @@ def logout(
     return {"ok": True}
 
 
-@router.post("/create_user")
+@router.post("/create_user", response_model=CreatedUser)
 async def create_user(
         request: Request,
         db: Session = Depends(_get_db),
@@ -410,7 +425,13 @@ async def create_user(
         user_id=getattr(created, "id", None),
         detail="created",
     )
-    return created
+    return CreatedUser(
+        id=int(created.id),
+        email=str(created.email),
+        is_active=bool(created.is_active),
+        kyc_valid=int(created.kyc_valid or 0),
+        language=str(created.language),
+    )
 
 
 @router.post(

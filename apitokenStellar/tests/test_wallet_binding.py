@@ -318,3 +318,84 @@ def test_direct_wallet_update_is_gone(seeded, client):
         headers=_auth(seeded["users"][0], seeded["emails"][0]),
     )
     assert response.status_code == 410
+
+
+def _emulate_mysql_datetime_write(db, nonce: str) -> None:
+    """Rewrite the challenge timestamps the way MySQL `DATETIME` stores them.
+
+    `DATETIME` without fractional seconds rounds half away from zero on write,
+    while the signed payload carries whole seconds. Rounding the row here
+    reproduces that write/read cycle on SQLite, where microseconds survive.
+    """
+    row = (
+        db.query(models_security.WalletBindingChallenge)
+        .filter(models_security.WalletBindingChallenge.nonce == nonce)
+        .one()
+    )
+    for field in ("issued_at", "expires_at", "date_created"):
+        value = getattr(row, field)
+        if value is None:
+            continue
+        rounded = value.replace(microsecond=0)
+        if value.microsecond >= 500000:
+            rounded += timedelta(seconds=1)
+        setattr(row, field, rounded)
+    db.commit()
+
+
+@pytest.mark.parametrize("microsecond", [500000, 750000, 999999])
+def test_sub_second_creation_does_not_break_the_binding(seeded, monkeypatch, microsecond):
+    """A challenge issued in the second half of a second must still bind.
+
+    With `_timestamp()` flooring and MySQL rounding, `issued_at`/`expires_at`
+    came back one second higher than the signed payload and every attempt in
+    that window answered 409 `challenge_does_not_match_this_binding`.
+    """
+    fixed = _now().replace(microsecond=microsecond)
+    monkeypatch.setattr(wallet_identity, "_utcnow", lambda: fixed)
+
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    kp = Keypair.random()
+    challenge = create_challenge(db, user=user, wallet=kp.public_key)
+
+    # The issued payload is the persisted second, not a rounded neighbour.
+    assert challenge["issued_at"] == calendar.timegm(fixed.utctimetuple())
+    assert challenge["expires_at"] == challenge["issued_at"] + (
+        wallet_identity.CHALLENGE_TTL_SECONDS
+    )
+
+    # Round-trip through the storage precision MySQL applies.
+    _emulate_mysql_datetime_write(db, challenge["nonce"])
+
+    result = bind_wallet(
+        db,
+        user=user,
+        wallet=challenge["wallet"],
+        nonce=challenge["nonce"],
+        issued_at=challenge["issued_at"],
+        expires_at=challenge["expires_at"],
+        signature=_sign(kp, challenge["message"]),
+    )
+    assert result["wallet"] == kp.public_key
+    db.close()
+
+
+def test_returned_timestamps_are_what_the_row_holds(seeded, monkeypatch):
+    fixed = _now().replace(microsecond=987654)
+    monkeypatch.setattr(wallet_identity, "_utcnow", lambda: fixed)
+
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][1])
+    challenge = create_challenge(db, user=user, wallet=Keypair.random().public_key)
+    row = (
+        db.query(models_security.WalletBindingChallenge)
+        .filter(models_security.WalletBindingChallenge.nonce == challenge["nonce"])
+        .one()
+    )
+    assert row.issued_at.microsecond == 0
+    assert row.expires_at.microsecond == 0
+    assert challenge["issued_at"] == calendar.timegm(row.issued_at.utctimetuple())
+    assert challenge["expires_at"] == calendar.timegm(row.expires_at.utctimetuple())
+    db.close()
+
