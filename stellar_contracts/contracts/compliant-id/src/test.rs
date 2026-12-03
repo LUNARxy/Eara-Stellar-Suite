@@ -3,34 +3,80 @@
 use super::*;
 use contract::CompliantIdClient;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
-    Address, Env, Symbol,
+    testutils::{Address as _, Events as _, Ledger as _},
+    Address, BytesN, Env, Symbol, Vec,
 };
-use storage_types::{ComplianceStatus, CompliantIdError};
+use storage_types::{AdminAction, ComplianceStatus, CompliantIdError, DataKey, PauseAction};
 
 // ============================================================
 // Test Helpers
 // ============================================================
 
-fn create_contract<'a>(env: &'a Env) -> (CompliantIdClient<'a>, Address) {
-    let admin = Address::generate(env);
-    let contract_id = env.register(CompliantId, (&admin,));
-    let client = CompliantIdClient::new(env, &contract_id);
-    (client, admin)
-}
-
-fn setup_with_issuer<'a>(env: &'a Env) -> (CompliantIdClient<'a>, Address, Address) {
-    let (client, admin) = create_contract(env);
-    let issuer = Address::generate(env);
-    client.add_trusted_issuer(&admin, &issuer);
-    (client, admin, issuer)
-}
-
+const THRESHOLD: u32 = 2;
 const FUTURE_TIMESTAMP: u64 = 1_000_000_000;
 const PAST_TIMESTAMP: u64 = 100;
 
+struct Fixture<'a> {
+    client: CompliantIdClient<'a>,
+    contract_id: Address,
+    admins: Vec<Address>,
+}
+
+fn set_timelock(env: &Env, contract_id: &Address, seconds: u64) {
+    env.as_contract(contract_id, || {
+        env.storage()
+            .instance()
+            .set(&DataKey::GovernanceTimelock, &seconds);
+    });
+}
+
+fn setup(env: &Env) -> Fixture<'_> {
+    let admins = Vec::from_array(
+        env,
+        [
+            Address::generate(env),
+            Address::generate(env),
+            Address::generate(env),
+        ],
+    );
+    let contract_id = env.register(CompliantId, (admins.clone(), THRESHOLD));
+    let client = CompliantIdClient::new(env, &contract_id);
+    set_timelock(env, &contract_id, 0);
+
+    Fixture {
+        client,
+        contract_id,
+        admins,
+    }
+}
+
+fn setup_with_issuer<'a>(env: &'a Env) -> (CompliantIdClient<'a>, Vec<Address>, Address) {
+    let fixture = setup(env);
+    let issuer = Address::generate(env);
+    fixture
+        .client
+        .add_trusted_issuer(&fixture.admins.get(0).unwrap(), &issuer);
+    (fixture.client, fixture.admins, issuer)
+}
+
 fn default_country(env: &Env) -> Symbol {
     Symbol::new(env, "US")
+}
+
+fn admin_hash(client: &CompliantIdClient) -> BytesN<32> {
+    client.get_admin_proposal_hash().unwrap()
+}
+
+fn rotation_hash(client: &CompliantIdClient) -> BytesN<32> {
+    client.get_rotation_proposal_hash().unwrap()
+}
+
+fn pause_hash(client: &CompliantIdClient) -> BytesN<32> {
+    client.get_pause_proposal_hash().unwrap()
+}
+
+fn upgrade_hash(client: &CompliantIdClient) -> BytesN<32> {
+    client.get_upgrade_proposal_hash().unwrap()
 }
 
 // ============================================================
@@ -41,9 +87,66 @@ fn default_country(env: &Env) -> Symbol {
 fn test_constructor() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
 
-    assert_eq!(client.get_admin(), admin);
+    assert_eq!(fixture.client.get_admins().len(), 3);
+    assert_eq!(fixture.client.get_threshold(), THRESHOLD);
+    // Legacy read ABI: the first administrator.
+    assert_eq!(fixture.client.get_admin(), fixture.admins.get(0).unwrap());
+    assert!(!fixture.client.is_paused());
+}
+
+#[test]
+#[should_panic(expected = "administrator set must contain 3 to 5 addresses")]
+fn test_constructor_rejects_too_few_admins() {
+    let env = Env::default();
+    let admins = Vec::from_array(&env, [Address::generate(&env), Address::generate(&env)]);
+    env.register(CompliantId, (admins, 1u32));
+}
+
+#[test]
+#[should_panic(expected = "administrator set must contain 3 to 5 addresses")]
+fn test_constructor_rejects_too_many_admins() {
+    let env = Env::default();
+    let admins = Vec::from_array(
+        &env,
+        [
+            Address::generate(&env),
+            Address::generate(&env),
+            Address::generate(&env),
+            Address::generate(&env),
+            Address::generate(&env),
+            Address::generate(&env),
+        ],
+    );
+    env.register(CompliantId, (admins, 1u32));
+}
+
+#[test]
+#[should_panic(expected = "threshold must be between 1 and the administrator count")]
+fn test_constructor_rejects_zero_threshold() {
+    let env = Env::default();
+    let admins = Vec::from_array(
+        &env,
+        [
+            Address::generate(&env),
+            Address::generate(&env),
+            Address::generate(&env),
+        ],
+    );
+    env.register(CompliantId, (admins, 0u32));
+}
+
+#[test]
+#[should_panic(expected = "duplicate administrator address")]
+fn test_constructor_rejects_duplicate_admins() {
+    let env = Env::default();
+    let duplicate = Address::generate(&env);
+    let admins = Vec::from_array(
+        &env,
+        [duplicate.clone(), duplicate, Address::generate(&env)],
+    );
+    env.register(CompliantId, (admins, 1u32));
 }
 
 // ============================================================
@@ -54,22 +157,25 @@ fn test_constructor() {
 fn test_add_trusted_issuer() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
     let issuer = Address::generate(&env);
 
-    client.add_trusted_issuer(&admin, &issuer);
-    assert!(client.is_trusted_issuer(&issuer));
+    fixture
+        .client
+        .add_trusted_issuer(&fixture.admins.get(0).unwrap(), &issuer);
+    assert!(fixture.client.is_trusted_issuer(&issuer));
 }
 
 #[test]
 fn test_add_trusted_issuer_duplicate() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
+    let admin = fixture.admins.get(0).unwrap();
     let issuer = Address::generate(&env);
 
-    client.add_trusted_issuer(&admin, &issuer);
-    let result = client.try_add_trusted_issuer(&admin, &issuer);
+    fixture.client.add_trusted_issuer(&admin, &issuer);
+    let result = fixture.client.try_add_trusted_issuer(&admin, &issuer);
     assert_eq!(result, Err(Ok(CompliantIdError::AlreadyTrustedIssuer)));
 }
 
@@ -77,11 +183,11 @@ fn test_add_trusted_issuer_duplicate() {
 fn test_add_trusted_issuer_not_admin() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
     let not_admin = Address::generate(&env);
     let issuer = Address::generate(&env);
 
-    let result = client.try_add_trusted_issuer(&not_admin, &issuer);
+    let result = fixture.client.try_add_trusted_issuer(&not_admin, &issuer);
     assert_eq!(result, Err(Ok(CompliantIdError::NotAdmin)));
 }
 
@@ -89,10 +195,10 @@ fn test_add_trusted_issuer_not_admin() {
 fn test_remove_trusted_issuer() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin, issuer) = setup_with_issuer(&env);
+    let (client, admins, issuer) = setup_with_issuer(&env);
 
     assert!(client.is_trusted_issuer(&issuer));
-    client.remove_trusted_issuer(&admin, &issuer);
+    client.remove_trusted_issuer(&admins.get(0).unwrap(), &issuer);
     assert!(!client.is_trusted_issuer(&issuer));
 }
 
@@ -100,10 +206,12 @@ fn test_remove_trusted_issuer() {
 fn test_remove_trusted_issuer_not_found() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
     let issuer = Address::generate(&env);
 
-    let result = client.try_remove_trusted_issuer(&admin, &issuer);
+    let result = fixture
+        .client
+        .try_remove_trusted_issuer(&fixture.admins.get(0).unwrap(), &issuer);
     assert_eq!(result, Err(Ok(CompliantIdError::IssuerNotFound)));
 }
 
@@ -111,10 +219,10 @@ fn test_remove_trusted_issuer_not_found() {
 fn test_is_trusted_issuer_false() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
     let random = Address::generate(&env);
 
-    assert!(!client.is_trusted_issuer(&random));
+    assert!(!fixture.client.is_trusted_issuer(&random));
 }
 
 // ============================================================
@@ -125,7 +233,7 @@ fn test_is_trusted_issuer_false() {
 fn test_set_compliance() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     client.set_compliance(
@@ -143,17 +251,18 @@ fn test_set_compliance() {
     assert_eq!(record.expires_at, FUTURE_TIMESTAMP);
     assert_eq!(record.country_code, default_country(&env));
     assert_eq!(record.issuer, issuer);
+    assert_eq!(record.epoch, 0);
 }
 
 #[test]
 fn test_set_compliance_not_trusted_issuer() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
     let not_issuer = Address::generate(&env);
     let user = Address::generate(&env);
 
-    let result = client.try_set_compliance(
+    let result = fixture.client.try_set_compliance(
         &not_issuer,
         &user,
         &ComplianceStatus::Verified,
@@ -168,7 +277,7 @@ fn test_set_compliance_not_trusted_issuer() {
 fn test_set_compliance_invalid_level() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     let result = client.try_set_compliance(
@@ -186,9 +295,8 @@ fn test_set_compliance_invalid_level() {
 fn test_set_compliance_invalid_expiration() {
     let env = Env::default();
     env.mock_all_auths();
-    // Set ledger timestamp so PAST_TIMESTAMP is in the past
     env.ledger().set_timestamp(1000);
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     let result = client.try_set_compliance(
@@ -206,10 +314,9 @@ fn test_set_compliance_invalid_expiration() {
 fn test_set_compliance_update_existing() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
-    // Initial record
     client.set_compliance(
         &issuer,
         &user,
@@ -218,8 +325,6 @@ fn test_set_compliance_update_existing() {
         &FUTURE_TIMESTAMP,
         &default_country(&env),
     );
-
-    // Update to level 3
     client.set_compliance(
         &issuer,
         &user,
@@ -231,6 +336,8 @@ fn test_set_compliance_update_existing() {
 
     let record = client.get_compliance(&user);
     assert_eq!(record.level, 3);
+    // Updating a live certificate does not advance the epoch.
+    assert_eq!(record.epoch, 0);
 }
 
 // ============================================================
@@ -241,7 +348,7 @@ fn test_set_compliance_update_existing() {
 fn test_suspend_user() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     client.set_compliance(
@@ -252,12 +359,10 @@ fn test_suspend_user() {
         &FUTURE_TIMESTAMP,
         &default_country(&env),
     );
-
     client.suspend_user(&issuer, &user);
 
     let record = client.get_compliance(&user);
     assert_eq!(record.status, ComplianceStatus::Suspended);
-    // Level, expiry, and country should be preserved
     assert_eq!(record.level, 2);
     assert_eq!(record.expires_at, FUTURE_TIMESTAMP);
     assert_eq!(record.country_code, default_country(&env));
@@ -267,7 +372,7 @@ fn test_suspend_user() {
 fn test_suspend_user_not_found() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     let result = client.try_suspend_user(&issuer, &user);
@@ -278,7 +383,7 @@ fn test_suspend_user_not_found() {
 fn test_suspend_user_not_trusted_issuer() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
     let not_issuer = Address::generate(&env);
 
@@ -299,7 +404,7 @@ fn test_suspend_user_not_trusted_issuer() {
 fn test_revoke_user() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     client.set_compliance(
@@ -310,19 +415,21 @@ fn test_revoke_user() {
         &FUTURE_TIMESTAMP,
         &default_country(&env),
     );
-
     client.revoke_user(&issuer, &user);
 
     let record = client.get_compliance(&user);
     assert_eq!(record.status, ComplianceStatus::Revoked);
     assert_eq!(record.level, 2);
+    // Revocation advanced the epoch.
+    assert_eq!(record.epoch, 1);
+    assert_eq!(client.get_subject_epoch(&user), 1);
 }
 
 #[test]
 fn test_revoke_user_not_found() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     let result = client.try_revoke_user(&issuer, &user);
@@ -337,7 +444,7 @@ fn test_revoke_user_not_found() {
 fn test_is_compliant_verified() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     client.set_compliance(
@@ -351,14 +458,14 @@ fn test_is_compliant_verified() {
 
     assert!(client.is_compliant(&user, &1u32));
     assert!(client.is_compliant(&user, &2u32));
-    assert!(!client.is_compliant(&user, &3u32)); // Level too high
+    assert!(!client.is_compliant(&user, &3u32));
 }
 
 #[test]
 fn test_is_compliant_not_verified() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     client.set_compliance(
@@ -377,31 +484,27 @@ fn test_is_compliant_not_verified() {
 fn test_is_compliant_no_record() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
     let user = Address::generate(&env);
 
-    assert!(!client.is_compliant(&user, &1u32));
+    assert!(!fixture.client.is_compliant(&user, &1u32));
 }
 
 #[test]
 fn test_is_compliant_expired() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
-    // Set compliance with a timestamp that will be in the past once we advance the ledger
-    let near_future: u64 = 500;
     client.set_compliance(
         &issuer,
         &user,
         &ComplianceStatus::Verified,
         &1u32,
-        &near_future,
+        &500u64,
         &default_country(&env),
     );
-
-    // Advance the ledger timestamp past expiration
     env.ledger().set_timestamp(1000);
 
     assert!(!client.is_compliant(&user, &1u32));
@@ -415,10 +518,10 @@ fn test_is_compliant_expired() {
 fn test_get_compliance_not_found() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
     let user = Address::generate(&env);
 
-    let result = client.try_get_compliance(&user);
+    let result = fixture.client.try_get_compliance(&user);
     assert_eq!(result, Err(Ok(CompliantIdError::UserNotFound)));
 }
 
@@ -430,22 +533,25 @@ fn test_get_compliance_not_found() {
 fn test_add_restricted_country() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
     let country = Symbol::new(&env, "KP");
 
-    client.add_restricted_country(&admin, &country);
-    assert!(client.is_country_restricted(&country));
+    fixture
+        .client
+        .add_restricted_country(&fixture.admins.get(0).unwrap(), &country);
+    assert!(fixture.client.is_country_restricted(&country));
 }
 
 #[test]
 fn test_add_restricted_country_duplicate() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
+    let admin = fixture.admins.get(0).unwrap();
     let country = Symbol::new(&env, "KP");
 
-    client.add_restricted_country(&admin, &country);
-    let result = client.try_add_restricted_country(&admin, &country);
+    fixture.client.add_restricted_country(&admin, &country);
+    let result = fixture.client.try_add_restricted_country(&admin, &country);
     assert_eq!(result, Err(Ok(CompliantIdError::CountryAlreadyRestricted)));
 }
 
@@ -453,11 +559,13 @@ fn test_add_restricted_country_duplicate() {
 fn test_add_restricted_country_not_admin() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
     let not_admin = Address::generate(&env);
     let country = Symbol::new(&env, "KP");
 
-    let result = client.try_add_restricted_country(&not_admin, &country);
+    let result = fixture
+        .client
+        .try_add_restricted_country(&not_admin, &country);
     assert_eq!(result, Err(Ok(CompliantIdError::NotAdmin)));
 }
 
@@ -465,24 +573,27 @@ fn test_add_restricted_country_not_admin() {
 fn test_remove_restricted_country() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
+    let admin = fixture.admins.get(0).unwrap();
     let country = Symbol::new(&env, "KP");
 
-    client.add_restricted_country(&admin, &country);
-    assert!(client.is_country_restricted(&country));
+    fixture.client.add_restricted_country(&admin, &country);
+    assert!(fixture.client.is_country_restricted(&country));
 
-    client.remove_restricted_country(&admin, &country);
-    assert!(!client.is_country_restricted(&country));
+    fixture.client.remove_restricted_country(&admin, &country);
+    assert!(!fixture.client.is_country_restricted(&country));
 }
 
 #[test]
 fn test_remove_restricted_country_not_found() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
     let country = Symbol::new(&env, "KP");
 
-    let result = client.try_remove_restricted_country(&admin, &country);
+    let result = fixture
+        .client
+        .try_remove_restricted_country(&fixture.admins.get(0).unwrap(), &country);
     assert_eq!(result, Err(Ok(CompliantIdError::CountryNotRestricted)));
 }
 
@@ -490,10 +601,10 @@ fn test_remove_restricted_country_not_found() {
 fn test_is_country_restricted_false() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
     let country = Symbol::new(&env, "US");
 
-    assert!(!client.is_country_restricted(&country));
+    assert!(!fixture.client.is_country_restricted(&country));
 }
 
 // ============================================================
@@ -504,7 +615,7 @@ fn test_is_country_restricted_false() {
 fn test_check_compliance_with_country_pass() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     client.set_compliance(
@@ -516,7 +627,6 @@ fn test_check_compliance_with_country_pass() {
         &default_country(&env),
     );
 
-    // US is not restricted
     assert!(client.check_compliance_with_country(&user, &1u32));
 }
 
@@ -524,7 +634,7 @@ fn test_check_compliance_with_country_pass() {
 fn test_check_compliance_with_country_restricted() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin, issuer) = setup_with_issuer(&env);
+    let (client, admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
     let country = Symbol::new(&env, "KP");
 
@@ -536,11 +646,8 @@ fn test_check_compliance_with_country_restricted() {
         &FUTURE_TIMESTAMP,
         &country,
     );
+    client.add_restricted_country(&admins.get(0).unwrap(), &country);
 
-    // Restrict KP
-    client.add_restricted_country(&admin, &country);
-
-    // Should fail even though user is verified
     assert!(!client.check_compliance_with_country(&user, &1u32));
 }
 
@@ -548,7 +655,7 @@ fn test_check_compliance_with_country_restricted() {
 fn test_check_compliance_with_country_not_compliant() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
     client.set_compliance(
@@ -567,29 +674,27 @@ fn test_check_compliance_with_country_not_compliant() {
 fn test_check_compliance_with_country_no_record() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
     let user = Address::generate(&env);
 
-    assert!(!client.check_compliance_with_country(&user, &1u32));
+    assert!(!fixture.client.check_compliance_with_country(&user, &1u32));
 }
 
 #[test]
 fn test_check_compliance_with_country_expired() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin, issuer) = setup_with_issuer(&env);
+    let (client, _admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
-    let near_future: u64 = 500;
     client.set_compliance(
         &issuer,
         &user,
         &ComplianceStatus::Verified,
         &1u32,
-        &near_future,
+        &500u64,
         &default_country(&env),
     );
-
     env.ledger().set_timestamp(1000);
 
     assert!(!client.check_compliance_with_country(&user, &1u32));
@@ -603,20 +708,20 @@ fn test_check_compliance_with_country_expired() {
 fn test_multiple_issuers() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
+    let admin = fixture.admins.get(0).unwrap();
     let issuer_a = Address::generate(&env);
     let issuer_b = Address::generate(&env);
 
-    client.add_trusted_issuer(&admin, &issuer_a);
-    client.add_trusted_issuer(&admin, &issuer_b);
+    fixture.client.add_trusted_issuer(&admin, &issuer_a);
+    fixture.client.add_trusted_issuer(&admin, &issuer_b);
 
-    assert!(client.is_trusted_issuer(&issuer_a));
-    assert!(client.is_trusted_issuer(&issuer_b));
+    assert!(fixture.client.is_trusted_issuer(&issuer_a));
+    assert!(fixture.client.is_trusted_issuer(&issuer_b));
 
     let user = Address::generate(&env);
 
-    // Issuer A sets compliance
-    client.set_compliance(
+    fixture.client.set_compliance(
         &issuer_a,
         &user,
         &ComplianceStatus::Verified,
@@ -624,12 +729,10 @@ fn test_multiple_issuers() {
         &FUTURE_TIMESTAMP,
         &default_country(&env),
     );
-
-    let record = client.get_compliance(&user);
+    let record = fixture.client.get_compliance(&user);
     assert_eq!(record.issuer, issuer_a);
 
-    // Issuer B updates compliance
-    client.set_compliance(
+    fixture.client.set_compliance(
         &issuer_b,
         &user,
         &ComplianceStatus::Verified,
@@ -637,8 +740,7 @@ fn test_multiple_issuers() {
         &FUTURE_TIMESTAMP,
         &default_country(&env),
     );
-
-    let record = client.get_compliance(&user);
+    let record = fixture.client.get_compliance(&user);
     assert_eq!(record.issuer, issuer_b);
     assert_eq!(record.level, 3);
 }
@@ -651,13 +753,11 @@ fn test_multiple_issuers() {
 fn test_full_lifecycle() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin, issuer) = setup_with_issuer(&env);
+    let (client, admins, issuer) = setup_with_issuer(&env);
     let user = Address::generate(&env);
 
-    // 1. User starts with no record
     assert!(!client.is_compliant(&user, &1u32));
 
-    // 2. Issuer verifies user at level 2
     client.set_compliance(
         &issuer,
         &user,
@@ -670,20 +770,16 @@ fn test_full_lifecycle() {
     assert!(client.is_compliant(&user, &2u32));
     assert!(client.check_compliance_with_country(&user, &1u32));
 
-    // 3. Admin restricts the user's country
-    client.add_restricted_country(&admin, &default_country(&env));
-    assert!(client.is_compliant(&user, &1u32)); // Still compliant individually
-    assert!(!client.check_compliance_with_country(&user, &1u32)); // Fails combined check
+    client.add_restricted_country(&admins.get(0).unwrap(), &default_country(&env));
+    assert!(client.is_compliant(&user, &1u32));
+    assert!(!client.check_compliance_with_country(&user, &1u32));
 
-    // 4. Admin lifts restriction
-    client.remove_restricted_country(&admin, &default_country(&env));
-    assert!(client.check_compliance_with_country(&user, &1u32)); // Passes again
+    client.remove_restricted_country(&admins.get(0).unwrap(), &default_country(&env));
+    assert!(client.check_compliance_with_country(&user, &1u32));
 
-    // 5. Issuer suspends user
     client.suspend_user(&issuer, &user);
     assert!(!client.is_compliant(&user, &1u32));
 
-    // 6. Issuer re-verifies user
     client.set_compliance(
         &issuer,
         &user,
@@ -694,11 +790,451 @@ fn test_full_lifecycle() {
     );
     assert!(client.is_compliant(&user, &1u32));
 
-    // 7. Issuer revokes user
     client.revoke_user(&issuer, &user);
     assert!(!client.is_compliant(&user, &1u32));
     let record = client.get_compliance(&user);
     assert_eq!(record.status, ComplianceStatus::Revoked);
+}
+
+// ============================================================
+// Governance — Single-admin rejection
+// ============================================================
+
+#[test]
+fn test_single_admin_cannot_change_registry() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+    let new_admin = Address::generate(&env);
+
+    fixture.client.propose_add_admin(&proposer, &new_admin);
+    let hash = admin_hash(&fixture.client);
+
+    // One approval is below the threshold of two.
+    let result = fixture.client.try_execute_admin_proposal(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::InsufficientApprovals)));
+
+    assert_eq!(fixture.client.get_admins().len(), 3);
+    assert!(!fixture.client.get_admins().contains(&new_admin));
+}
+
+#[test]
+fn test_admin_change_timelocked_and_emitted() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    set_timelock(&env, &fixture.contract_id, 100);
+    env.ledger().set_timestamp(1_000);
+
+    let proposer = fixture.admins.get(0).unwrap();
+    let approver = fixture.admins.get(1).unwrap();
+    let new_admin = Address::generate(&env);
+
+    fixture.client.propose_add_admin(&proposer, &new_admin);
+    let hash = admin_hash(&fixture.client);
+    fixture.client.approve_admin_proposal(&approver, &hash);
+
+    // Threshold is met, but the timelock has not elapsed.
+    let result = fixture.client.try_execute_admin_proposal(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::TimelockNotElapsed)));
+
+    env.ledger().set_timestamp(1_100);
+    let events_before = env.events().all().events().len();
+    fixture.client.execute_admin_proposal(&proposer, &hash);
+
+    assert!(env.events().all().events().len() > events_before);
+    let admins = fixture.client.get_admins();
+    assert_eq!(admins.len(), 4);
+    assert!(admins.contains(&new_admin));
+    // Execution advanced the committee epoch.
+    assert_eq!(fixture.client.get_governance_epoch(), 2);
+}
+
+#[test]
+fn test_remove_admin_respects_minimum_set() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+    let approver = fixture.admins.get(1).unwrap();
+
+    // Removing from a set of three would leave two, below the minimum.
+    let result = fixture
+        .client
+        .try_propose_remove_admin(&proposer, &fixture.admins.get(2).unwrap());
+    assert_eq!(result, Err(Ok(CompliantIdError::InvalidAdminSet)));
+
+    // Add a fourth administrator, then removal leaves three and is allowed.
+    let fourth = Address::generate(&env);
+    fixture.client.propose_add_admin(&proposer, &fourth);
+    let add_hash = admin_hash(&fixture.client);
+    fixture.client.approve_admin_proposal(&approver, &add_hash);
+    fixture.client.execute_admin_proposal(&proposer, &add_hash);
+    assert_eq!(fixture.client.get_admins().len(), 4);
+
+    let target = fixture.admins.get(2).unwrap();
+    fixture.client.propose_remove_admin(&proposer, &target);
+    let hash = admin_hash(&fixture.client);
+    fixture.client.approve_admin_proposal(&approver, &hash);
+    fixture.client.execute_admin_proposal(&proposer, &hash);
+
+    let admins = fixture.client.get_admins();
+    assert_eq!(admins.len(), 3);
+    assert!(!admins.contains(&target));
+    assert!(admins.contains(&fourth));
+
+    // A further removal would leave two and must be refused at proposal time.
+    let result = fixture
+        .client
+        .try_propose_remove_admin(&proposer, &fixture.admins.get(1).unwrap());
+    assert_eq!(result, Err(Ok(CompliantIdError::InvalidAdminSet)));
+}
+
+// ============================================================
+// Governance — Recovery of a lost administrator (rotation)
+// ============================================================
+
+#[test]
+fn test_lost_administrator_recovery() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    set_timelock(&env, &fixture.contract_id, 100);
+    env.ledger().set_timestamp(1_000);
+
+    let survivor_a = fixture.admins.get(0).unwrap();
+    let survivor_b = fixture.admins.get(1).unwrap();
+    let lost = fixture.admins.get(2).unwrap();
+    let replacement = Address::generate(&env);
+
+    fixture
+        .client
+        .propose_rotation(&survivor_a, &lost, &replacement);
+    let hash = rotation_hash(&fixture.client);
+    fixture.client.approve_rotation_proposal(&survivor_b, &hash);
+
+    let result = fixture
+        .client
+        .try_execute_rotation_proposal(&survivor_a, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::TimelockNotElapsed)));
+
+    env.ledger().set_timestamp(1_100);
+    fixture.client.execute_rotation_proposal(&survivor_a, &hash);
+
+    let admins = fixture.client.get_admins();
+    assert!(admins.contains(&replacement));
+    assert!(!admins.contains(&lost));
+    assert_eq!(admins.len(), 3);
+
+    // The replacement is a fully functional administrator.
+    let issuer = Address::generate(&env);
+    fixture.client.add_trusted_issuer(&replacement, &issuer);
+    assert!(fixture.client.is_trusted_issuer(&issuer));
+}
+
+// ============================================================
+// Governance — Committee changes invalidate open proposals
+// ============================================================
+
+#[test]
+fn test_committee_change_invalidates_open_proposals() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+    let approver = fixture.admins.get(1).unwrap();
+
+    let add_target = Address::generate(&env);
+    fixture.client.propose_add_admin(&proposer, &add_target);
+    let add_hash = admin_hash(&fixture.client);
+
+    // A rotation executes with timelock 0 and bumps the governance epoch.
+    let rotate_target = Address::generate(&env);
+    fixture
+        .client
+        .propose_rotation(&proposer, &fixture.admins.get(2).unwrap(), &rotate_target);
+    let rotate_hash = rotation_hash(&fixture.client);
+    fixture
+        .client
+        .approve_rotation_proposal(&approver, &rotate_hash);
+    fixture
+        .client
+        .execute_rotation_proposal(&proposer, &rotate_hash);
+
+    // The earlier admin proposal now belongs to a dead committee.
+    let result = fixture
+        .client
+        .try_approve_admin_proposal(&approver, &add_hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::GovernanceChanged)));
+}
+
+// ============================================================
+// Governance — Hash binding and duplicate approvals
+// ============================================================
+
+#[test]
+fn test_proposal_hash_mismatch_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_add_admin(&proposer, &Address::generate(&env));
+    let wrong_hash = BytesN::from_array(&env, &[7u8; 32]);
+
+    let result = fixture
+        .client
+        .try_approve_admin_proposal(&fixture.admins.get(1).unwrap(), &wrong_hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::ProposalHashMismatch)));
+}
+
+#[test]
+fn test_duplicate_approval_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_add_admin(&proposer, &Address::generate(&env));
+    let hash = admin_hash(&fixture.client);
+
+    let result = fixture.client.try_approve_admin_proposal(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::AlreadyApproved)));
+}
+
+// ============================================================
+// Governance — Pause
+// ============================================================
+
+#[test]
+fn test_pause_and_unpause_require_threshold() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, issuer) = setup_with_issuer(&env);
+    let user = Address::generate(&env);
+
+    client.set_compliance(
+        &issuer,
+        &user,
+        &ComplianceStatus::Verified,
+        &1u32,
+        &FUTURE_TIMESTAMP,
+        &default_country(&env),
+    );
+    assert!(client.is_compliant(&user, &1u32));
+
+    client.propose_pause(&admins.get(0).unwrap());
+    let hash = pause_hash(&client);
+    // One approval is not enough.
+    let result = client.try_execute_pause_proposal(&admins.get(0).unwrap(), &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::InsufficientApprovals)));
+
+    client.approve_pause_proposal(&admins.get(1).unwrap(), &hash);
+    client.execute_pause_proposal(&admins.get(0).unwrap(), &hash);
+
+    assert!(client.is_paused());
+    // Fail closed: compliance reads deny while paused.
+    assert!(!client.is_compliant(&user, &1u32));
+    assert!(!client.check_compliance_with_country(&user, &1u32));
+    // Issuance is blocked while paused.
+    let result = client.try_set_compliance(
+        &issuer,
+        &user,
+        &ComplianceStatus::Verified,
+        &1u32,
+        &FUTURE_TIMESTAMP,
+        &default_country(&env),
+    );
+    assert_eq!(result, Err(Ok(CompliantIdError::Paused)));
+
+    // Unpause through the same M-of-N machine.
+    client.propose_unpause(&admins.get(0).unwrap());
+    let hash = pause_hash(&client);
+    client.approve_pause_proposal(&admins.get(1).unwrap(), &hash);
+    client.execute_pause_proposal(&admins.get(0).unwrap(), &hash);
+
+    assert!(!client.is_paused());
+    assert!(client.is_compliant(&user, &1u32));
+}
+
+#[test]
+fn test_unpause_requires_paused_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+
+    let result = fixture
+        .client
+        .try_propose_unpause(&fixture.admins.get(0).unwrap());
+    assert_eq!(result, Err(Ok(CompliantIdError::NotPaused)));
+}
+
+// ============================================================
+// Governance — Upgrade
+// ============================================================
+
+#[test]
+fn test_upgrade_is_timelocked_and_hash_bound() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    set_timelock(&env, &fixture.contract_id, 100);
+    env.ledger().set_timestamp(1_000);
+
+    let proposer = fixture.admins.get(0).unwrap();
+    let approver = fixture.admins.get(1).unwrap();
+    let wasm_hash = BytesN::from_array(&env, &[3u8; 32]);
+
+    fixture.client.propose_upgrade(&proposer, &wasm_hash);
+    let hash = upgrade_hash(&fixture.client);
+
+    let wrong_hash = BytesN::from_array(&env, &[9u8; 32]);
+    let result = fixture.client.try_approve_upgrade(&approver, &wrong_hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::ProposalHashMismatch)));
+
+    fixture.client.approve_upgrade(&approver, &hash);
+    let result = fixture.client.try_execute_upgrade(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::TimelockNotElapsed)));
+}
+
+// ============================================================
+// Certificates — Removed issuer is ignored (14.2)
+// ============================================================
+
+#[test]
+fn test_removed_issuer_certificate_ignored() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, issuer) = setup_with_issuer(&env);
+    let user = Address::generate(&env);
+
+    client.set_compliance(
+        &issuer,
+        &user,
+        &ComplianceStatus::Verified,
+        &2u32,
+        &FUTURE_TIMESTAMP,
+        &default_country(&env),
+    );
+    assert!(client.is_compliant(&user, &1u32));
+    assert!(client.check_compliance_with_country(&user, &1u32));
+
+    // The certificate is still stored, but reads fail closed once the issuer
+    // loses authority.
+    client.remove_trusted_issuer(&admins.get(0).unwrap(), &issuer);
+
+    let record = client.get_compliance(&user);
+    assert_eq!(record.status, ComplianceStatus::Verified);
+    assert_eq!(record.issuer, issuer);
+
+    assert!(!client.is_compliant(&user, &1u32));
+    assert!(!client.check_compliance_with_country(&user, &1u32));
+}
+
+// ============================================================
+// Certificates — Epoch advance invalidates earlier certificates (14.3)
+// ============================================================
+
+#[test]
+fn test_epoch_advance_invalidates_certificates() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, issuer) = setup_with_issuer(&env);
+    let user = Address::generate(&env);
+
+    client.set_compliance(
+        &issuer,
+        &user,
+        &ComplianceStatus::Verified,
+        &2u32,
+        &FUTURE_TIMESTAMP,
+        &default_country(&env),
+    );
+    let old_certificate = client.get_compliance(&user);
+    assert_eq!(old_certificate.epoch, 0);
+
+    // Revoke, then re-admit. Each step advances the subject epoch.
+    client.revoke_user(&issuer, &user);
+    assert_eq!(client.get_subject_epoch(&user), 1);
+    assert!(!client.is_compliant(&user, &1u32));
+
+    client.set_compliance(
+        &issuer,
+        &user,
+        &ComplianceStatus::Verified,
+        &2u32,
+        &FUTURE_TIMESTAMP,
+        &default_country(&env),
+    );
+    assert_eq!(client.get_subject_epoch(&user), 2);
+    assert!(client.is_compliant(&user, &1u32));
+
+    // Reinstate the physical record from epoch 0: the read must reject it
+    // because the subject epoch has advanced, without scanning anything.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::Compliance(user.clone()), &old_certificate);
+    });
+
+    assert!(!client.is_compliant(&user, &1u32));
+    assert!(!client.check_compliance_with_country(&user, &1u32));
+}
+
+#[test]
+fn test_epoch_advance_o1_with_many_records() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, issuer) = setup_with_issuer(&env);
+
+    // Seed many live certificates. Invalidation must not depend on their count.
+    let record_count: u32 = 100;
+    let mut users = Vec::new(&env);
+    for _ in 0..record_count {
+        let user = Address::generate(&env);
+        client.set_compliance(
+            &issuer,
+            &user,
+            &ComplianceStatus::Verified,
+            &1u32,
+            &FUTURE_TIMESTAMP,
+            &default_country(&env),
+        );
+        users.push_back(user);
+    }
+
+    let subject = users.get(0).unwrap();
+    let untouched = users.get(1).unwrap();
+    let old_certificate = client.get_compliance(&subject);
+
+    client.revoke_user(&issuer, &subject);
+    client.set_compliance(
+        &issuer,
+        &subject,
+        &ComplianceStatus::Verified,
+        &1u32,
+        &FUTURE_TIMESTAMP,
+        &default_country(&env),
+    );
+
+    // Only the subject's epoch key moved.
+    assert_eq!(client.get_subject_epoch(&subject), 2);
+    assert_eq!(client.get_subject_epoch(&untouched), 0);
+    assert!(client.is_compliant(&untouched, &1u32));
+
+    // A stale certificate for the revoked subject fails closed.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::Compliance(subject.clone()), &old_certificate);
+    });
+    assert!(!client.is_compliant(&subject, &1u32));
+    assert!(client.is_compliant(&untouched, &1u32));
 }
 
 // ============================================================
@@ -709,9 +1245,9 @@ fn test_full_lifecycle() {
 fn test_get_trusted_issuers_empty() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
 
-    let issuers = client.get_trusted_issuers();
+    let issuers = fixture.client.get_trusted_issuers();
     assert_eq!(issuers.len(), 0);
 }
 
@@ -719,14 +1255,15 @@ fn test_get_trusted_issuers_empty() {
 fn test_get_trusted_issuers() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
+    let admin = fixture.admins.get(0).unwrap();
     let issuer_a = Address::generate(&env);
     let issuer_b = Address::generate(&env);
 
-    client.add_trusted_issuer(&admin, &issuer_a);
-    client.add_trusted_issuer(&admin, &issuer_b);
+    fixture.client.add_trusted_issuer(&admin, &issuer_a);
+    fixture.client.add_trusted_issuer(&admin, &issuer_b);
 
-    let issuers = client.get_trusted_issuers();
+    let issuers = fixture.client.get_trusted_issuers();
     assert_eq!(issuers.len(), 2);
     assert_eq!(issuers.get(0).unwrap(), issuer_a);
     assert_eq!(issuers.get(1).unwrap(), issuer_b);
@@ -736,9 +1273,9 @@ fn test_get_trusted_issuers() {
 fn test_get_restricted_countries_empty() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = create_contract(&env);
+    let fixture = setup(&env);
 
-    let countries = client.get_restricted_countries();
+    let countries = fixture.client.get_restricted_countries();
     assert_eq!(countries.len(), 0);
 }
 
@@ -746,15 +1283,21 @@ fn test_get_restricted_countries_empty() {
 fn test_get_restricted_countries() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin) = create_contract(&env);
+    let fixture = setup(&env);
+    let admin = fixture.admins.get(0).unwrap();
     let kp = Symbol::new(&env, "KP");
     let ir = Symbol::new(&env, "IR");
 
-    client.add_restricted_country(&admin, &kp);
-    client.add_restricted_country(&admin, &ir);
+    fixture.client.add_restricted_country(&admin, &kp);
+    fixture.client.add_restricted_country(&admin, &ir);
 
-    let countries = client.get_restricted_countries();
+    let countries = fixture.client.get_restricted_countries();
     assert_eq!(countries.len(), 2);
     assert_eq!(countries.get(0).unwrap(), kp);
     assert_eq!(countries.get(1).unwrap(), ir);
 }
+
+// Keep a reference to the enums used by the digest documentation so the
+// compiler checks their variants exist in this build.
+#[allow(dead_code)]
+fn _digest_tags(_admin: AdminAction, _pause: PauseAction) {}

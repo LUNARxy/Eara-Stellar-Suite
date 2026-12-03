@@ -1,8 +1,12 @@
-use soroban_sdk::{Address, Env, Vec};
+use soroban_sdk::{Address, BytesN, Env, Vec};
 
-use crate::admin::{extend_instance_ttl, read_threshold, require_admin};
+use crate::admin::{
+    extend_instance_ttl, read_governance_epoch, read_threshold, require_admin,
+    require_committee_current,
+};
 use crate::balance::{read_balance, read_frozen, receive_balance, spend_balance};
 use crate::event;
+use crate::governance;
 use crate::storage_types::{DataKey, SeizureProposal};
 
 fn has_approved(approvals: &Vec<Address>, addr: &Address) -> bool {
@@ -58,6 +62,8 @@ pub fn propose_seizure(
         amount,
         proposer: proposer.clone(),
         approvals,
+        threshold_snapshot: read_threshold(e),
+        committee_epoch: read_governance_epoch(e),
     };
 
     e.storage()
@@ -69,7 +75,7 @@ pub fn propose_seizure(
     maybe_execute_seizure(e);
 }
 
-pub fn approve_seizure(e: &Env, approver: &Address) {
+pub fn approve_seizure(e: &Env, approver: &Address, proposal_hash: &BytesN<32>) {
     approver.require_auth();
     require_admin(e, approver);
     extend_instance_ttl(e);
@@ -79,6 +85,12 @@ pub fn approve_seizure(e: &Env, approver: &Address) {
         .instance()
         .get(&DataKey::SeizureProposal)
         .expect("no active seizure proposal");
+
+    require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot);
+    governance::require_proposal_hash(
+        proposal_hash,
+        &governance::seizure_proposal_hash(e, &proposal),
+    );
 
     if has_approved(&proposal.approvals, approver) {
         panic!("already approved this proposal");
@@ -125,10 +137,10 @@ fn maybe_execute_seizure(e: &Env) {
         None => return,
     };
 
-    let threshold = read_threshold(e);
-    if proposal.approvals.len() < threshold {
+    if proposal.approvals.len() < proposal.threshold_snapshot {
         return;
     }
+    require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot);
 
     // Re-validate at execution time
     if !read_frozen(e, &proposal.target) {

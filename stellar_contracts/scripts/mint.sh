@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # =============================================================================
-# mint.sh — Mint tokens and query balances for simple-token (Soroban/testnet)
+# mint.sh — TEST-ONLY fixture utility for simple-token (Soroban/testnet)
+#
+# simple-token is not a product token: it has a single admin, no supply cap, no
+# pause, no SEP-41 events and no compliance check. See
+# contracts/simple-token/README.md. This script refuses mainnet on purpose.
 #
 # Subcommands:
 #   mint     Mint tokens to a wallet
@@ -50,6 +54,8 @@ header()  { echo -e "\n${BOLD}==> $*${RESET}" >&2; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DEPLOYED_ENV="${REPO_ROOT}/deployed/testnet.env"
+# shellcheck source=lib/secret-safety.sh
+. "${SCRIPT_DIR}/lib/secret-safety.sh"
 
 # ---------------------------------------------------------------------------
 # Defaults (loaded from deployed/testnet.env when available)
@@ -70,6 +76,14 @@ fi
 check_prereqs() {
   if ! command -v stellar &>/dev/null; then
     die "'stellar' CLI not found. Install it from https://developers.stellar.org/docs/tools/stellar-cli"
+  fi
+}
+
+# simple-token is a test fixture, never a production deployment.
+require_test_only_network() {
+  local network="$1"
+  if [[ "$network" == "mainnet" ]]; then
+    die "simple-token is test-only (contracts/simple-token/README.md) and must not be used on mainnet."
   fi
 }
 
@@ -121,6 +135,8 @@ subcmd_mint() {
   done
 
   [[ -z "$contract_id" ]] && die "--contract-id is required (or set SIMPLE_TOKEN_CONTRACT_ID in deployed/testnet.env)"
+  require_test_only_network "$network"
+  reject_inline_secret "--source" "$source"
   [[ -z "$to"          ]] && die "--to is required (destination G... address)"
   [[ -z "$amount"      ]] && die "--amount is required (token units, NOT stroops — e.g. 100000000 for 100M tokens)"
 
@@ -196,6 +212,8 @@ subcmd_balance() {
   done
 
   [[ -z "$contract_id" ]] && die "--contract-id is required (or set SIMPLE_TOKEN_CONTRACT_ID in deployed/testnet.env)"
+  require_test_only_network "$network"
+  reject_inline_secret "--source" "$source"
   [[ -z "$wallet"      ]] && die "--wallet is required (G... address)"
 
   header "Querying balance"
@@ -271,6 +289,9 @@ ${BOLD}Examples:${RESET}
       --wallet GCNHXQLKFKSAYBPCVZBTYNNFOZ7ESJOBGSNDPWPFT6HNDDCWPOPSHGFX
 
 ${BOLD}Notes:${RESET}
+  - TEST-ONLY: simple-token has a single admin, no supply cap, no pause, no
+    SEP-41 events and no compliance check. It is not a product token and this
+    script refuses --network mainnet.
   - --amount is in whole token units (decimals = 7 are applied automatically).
     To mint 1 token, pass --amount 1. To mint 100M, pass --amount 100000000.
   - The contract defaults are loaded from deployed/testnet.env automatically.

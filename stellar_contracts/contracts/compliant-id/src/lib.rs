@@ -1,8 +1,11 @@
 #![no_std]
 
+mod admin;
 mod contract;
 mod event;
+mod governance;
 mod storage_types;
+mod upgrade;
 
 mod test;
 

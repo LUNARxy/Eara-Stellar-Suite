@@ -4,8 +4,8 @@
 #
 # Subcommands:
 #   deploy   Build + upload + instantiate the contract for the first time
-#   upgrade  Build + upload new WASM (future-proof — contract needs upgrade fn)
-#   info     Print current on-chain state (admin, issuers, restricted countries)
+#   upgrade  Build + upload new WASM, then drive the multisig upgrade flow
+#   info     Print current on-chain state (admins, threshold, issuers, countries)
 #
 # Usage:
 #   ./scripts/deploy-compliant-id.sh <subcommand> [flags]
@@ -14,7 +14,8 @@
 #   ./scripts/deploy-compliant-id.sh deploy \
 #       --network testnet \
 #       --source admin1 \
-#       --admin admin1
+#       --admin-keys "admin1,admin2,admin3" \
+#       --threshold 2
 #
 #   ./scripts/deploy-compliant-id.sh info \
 #       --network testnet
@@ -50,6 +51,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DEPLOYED_DIR="${REPO_ROOT}/deployed"
 WASM_PATH="${REPO_ROOT}/target/wasm32v1-none/release/compliant_id.wasm"
+# shellcheck source=lib/secret-safety.sh
+. "${SCRIPT_DIR}/lib/secret-safety.sh"
+# shellcheck source=lib/production-contracts.sh
+. "${SCRIPT_DIR}/lib/production-contracts.sh"
 
 # ---------------------------------------------------------------------------
 # Prerequisite check
@@ -75,6 +80,7 @@ validate_network() {
 # Build the WASM (output goes to stderr)
 # ---------------------------------------------------------------------------
 cmd_build() {
+  require_production_contract "compliant-id"
   header "Building compliant-id contract"
   (cd "${REPO_ROOT}" && stellar contract build) >&2
   [[ -f "$WASM_PATH" ]] || die "WASM not found at ${WASM_PATH} after build."
@@ -109,19 +115,84 @@ upload_wasm() {
 }
 
 # ---------------------------------------------------------------------------
-# Resolve admin: if it looks like a G... address use it as-is,
-# otherwise treat it as a stellar keys profile name and resolve.
+# Convert "profile1,profile2,..." → "GADDR1,GADDR2,...".
+# Profile names are keyring handles, never secrets; a value shaped like a seed
+# is refused by reject_inline_secret before it reaches `stellar keys`.
 # ---------------------------------------------------------------------------
-resolve_admin() {
-  local input="$1"
-  if [[ "$input" =~ ^G[A-Z2-7]{55}$ ]]; then
-    echo "$input"
-  else
+resolve_admin_keys() {
+  local csv="$1"
+  local result=""
+  local IFS=','
+  for name in $csv; do
+    name="${name//[[:space:]]/}"
+    [[ -z "$name" ]] && die "--admin-keys contains an empty entry"
+    reject_inline_secret "--admin-keys" "$name"
     local addr
-    addr=$(stellar keys address "$input" 2>/dev/null || true)
-    [[ -z "$addr" ]] && die "Could not resolve stellar keys address for profile '${input}'"
-    echo "$addr"
+    addr=$(stellar keys address "$name" 2>/dev/null || true)
+    [[ -z "$addr" ]] && die "Could not resolve stellar keys address for profile '${name}'"
+    result="${result:+${result},}${addr}"
+  done
+  echo "$result"
+}
+
+# ---------------------------------------------------------------------------
+# Normalise and validate a comma-separated admin list.
+#   - every entry must be a StrKey G... address
+#   - no duplicates (the contract rejects them too; fail before paying fees)
+# Prints the normalised CSV on stdout.
+# ---------------------------------------------------------------------------
+normalise_admins() {
+  local csv="$1"
+  local result="" addr seen=" "
+  local IFS=','
+  for addr in $csv; do
+    addr="${addr//[[:space:]]/}"
+    [[ -z "$addr" ]] && die "The administrator list contains an empty entry."
+    if [[ ! "$addr" =~ ^G[A-Z2-7]{55}$ ]]; then
+      die "'${addr}' is not a Stellar G... StrKey address."
+    fi
+    case "$seen" in
+      *" ${addr} "*) die "Duplicate administrator address: ${addr}" ;;
+    esac
+    seen="${seen}${addr} "
+    result="${result:+${result},}${addr}"
+  done
+  echo "$result"
+}
+
+# ---------------------------------------------------------------------------
+# Enforce the Compliant-ID constructor policy: 3..=5 unique administrators and
+# a threshold between 1 and the administrator count. There are no defaults.
+# ---------------------------------------------------------------------------
+validate_admin_set() {
+  local admins="$1" threshold="$2"
+  local count
+  count=$(printf '%s' "$admins" | awk -F',' '{print NF}')
+  if (( count < 3 || count > 5 )); then
+    die "Compliant-ID requires 3 to 5 administrators (got ${count})."
   fi
+  [[ "$threshold" =~ ^[0-9]+$ ]] || die "--threshold must be a positive integer."
+  threshold=$((10#${threshold}))
+  (( threshold >= 1 )) || die "--threshold must be at least 1."
+  (( threshold <= count )) \
+    || die "--threshold (${threshold}) cannot exceed the administrator count (${count})."
+}
+
+# ---------------------------------------------------------------------------
+# Convert "ADDR1,ADDR2,ADDR3" → '["ADDR1","ADDR2","ADDR3"]'
+# ---------------------------------------------------------------------------
+admins_to_json() {
+  local csv="$1"
+  echo "$csv" | awk -F',' '
+  {
+    printf "["
+    for (i=1; i<=NF; i++) {
+      gsub(/^[ \t]+|[ \t]+$/, "", $i)
+      if (i>1) printf ","
+      printf "\"%s\"", $i
+    }
+    printf "]"
+  }'
 }
 
 # ---------------------------------------------------------------------------
@@ -200,27 +271,48 @@ _invoke_view() {
 # subcommand: deploy
 # ---------------------------------------------------------------------------
 subcmd_deploy() {
-  local network="" source="" admin=""
+  local network="" source="" admins="" admin_keys="" threshold=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --network) network="$2"; shift 2 ;;
-      --source)  source="$2";  shift 2 ;;
-      --admin)   admin="$2";   shift 2 ;;
+      --network)    network="$2";    shift 2 ;;
+      --source)     source="$2";     shift 2 ;;
+      --admins)     admins="$2";     shift 2 ;;
+      --admin-keys) admin_keys="$2"; shift 2 ;;
+      --threshold)  threshold="$2";  shift 2 ;;
       *) die "Unknown flag for deploy: $1" ;;
     esac
   done
 
   [[ -z "$source" ]] && die "--source is required (stellar keys profile name)"
-  [[ -z "$admin"  ]] && die "--admin is required (G... address or stellar keys profile name)"
+  reject_inline_secret "--source" "$source"
+
+  if [[ -n "$admins" && -n "$admin_keys" ]]; then
+    die "Specify either --admins or --admin-keys, not both."
+  fi
+  if [[ -z "$admins" && -z "$admin_keys" ]]; then
+    die "Either --admins (raw G... addresses) or --admin-keys (stellar keys profile names) is required."
+  fi
+  [[ -z "$threshold" ]] && die "--threshold is required (1..N). There is no default."
 
   network=$(validate_network "$network")
 
-  # Resolve admin to a G... address if it's a profile name
-  info "Resolving admin address..."
-  local admin_addr
-  admin_addr=$(resolve_admin "$admin")
-  info "Admin: ${admin_addr}"
+  # Resolve profile names to G... addresses, then validate the set.
+  if [[ -n "$admin_keys" ]]; then
+    info "Resolving administrator addresses..."
+    admins=$(resolve_admin_keys "$admin_keys")
+  fi
+  admins=$(normalise_admins "$admins")
+  validate_admin_set "$admins" "$threshold"
+  threshold=$((10#${threshold}))
+
+  local admin_count
+  admin_count=$(printf '%s' "$admins" | awk -F',' '{print NF}')
+  info "Administrators (${admin_count}): ${admins}"
+  info "Threshold: ${threshold} of ${admin_count}"
+
+  local admins_json
+  admins_json=$(admins_to_json "$admins")
 
   # Mainnet confirmation guard
   if [[ "$network" == "mainnet" ]]; then
@@ -237,11 +329,15 @@ subcmd_deploy() {
   wasm_hash=$(upload_wasm "$source" "$network")
 
   header "Deploying CompliantID contract on ${network}"
-  info "Admin: ${admin_addr}"
+  info "Administrators: ${admins}"
+  info "Threshold: ${threshold} of ${admin_count}"
 
-  # Use --alias so the CLI stores the contract-id
+  # Use --alias so the CLI stores the contract-id. The capture file lives in a
+  # 700 directory that the EXIT trap removes, so a failure leaves nothing behind.
   local alias_name="compliant-id-${network}"
-  local deploy_out="/tmp/stellar_deploy_compliant_id_$$.txt"
+  local deploy_out capture_dir
+  make_private_dir capture_dir
+  deploy_out="${capture_dir}/deploy-output.txt"
 
   stellar contract deploy \
     --wasm "${WASM_PATH}" \
@@ -249,13 +345,13 @@ subcmd_deploy() {
     --network "${network}" \
     --alias "${alias_name}" \
     -- \
-    --admin "${admin_addr}" \
+    --admins "${admins_json}" \
+    --threshold "${threshold}" \
     2>&1 | tee "${deploy_out}" >&2
 
   # Parse contract ID (C + 55 base32 chars)
   local contract_id
   contract_id=$(grep -E '^C[A-Z2-7]{55}$' "${deploy_out}" | tail -1 || true)
-  rm -f "${deploy_out}"
 
   if [[ -z "$contract_id" ]]; then
     die "Deploy failed: could not determine contract ID from output."
@@ -266,7 +362,8 @@ subcmd_deploy() {
   echo -e "  ${BOLD}Contract ID:${RESET} ${contract_id}" >&2
   echo -e "  ${BOLD}WASM Hash:  ${RESET} ${wasm_hash}" >&2
   echo -e "  ${BOLD}Network:    ${RESET} ${network}" >&2
-  echo -e "  ${BOLD}Admin:      ${RESET} ${admin_addr}" >&2
+  echo -e "  ${BOLD}Admins:     ${RESET} ${admins}" >&2
+  echo -e "  ${BOLD}Threshold:  ${RESET} ${threshold} of ${admin_count}" >&2
   echo >&2
 
   save_deployed_env "${network}" "$contract_id" "$wasm_hash" "$source"
@@ -283,13 +380,13 @@ subcmd_deploy() {
   echo "    --source ${source} \\" >&2
   echo "    --network ${network} \\" >&2
   echo "    -- add_trusted_issuer \\" >&2
-  echo "    --admin ${admin_addr} \\" >&2
+  echo "    --admin <ANY_ADMIN_G_ADDRESS> \\" >&2
   echo "    --issuer <ISSUER_G_ADDRESS>" >&2
   echo >&2
   echo "  # Set compliance for a user (as a trusted issuer):" >&2
   echo "  stellar contract invoke \\" >&2
   echo "    --id ${contract_id} \\" >&2
-  echo "    --source <ISSUER_KEY> \\" >&2
+  echo "    --source <ISSUER_PROFILE> \\" >&2
   echo "    --network ${network} \\" >&2
   echo "    -- set_compliance \\" >&2
   echo "    --issuer <ISSUER_G_ADDRESS> \\" >&2
@@ -319,6 +416,7 @@ subcmd_upgrade() {
   done
 
   [[ -z "$source" ]] && die "--source is required (stellar keys profile name)"
+  reject_inline_secret "--source" "$source"
   network=$(validate_network "$network")
 
   if [[ -z "$contract_id" ]]; then
@@ -352,16 +450,19 @@ subcmd_upgrade() {
   fi
 
   echo >&2
-  warn "The CompliantID contract does not yet have an on-chain upgrade function."
-  info "The new WASM has been uploaded and its hash saved."
-  info "To complete the upgrade, add an upgrade mechanism to the contract and invoke it with:"
+  info "The new WASM is uploaded. Replacing the code is a multisig operation:"
   echo >&2
+  echo "  # 1. Propose the upgrade as any current administrator:" >&2
   echo "  stellar contract invoke \\" >&2
   echo "    --id ${contract_id} \\" >&2
   echo "    --source ${source} \\" >&2
   echo "    --network ${network} \\" >&2
-  echo "    -- <upgrade_function> \\" >&2
+  echo "    -- propose_upgrade \\" >&2
+  echo "    --proposer <ADMIN_G_ADDRESS> \\" >&2
   echo "    --new_wasm_hash ${wasm_hash}" >&2
+  echo >&2
+  echo "  # 2. Read the digest, approve from the other admins, wait for the timelock, execute:" >&2
+  echo "  #    get_upgrade_proposal_hash -> approve_upgrade (--proposal_hash) -> execute_upgrade" >&2
 }
 
 # ---------------------------------------------------------------------------
@@ -390,19 +491,26 @@ subcmd_info() {
   if [[ -z "$source" ]]; then
     load_source "${network}" source
   fi
+  reject_inline_secret "--source" "$source"
 
   header "CompliantID contract info — ${network}"
 
-  local admin trusted_issuers restricted_countries
-  admin=$(_invoke_view                "$contract_id" "$network" "$source" get_admin)
-  trusted_issuers=$(_invoke_view      "$contract_id" "$network" "$source" get_trusted_issuers)
-  restricted_countries=$(_invoke_view "$contract_id" "$network" "$source" get_restricted_countries)
+  local admins threshold paused version trusted_issuers restricted_countries
+  admins=$(_invoke_view                "$contract_id" "$network" "$source" get_admins)
+  threshold=$(_invoke_view             "$contract_id" "$network" "$source" get_threshold)
+  paused=$(_invoke_view                "$contract_id" "$network" "$source" is_paused)
+  version=$(_invoke_view               "$contract_id" "$network" "$source" get_version)
+  trusted_issuers=$(_invoke_view       "$contract_id" "$network" "$source" get_trusted_issuers)
+  restricted_countries=$(_invoke_view  "$contract_id" "$network" "$source" get_restricted_countries)
 
   echo ""
   echo -e "  ${BOLD}Contract ID:${RESET}          ${contract_id}"
   echo -e "  ${BOLD}Network:${RESET}              ${network}"
+  echo -e "  ${BOLD}Version:${RESET}              ${version}"
   echo ""
-  echo -e "  ${BOLD}Admin:${RESET}                ${admin}"
+  echo -e "  ${BOLD}Admins:${RESET}               ${admins}"
+  echo -e "  ${BOLD}Threshold:${RESET}            ${threshold}"
+  echo -e "  ${BOLD}Paused:${RESET}               ${paused}"
   echo -e "  ${BOLD}Trusted Issuers:${RESET}      ${trusted_issuers}"
   echo -e "  ${BOLD}Restricted Countries:${RESET}  ${restricted_countries}"
   echo ""
@@ -421,13 +529,20 @@ Usage:
 
 Subcommands:
   deploy     Build + upload + instantiate the contract (first time)
-  upgrade    Build + upload new WASM (future-proof — saves hash for later use)
+  upgrade    Build + upload new WASM, then print the multisig upgrade steps
   info       Print current on-chain contract state
 
 ${BOLD}Flags — deploy:${RESET}
   --network <testnet|mainnet|local|futurenet>  Target network (required)
   --source <profile>                           stellar keys profile name (required)
-  --admin <addr|profile>                       Admin G... address or profile name (required)
+  --admins <addr1,addr2,...>                   Comma-separated admin G... addresses (3 to 5)
+  --admin-keys <p1,p2,...>                     Comma-separated stellar keys profile names (3 to 5)
+                                               Mutually exclusive with --admins
+  --threshold <n>                              Minimum approvals (required, 1..=admin count)
+
+The constructor takes 3 to 5 distinct administrators and a threshold between 1 and
+the administrator count. There are no defaults: the old single-admin deployment is
+no longer accepted by the contract.
 
 ${BOLD}Flags — upgrade:${RESET}
   --network <testnet|mainnet|local|futurenet>  Target network (required)
@@ -441,22 +556,24 @@ ${BOLD}Flags — info:${RESET}
 
 ${BOLD}Examples:${RESET}
 
-  # Deploy on testnet using a stellar keys profile for the admin
+  # Deploy on testnet using stellar keys profiles (2-of-3)
   ./scripts/deploy-compliant-id.sh deploy \\
       --network testnet \\
       --source admin1 \\
-      --admin admin1
+      --admin-keys "admin1,admin2,admin3" \\
+      --threshold 2
 
-  # Deploy on testnet using a raw G... address for the admin
+  # Deploy using raw G... addresses
   ./scripts/deploy-compliant-id.sh deploy \\
       --network testnet \\
       --source admin1 \\
-      --admin GABC...XYZ
+      --admins "<ADMIN_1_G_ADDRESS>,<ADMIN_2_G_ADDRESS>,<ADMIN_3_G_ADDRESS>" \\
+      --threshold 2
 
   # Query on-chain state (contract-id auto-loaded from deployed/)
   ./scripts/deploy-compliant-id.sh info --network testnet
 
-  # Upload new WASM for future upgrade
+  # Upload new WASM and print the multisig upgrade steps
   ./scripts/deploy-compliant-id.sh upgrade \\
       --network testnet \\
       --source admin1

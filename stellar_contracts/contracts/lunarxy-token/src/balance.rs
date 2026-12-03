@@ -1,6 +1,6 @@
 use soroban_sdk::{Address, Env};
 
-use crate::storage_types::{DataKey, BALANCE_BUMP_AMOUNT, BALANCE_LIFETIME_THRESHOLD};
+use crate::storage_types::{DataKey, BALANCE_BUMP_AMOUNT, BALANCE_LIFETIME_THRESHOLD, MAX_SUPPLY};
 
 pub fn read_balance(e: &Env, addr: &Address) -> i128 {
     let key = DataKey::Balance(addr.clone());
@@ -46,9 +46,15 @@ pub fn read_total_supply(e: &Env) -> i128 {
 
 pub fn increase_total_supply(e: &Env, amount: i128) {
     let supply = read_total_supply(e);
+    let new_supply = supply
+        .checked_add(amount)
+        .unwrap_or_else(|| panic!("maximum supply exceeded"));
+    if new_supply > MAX_SUPPLY {
+        panic!("maximum supply exceeded");
+    }
     e.storage()
         .instance()
-        .set(&DataKey::TotalSupply, &(supply + amount));
+        .set(&DataKey::TotalSupply, &new_supply);
 }
 
 pub fn decrease_total_supply(e: &Env, amount: i128) {

@@ -1,8 +1,11 @@
-use soroban_sdk::{Address, Env, Vec};
+use soroban_sdk::{Address, BytesN, Env, Vec};
 
-use crate::admin::{extend_instance_ttl, is_admin, read_threshold, require_admin};
+use crate::admin::{
+    extend_instance_ttl, is_admin, read_governance_epoch, require_admin, require_committee_current,
+};
 use crate::balance::{read_frozen, write_frozen};
 use crate::event;
+use crate::governance;
 use crate::storage_types::{DataKey, FreezeAction, FreezeProposal};
 
 fn has_approved(approvals: &Vec<Address>, addr: &Address) -> bool {
@@ -42,6 +45,8 @@ pub fn propose_freeze(e: &Env, proposer: &Address, target: &Address) {
         target: target.clone(),
         proposer: proposer.clone(),
         approvals,
+        threshold_snapshot: crate::admin::read_threshold(e),
+        committee_epoch: read_governance_epoch(e),
     };
 
     e.storage()
@@ -78,6 +83,8 @@ pub fn propose_unfreeze(e: &Env, proposer: &Address, target: &Address) {
         target: target.clone(),
         proposer: proposer.clone(),
         approvals,
+        threshold_snapshot: crate::admin::read_threshold(e),
+        committee_epoch: read_governance_epoch(e),
     };
 
     e.storage()
@@ -89,7 +96,7 @@ pub fn propose_unfreeze(e: &Env, proposer: &Address, target: &Address) {
     maybe_execute_freeze_proposal(e);
 }
 
-pub fn approve_freeze_proposal(e: &Env, approver: &Address) {
+pub fn approve_freeze_proposal(e: &Env, approver: &Address, proposal_hash: &BytesN<32>) {
     approver.require_auth();
     require_admin(e, approver);
     extend_instance_ttl(e);
@@ -99,6 +106,12 @@ pub fn approve_freeze_proposal(e: &Env, approver: &Address) {
         .instance()
         .get(&DataKey::FreezeProposal)
         .expect("no active freeze proposal");
+
+    require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot);
+    governance::require_proposal_hash(
+        proposal_hash,
+        &governance::freeze_proposal_hash(e, &proposal),
+    );
 
     if has_approved(&proposal.approvals, approver) {
         panic!("already approved this proposal");
@@ -145,17 +158,27 @@ fn maybe_execute_freeze_proposal(e: &Env) {
         None => return,
     };
 
-    let threshold = read_threshold(e);
-    if proposal.approvals.len() < threshold {
+    if proposal.approvals.len() < proposal.threshold_snapshot {
         return;
     }
+    require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot);
 
     match proposal.action {
         FreezeAction::Freeze => {
+            // Re-check the target against current state before applying.
+            if is_admin(e, &proposal.target) {
+                panic!("cannot freeze an admin address");
+            }
+            if read_frozen(e, &proposal.target) {
+                panic!("account is already frozen");
+            }
             write_frozen(e, &proposal.target, true);
             event::account_frozen(e, &proposal.target, &proposal.approvals);
         }
         FreezeAction::Unfreeze => {
+            if !read_frozen(e, &proposal.target) {
+                panic!("account is not frozen");
+            }
             write_frozen(e, &proposal.target, false);
             event::account_unfrozen(e, &proposal.target, &proposal.approvals);
         }

@@ -175,3 +175,23 @@ fn test_allowance_zero_if_not_set() {
 
     assert_eq!(client.allowance(&user, &spender), 0);
 }
+
+#[test]
+fn test_not_listed_as_a_production_contract() {
+    // `stellar contract build` compiles every workspace member, so the build
+    // is not a production gate. The allowlist is. Fail loudly if this test-only
+    // fixture is ever added to it.
+    let listing = include_str!("../../../scripts/production-contracts.txt");
+    let listed = |package: &str| {
+        listing
+            .lines()
+            .any(|line| line.split('#').next().unwrap_or("").trim() == package)
+    };
+
+    assert!(
+        !listed("simple-token"),
+        "simple-token is test-only and must not be on the production deployment allowlist"
+    );
+    assert!(listed("lunarxy-token"));
+    assert!(listed("compliant-id"));
+}

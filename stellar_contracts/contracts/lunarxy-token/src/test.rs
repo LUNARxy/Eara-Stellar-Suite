@@ -1,8 +1,19 @@
 #![cfg(test)]
 
-use soroban_sdk::{testutils::Address as _, vec, Address, Env, String};
+use soroban_sdk::{
+    testutils::storage::{Instance as _, Persistent as _},
+    testutils::Address as _,
+    testutils::Events as _,
+    testutils::Ledger as _,
+    vec, Address, Env, Event, IntoVal, String, Symbol,
+};
 
 use crate::contract::{LunarxyToken, LunarxyTokenClient};
+use crate::governance;
+use crate::storage_types::{
+    AdminAction, DataKey, FreezeAction, PaymentTokenAction, RecoveryKind, MAX_SUPPLY,
+    NONCE_BUMP_AMOUNT, OPERATIONAL_WINDOW_LEDGERS, PROPOSAL_VALIDITY, QUOTE_VALIDITY_LEDGERS,
+};
 
 // ============================================================
 // Helpers
@@ -33,11 +44,245 @@ fn create_token<'a>(env: &Env) -> (LunarxyTokenClient<'a>, [Address; 5]) {
             3u32,
             String::from_str(env, "LUNARXY"),
             String::from_str(env, "LUNARXY"),
+            test_network_id(env),
         ),
     );
 
     let client = LunarxyTokenClient::new(env, &contract_id);
+    install_compliance_registry(env, &client);
     (client, admins)
+}
+
+// ============================================================
+// Test-only balance seeding
+//
+// There is no administrator mint in the contract, so fixtures that only need
+// tokens in circulation write balances directly into the contract's storage.
+// This is test code: it never exists in the deployed WASM.
+// ============================================================
+
+fn seed_balance(env: &Env, contract: &Address, to: &Address, amount: i128) {
+    env.as_contract(contract, || {
+        crate::balance::receive_balance(env, to, amount);
+        crate::balance::increase_total_supply(env, amount);
+    });
+}
+
+trait TestMint {
+    fn mint(&self, _admin: &Address, to: &Address, amount: &i128);
+}
+
+impl<'a> TestMint for LunarxyTokenClient<'a> {
+    fn mint(&self, _admin: &Address, to: &Address, amount: &i128) {
+        seed_balance(&self.env, &self.address, to, *amount);
+    }
+}
+
+// ============================================================
+// Compliance registry fixture
+//
+// `transfer`, `transfer_from` and every mint consult the stored Compliant-ID
+// registry (14.4), so a fixture that only cares about balances still needs a
+// registry that answers. This mock stands in for `compliant-id` and lets a test
+// flip an address between compliant and non-compliant, pause the registry or
+// simulate an unreachable one. `create_token` wires it the way a deployment
+// does after the M-of-N registry proposal, so the existing fixtures keep
+// working unchanged.
+// ============================================================
+
+#[soroban_sdk::contract]
+pub struct MockComplianceRegistry;
+
+#[soroban_sdk::contracttype]
+pub enum MockRegistryData {
+    DefaultCompliant,
+    Paused,
+    Unreachable,
+    Compliant(Address),
+}
+
+#[soroban_sdk::contractimpl]
+impl MockComplianceRegistry {
+    /// `default_compliant` lets a fixture treat everyone as compliant and opt
+    /// individual addresses out; the real registry is default-deny.
+    pub fn __constructor(env: Env, default_compliant: bool) {
+        env.storage()
+            .instance()
+            .set(&MockRegistryData::DefaultCompliant, &default_compliant);
+    }
+
+    pub fn is_paused(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&MockRegistryData::Paused)
+            .unwrap_or(false)
+    }
+
+    pub fn is_compliant(env: Env, user: Address, _min_level: u32) -> bool {
+        let unreachable: bool = env
+            .storage()
+            .instance()
+            .get(&MockRegistryData::Unreachable)
+            .unwrap_or(false);
+        if unreachable {
+            panic!("registry unavailable");
+        }
+        if Self::is_paused(env.clone()) {
+            return false;
+        }
+        let default: bool = env
+            .storage()
+            .instance()
+            .get(&MockRegistryData::DefaultCompliant)
+            .unwrap_or(false);
+        env.storage()
+            .persistent()
+            .get(&MockRegistryData::Compliant(user))
+            .unwrap_or(default)
+    }
+
+    pub fn set_compliant(env: Env, user: Address, compliant: bool) {
+        let key = MockRegistryData::Compliant(user);
+        env.storage().persistent().set(&key, &compliant);
+    }
+
+    pub fn set_paused(env: Env, paused: bool) {
+        env.storage()
+            .instance()
+            .set(&MockRegistryData::Paused, &paused);
+    }
+
+    pub fn set_unreachable(env: Env, unreachable: bool) {
+        env.storage()
+            .instance()
+            .set(&MockRegistryData::Unreachable, &unreachable);
+    }
+}
+
+/// A registry shaped like the current `compliant-id`: `is_compliant` only, no
+/// `is_paused`. It pins the compatibility assumption documented in
+/// `crate::compliance`: a failed pause probe must not break compliance.
+#[soroban_sdk::contract]
+pub struct MockLegacyComplianceRegistry;
+
+#[soroban_sdk::contractimpl]
+impl MockLegacyComplianceRegistry {
+    pub fn is_compliant(env: Env, user: Address, _min_level: u32) -> bool {
+        env.storage()
+            .persistent()
+            .get(&MockRegistryData::Compliant(user))
+            .unwrap_or(true)
+    }
+
+    pub fn set_compliant(env: Env, user: Address, compliant: bool) {
+        let key = MockRegistryData::Compliant(user);
+        env.storage().persistent().set(&key, &compliant);
+    }
+}
+
+fn install_compliance_registry<'a>(
+    env: &'a Env,
+    client: &LunarxyTokenClient,
+) -> MockComplianceRegistryClient<'a> {
+    let registry_id = env.register(MockComplianceRegistry, (true,));
+    let registry = MockComplianceRegistryClient::new(env, &registry_id);
+    set_compliance_registry(env, client, &registry.address);
+    registry
+}
+
+fn set_compliance_registry(env: &Env, client: &LunarxyTokenClient, registry: &Address) {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&DataKey::ComplianceRegistry, registry);
+    });
+}
+
+fn clear_compliance_registry(env: &Env, client: &LunarxyTokenClient) {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .remove(&DataKey::ComplianceRegistry);
+    });
+}
+
+fn compliance_registry<'a>(
+    env: &'a Env,
+    client: &LunarxyTokenClient,
+) -> MockComplianceRegistryClient<'a> {
+    let address = env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .get::<DataKey, Address>(&DataKey::ComplianceRegistry)
+            .unwrap()
+    });
+    MockComplianceRegistryClient::new(env, &address)
+}
+
+fn set_governance_timelock(env: &Env, client: &LunarxyTokenClient, seconds: u64) {
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&DataKey::GovernanceTimelock, &seconds);
+    });
+}
+
+// ============================================================
+// Hash-bound approval helpers
+// ============================================================
+//
+// Every `approve_*` entry point takes the digest of the proposal the approver
+// reviewed. Tests read the current digest from the contract, which is exactly
+// what the governance console does before signing.
+
+fn approve_admin_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_admin_proposal_hash().unwrap();
+    c.approve_admin_proposal(approver, &hash);
+}
+
+fn approve_threshold_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_threshold_proposal_hash().unwrap();
+    c.approve_threshold_proposal(approver, &hash);
+}
+
+fn approve_unpause_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_unpause_proposal_hash().unwrap();
+    c.approve_unpause(approver, &hash);
+}
+
+fn approve_upgrade_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_upgrade_proposal_hash().unwrap();
+    c.approve_upgrade(approver, &hash);
+}
+
+fn approve_freeze_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_freeze_proposal_hash().unwrap();
+    c.approve_freeze_proposal(approver, &hash);
+}
+
+fn approve_seizure_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_seizure_proposal_hash().unwrap();
+    c.approve_seizure(approver, &hash);
+}
+
+fn approve_payment_token_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_payment_token_proposal_hash().unwrap();
+    c.approve_payment_token_proposal(approver, &hash);
+}
+
+fn approve_signer_rotation_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_signer_rotation_hash().unwrap();
+    c.approve_signer_rotation(approver, &hash);
+}
+
+fn approve_recovery_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_recovery_proposal_hash().unwrap();
+    c.approve_recovery(approver, &hash);
+}
+
+fn approve_registry_signed(c: &LunarxyTokenClient, approver: &Address) {
+    let hash = c.get_compliance_proposal_hash().unwrap();
+    c.approve_compliance_registry(approver, &hash);
 }
 
 // ============================================================
@@ -83,6 +328,7 @@ fn test_constructor_too_few_admins() {
             2u32,
             String::from_str(&env, "LUNARXY"),
             String::from_str(&env, "LUNARXY"),
+            test_network_id(&env),
         ),
     );
 }
@@ -104,6 +350,7 @@ fn test_constructor_threshold_exceeds_admins() {
             5u32,
             String::from_str(&env, "LUNARXY"),
             String::from_str(&env, "LUNARXY"),
+            test_network_id(&env),
         ),
     );
 }
@@ -121,6 +368,7 @@ fn test_constructor_duplicate_admins() {
             2u32,
             String::from_str(&env, "LUNARXY"),
             String::from_str(&env, "LUNARXY"),
+            test_network_id(&env),
         ),
     );
 }
@@ -130,55 +378,29 @@ fn test_constructor_duplicate_admins() {
 // ============================================================
 
 #[test]
-fn test_mint_by_admin() {
+fn test_admin_mint_unavailable() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, admins) = create_token(&env);
     let user = Address::generate(&env);
 
-    client.mint(&admins[0], &user, &1000);
+    // The production contract has no administrator-only mint entry point: an
+    // administrator calling `mint` directly is rejected by the host because
+    // the function does not exist in the contract spec.
+    let result = env.try_invoke_contract::<(), soroban_sdk::Error>(
+        &client.address,
+        &Symbol::new(&env, "mint"),
+        vec![
+            &env,
+            admins[0].into_val(&env),
+            user.into_val(&env),
+            1000i128.into_val(&env),
+        ],
+    );
 
-    assert_eq!(client.balance(&user), 1000);
-    assert_eq!(client.total_supply(), 1000);
-}
-
-#[test]
-fn test_mint_by_any_admin() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, admins) = create_token(&env);
-    let user = Address::generate(&env);
-
-    // Each admin can mint independently
-    client.mint(&admins[0], &user, &100);
-    client.mint(&admins[2], &user, &200);
-    client.mint(&admins[4], &user, &300);
-
-    assert_eq!(client.balance(&user), 600);
-    assert_eq!(client.total_supply(), 600);
-}
-
-#[test]
-#[should_panic(expected = "not an admin")]
-fn test_mint_fails_non_admin() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, _admins) = create_token(&env);
-    let user = Address::generate(&env);
-    let non_admin = Address::generate(&env);
-
-    client.mint(&non_admin, &user, &1000);
-}
-
-#[test]
-#[should_panic(expected = "negative amount is not allowed")]
-fn test_mint_negative_amount() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, admins) = create_token(&env);
-    let user = Address::generate(&env);
-
-    client.mint(&admins[0], &user, &-100);
+    assert!(result.is_err());
+    assert_eq!(client.total_supply(), 0);
+    assert_eq!(client.balance(&user), 0);
 }
 
 // ============================================================
@@ -373,11 +595,11 @@ fn test_unpause_requires_multisig() {
     assert!(client.is_paused());
 
     // Second approval (2 of 3)
-    client.approve_unpause(&admins[1]);
+    approve_unpause_signed(&client, &admins[1]);
     assert!(client.is_paused());
 
     // Third approval (3 of 3 = threshold) -> auto-executes
-    client.approve_unpause(&admins[2]);
+    approve_unpause_signed(&client, &admins[2]);
     assert!(!client.is_paused());
 }
 
@@ -435,7 +657,7 @@ fn test_duplicate_upgrade_approval_fails() {
 
     let fake_hash = soroban_sdk::BytesN::from_array(&env, &[1u8; 32]);
     client.propose_upgrade(&admins[0], &fake_hash);
-    client.approve_upgrade(&admins[0]); // Already approved by proposer
+    approve_upgrade_signed(&client, &admins[0]); // Already approved by proposer
 }
 
 #[test]
@@ -492,9 +714,9 @@ fn test_add_admin_multisig() {
     // Propose (admin0 auto-approves)
     client.propose_add_admin(&admins[0], &new_admin);
     // Approve by admin1 (2/3)
-    client.approve_admin_proposal(&admins[1]);
+    approve_admin_signed(&client, &admins[1]);
     // Approve by admin2 (3/3 = threshold) -> auto-executes
-    client.approve_admin_proposal(&admins[2]);
+    approve_admin_signed(&client, &admins[2]);
 
     let stored_admins = client.get_admins();
     assert_eq!(stored_admins.len(), 6);
@@ -509,8 +731,8 @@ fn test_remove_admin_multisig() {
 
     // We have 5 admins, threshold 3, so we can remove one (5 > 3)
     client.propose_remove_admin(&admins[0], &admins[4]);
-    client.approve_admin_proposal(&admins[1]);
-    client.approve_admin_proposal(&admins[2]);
+    approve_admin_signed(&client, &admins[1]);
+    approve_admin_signed(&client, &admins[2]);
 
     let stored_admins = client.get_admins();
     assert_eq!(stored_admins.len(), 4);
@@ -537,6 +759,7 @@ fn test_cannot_remove_admin_below_threshold() {
             3u32,
             String::from_str(&env, "LUNARXY"),
             String::from_str(&env, "LUNARXY"),
+            test_network_id(&env),
         ),
     );
     let client = LunarxyTokenClient::new(&env, &contract_id);
@@ -597,8 +820,8 @@ fn test_change_threshold() {
 
     // Propose change to 4 (need current threshold = 3 approvals)
     client.propose_change_threshold(&admins[0], &4);
-    client.approve_threshold_proposal(&admins[1]);
-    client.approve_threshold_proposal(&admins[2]);
+    approve_threshold_signed(&client, &admins[1]);
+    approve_threshold_signed(&client, &admins[2]);
 
     assert_eq!(client.get_threshold(), 4);
 }
@@ -631,15 +854,15 @@ fn test_new_threshold_applies_to_next_proposals() {
 
     // Change threshold from 3 to 2
     client.propose_change_threshold(&admins[0], &2);
-    client.approve_threshold_proposal(&admins[1]);
-    client.approve_threshold_proposal(&admins[2]);
+    approve_threshold_signed(&client, &admins[1]);
+    approve_threshold_signed(&client, &admins[2]);
     assert_eq!(client.get_threshold(), 2);
 
     // Now add admin only needs 2 approvals
     let new_admin = Address::generate(&env);
     client.propose_add_admin(&admins[0], &new_admin);
     // Proposer already counts as 1 approval, we need 1 more
-    client.approve_admin_proposal(&admins[1]);
+    approve_admin_signed(&client, &admins[1]);
     // Should have auto-executed at threshold 2
     assert_eq!(client.get_admins().len(), 6);
 }
@@ -729,24 +952,10 @@ fn test_multiple_users_balances() {
 }
 
 #[test]
-fn test_mint_while_paused_still_works() {
-    // Mint is NOT blocked by pause - only transfers are
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, admins) = create_token(&env);
-    let user = Address::generate(&env);
-
-    client.pause(&admins[0]);
-    assert!(client.is_paused());
-
-    // Mint should still work
-    client.mint(&admins[0], &user, &500);
-    assert_eq!(client.balance(&user), 500);
-}
-
-#[test]
-fn test_burn_while_paused_still_works() {
-    // Burn is NOT blocked by pause - only transfers are
+#[should_panic(expected = "contract is paused")]
+fn test_burn_blocked_when_paused() {
+    // The global pause covers burn: a burn while paused must go through the
+    // M-of-N recovery path (decision 30).
     let env = Env::default();
     env.mock_all_auths();
     let (client, admins) = create_token(&env);
@@ -757,7 +966,6 @@ fn test_burn_while_paused_still_works() {
     assert!(client.is_paused());
 
     client.burn(&user, &200);
-    assert_eq!(client.balance(&user), 300);
 }
 
 #[test]
@@ -793,13 +1001,142 @@ fn test_handle_upgrade_non_admin() {
 // User Mint Tests
 // ============================================================
 
+use crate::preimage::{address_key, MintFunction, MintPreimageV2};
+use crate::test_helpers::{mint_preimage_v2_hash, network_id_from_passphrase};
 use ed25519_dalek::{Signer, SigningKey};
-use rand::rngs::OsRng;
-use soroban_sdk::{xdr::ToXdr, Bytes, BytesN};
+use soroban_sdk::xdr::ToXdr;
+use soroban_sdk::{Bytes, BytesN};
 
-/// Build the same message the contract hashes and verify with.
+/// The network the test contracts are bound to.
+const TEST_PASSPHRASE: &str = "Test SDF Network ; September 2015";
+/// Another network, used to prove cross-network signatures are rejected.
+const OTHER_PASSPHRASE: &str = "Public Global Stellar Network ; September 2015";
+/// A timestamp comfortably after the default test ledger time (0).
+const EXPIRES_AT: u64 = 10_000;
+
+fn test_network_id(env: &Env) -> BytesN<32> {
+    network_id_from_passphrase(env, TEST_PASSPHRASE)
+}
+
+fn setup_user_mint<'a>(
+    env: &'a Env,
+) -> (LunarxyTokenClient<'a>, [Address; 5], SigningKey, BytesN<32>) {
+    env.mock_all_auths();
+    let (client, admins) = create_token(env);
+    // Seeded, not random: snapshots record the key and its signatures, and a
+    // random fixture would make every run rewrite them.
+    let signing_key = SigningKey::from_bytes(&[0x51; 32]);
+    let verifying_key: [u8; 32] = signing_key.verifying_key().to_bytes();
+    let signer_key = BytesN::from_array(env, &verifying_key);
+
+    // A zero timelock lets the fixture bootstrap the signer immediately, which
+    // is what a fresh deployment does in development. The timelock itself is
+    // exercised by the rotation tests.
+    set_governance_timelock(env, &client, 0);
+    client.propose_signer_rotation(&admins[0], &signer_key);
+    approve_signer_rotation_signed(&client, &admins[1]);
+    approve_signer_rotation_signed(&client, &admins[2]);
+    let hash = client.get_signer_rotation_hash().unwrap();
+    client.execute_signer_rotation(&admins[0], &hash);
+
+    (client, admins, signing_key, signer_key)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mint_preimage(
+    env: &Env,
+    client: &LunarxyTokenClient,
+    caller: &Address,
+    function: MintFunction,
+    amount: i128,
+    total_payment: i128,
+    quote_id: &BytesN<16>,
+    nonce: u64,
+    expires_at: u64,
+    payment_token: Option<&Address>,
+    treasury: Option<&Address>,
+) -> MintPreimageV2 {
+    MintPreimageV2 {
+        network_id: test_network_id(env),
+        contract_id: address_key(env, &client.address),
+        caller: address_key(env, caller),
+        function,
+        amount,
+        total_payment,
+        quote_id: quote_id.clone(),
+        nonce,
+        expires_at,
+        payment_token: payment_token.map(|token| address_key(env, token)),
+        treasury: treasury.map(|treasury| address_key(env, treasury)),
+    }
+}
+
+fn sign_preimage(env: &Env, signing_key: &SigningKey, mint: &MintPreimageV2) -> BytesN<64> {
+    let digest = mint_preimage_v2_hash(env, mint);
+    BytesN::from_array(env, &signing_key.sign(&digest.to_array()).to_bytes())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_user_mint(
+    env: &Env,
+    client: &LunarxyTokenClient,
+    signing_key: &SigningKey,
+    caller: &Address,
+    amount: i128,
+    total_payment: i128,
+    quote_id: &BytesN<16>,
+    nonce: u64,
+    expires_at: u64,
+) -> BytesN<64> {
+    let mint = mint_preimage(
+        env,
+        client,
+        caller,
+        MintFunction::UserMint,
+        amount,
+        total_payment,
+        quote_id,
+        nonce,
+        expires_at,
+        None,
+        None,
+    );
+    sign_preimage(env, signing_key, &mint)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_user_mint_with_token(
+    env: &Env,
+    client: &LunarxyTokenClient,
+    signing_key: &SigningKey,
+    caller: &Address,
+    amount: i128,
+    total_payment: i128,
+    quote_id: &BytesN<16>,
+    nonce: u64,
+    expires_at: u64,
+    payment_token: &Address,
+    treasury: &Address,
+) -> BytesN<64> {
+    let mint = mint_preimage(
+        env,
+        client,
+        caller,
+        MintFunction::UserMintWithToken,
+        amount,
+        total_payment,
+        quote_id,
+        nonce,
+        expires_at,
+        Some(payment_token),
+        Some(treasury),
+    );
+    sign_preimage(env, signing_key, &mint)
+}
+
+/// Build the pre-v2 layout so a test can prove the contract rejects it.
 /// Layout: amount(16 LE) | price(16 LE) | nonce(8 LE) | uid(8 LE) | contract_xdr
-fn build_message(
+fn build_message_legacy(
     env: &Env,
     amount: i128,
     price: i128,
@@ -825,18 +1162,6 @@ fn build_message(
     env.crypto().sha256(&msg).into()
 }
 
-fn setup_user_mint<'a>(
-    env: &'a Env,
-) -> (LunarxyTokenClient<'a>, [Address; 5], SigningKey, BytesN<32>) {
-    env.mock_all_auths();
-    let (client, admins) = create_token(env);
-    let signing_key = SigningKey::generate(&mut OsRng);
-    let verifying_key: [u8; 32] = signing_key.verifying_key().to_bytes();
-    let signer_key = BytesN::from_array(env, &verifying_key);
-    client.set_signer_key(&admins[0], &signer_key);
-    (client, admins, signing_key, signer_key)
-}
-
 #[test]
 fn test_user_mint_happy_path() {
     let env = Env::default();
@@ -844,19 +1169,33 @@ fn test_user_mint_happy_path() {
     let (client, _admins, signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
     let amount: i128 = 500;
-    let price: i128 = 100;
+    let total_payment: i128 = 100;
     let nonce: u64 = 0;
-    let uid: u64 = 42;
+    let quote_id = BytesN::from_array(&env, &[0x11; 16]);
 
-    let msg_hash = build_message(&env, amount, price, nonce, uid, &contract_id);
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        nonce,
+        EXPIRES_AT,
+    );
 
     assert_eq!(client.get_nonce(&caller), 0);
-    client.user_mint(&caller, &amount, &price, &nonce, &uid, &signature);
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
 
     assert_eq!(client.balance(&caller), 500);
     assert_eq!(client.total_supply(), 500);
@@ -870,18 +1209,32 @@ fn test_user_mint_nonce_increments() {
     let (client, _admins, signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
+    let quote_id = BytesN::from_array(&env, &[0x12; 16]);
 
     for expected_nonce in 0u64..3u64 {
-        let amount: i128 = 100;
-        let price: i128 = 10;
-        let uid: u64 = 1;
-        let msg_hash = build_message(&env, amount, price, expected_nonce, uid, &contract_id);
-        let hash_bytes: [u8; 32] = msg_hash.to_array();
-        let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-        let signature = BytesN::from_array(&env, &sig_bytes);
+        let signature = sign_user_mint(
+            &env,
+            &client,
+            &signing_key,
+            &caller,
+            amount,
+            total_payment,
+            &quote_id,
+            expected_nonce,
+            EXPIRES_AT,
+        );
 
-        client.user_mint(&caller, &amount, &price, &expected_nonce, &uid, &signature);
+        client.user_mint(
+            &caller,
+            &amount,
+            &total_payment,
+            &quote_id,
+            &expected_nonce,
+            &EXPIRES_AT,
+            &signature,
+        );
         assert_eq!(client.get_nonce(&caller), expected_nonce + 1);
     }
 
@@ -896,18 +1249,32 @@ fn test_user_mint_wrong_nonce() {
     let (client, _admins, signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
     let amount: i128 = 100;
-    let price: i128 = 10;
+    let total_payment: i128 = 10;
     let wrong_nonce: u64 = 5; // expected 0
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x13; 16]);
 
-    let msg_hash = build_message(&env, amount, price, wrong_nonce, uid, &contract_id);
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        wrong_nonce,
+        EXPIRES_AT,
+    );
 
-    client.user_mint(&caller, &amount, &price, &wrong_nonce, &uid, &signature);
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &wrong_nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
 }
 
 #[test]
@@ -918,45 +1285,81 @@ fn test_user_mint_invalid_signature() {
     let (client, _admins, _signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    // Use a different key to produce an invalid signature
-    let evil_key = SigningKey::generate(&mut OsRng);
-    let contract_id = client.address.clone();
+    // Use a different key to produce an invalid signature.
+    let evil_key = SigningKey::from_bytes(&[0x52; 32]);
     let amount: i128 = 100;
-    let price: i128 = 10;
+    let total_payment: i128 = 10;
     let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x14; 16]);
 
-    let msg_hash = build_message(&env, amount, price, nonce, uid, &contract_id);
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = evil_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &evil_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        nonce,
+        EXPIRES_AT,
+    );
 
-    client.user_mint(&caller, &amount, &price, &nonce, &uid, &signature);
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "invalid nonce")]
 fn test_user_mint_replay_attack() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, _admins, signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
     let amount: i128 = 100;
-    let price: i128 = 10;
+    let total_payment: i128 = 10;
     let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x15; 16]);
 
-    let msg_hash = build_message(&env, amount, price, nonce, uid, &contract_id);
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        nonce,
+        EXPIRES_AT,
+    );
 
-    // First call succeeds
-    client.user_mint(&caller, &amount, &price, &nonce, &uid, &signature);
-    // Second call with same signature/nonce must fail
-    client.user_mint(&caller, &amount, &price, &nonce, &uid, &signature);
+    // First call succeeds.
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
+    // Second call with the same signature/nonce must fail.
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
 }
 
 #[test]
@@ -964,23 +1367,37 @@ fn test_user_mint_replay_attack() {
 fn test_user_mint_no_signer_key() {
     let env = Env::default();
     env.mock_all_auths();
-    // Do NOT call set_signer_key
+    // Do NOT register a signer key.
     let (client, _admins) = create_token(&env);
 
     let caller = Address::generate(&env);
-    let signing_key = SigningKey::generate(&mut OsRng);
-    let contract_id = client.address.clone();
+    let signing_key = SigningKey::from_bytes(&[0x53; 32]);
     let amount: i128 = 100;
-    let price: i128 = 10;
+    let total_payment: i128 = 10;
     let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x16; 16]);
 
-    let msg_hash = build_message(&env, amount, price, nonce, uid, &contract_id);
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        nonce,
+        EXPIRES_AT,
+    );
 
-    client.user_mint(&caller, &amount, &price, &nonce, &uid, &signature);
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
 }
 
 #[test]
@@ -990,21 +1407,28 @@ fn test_set_signer_key_non_admin() {
     env.mock_all_auths();
     let (client, _admins) = create_token(&env);
     let non_admin = Address::generate(&env);
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::from_bytes(&[0x54; 32]);
     let verifying_key: [u8; 32] = signing_key.verifying_key().to_bytes();
     let signer_key = BytesN::from_array(&env, &verifying_key);
 
-    client.set_signer_key(&non_admin, &signer_key);
+    client.propose_signer_rotation(&non_admin, &signer_key);
 }
 
 #[test]
 fn test_get_signer_key() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admins, _signing_key, signer_key) = setup_user_mint(&env);
+    let (client, _admins, _signing_key, signer_key) = setup_user_mint(&env);
 
     assert_eq!(client.get_signer_key(), Some(signer_key));
-    let _ = admins; // suppress unused warning
+}
+
+#[test]
+fn test_get_network_id() {
+    let env = Env::default();
+    let (client, _admins) = create_token(&env);
+
+    assert_eq!(client.get_network_id(), test_network_id(&env));
 }
 
 #[test]
@@ -1017,18 +1441,32 @@ fn test_user_mint_blocked_when_paused() {
     client.pause(&admins[0]);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
     let amount: i128 = 100;
-    let price: i128 = 10;
+    let total_payment: i128 = 10;
     let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x17; 16]);
 
-    let msg_hash = build_message(&env, amount, price, nonce, uid, &contract_id);
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        nonce,
+        EXPIRES_AT,
+    );
 
-    client.user_mint(&caller, &amount, &price, &nonce, &uid, &signature);
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
 }
 
 #[test]
@@ -1039,90 +1477,506 @@ fn test_user_mint_negative_amount() {
     let (client, _admins, signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
     let amount: i128 = -1;
-    let price: i128 = 10;
+    let total_payment: i128 = 10;
+    let nonce: u64 = 0;
+    let quote_id = BytesN::from_array(&env, &[0x18; 16]);
+
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        nonce,
+        EXPIRES_AT,
+    );
+
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
+}
+
+#[test]
+#[should_panic]
+fn test_v2_rejects_legacy_preimage() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
     let nonce: u64 = 0;
     let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x19; 16]);
 
-    let msg_hash = build_message(&env, amount, price, nonce, uid, &contract_id);
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
+    let legacy_hash =
+        build_message_legacy(&env, amount, total_payment, nonce, uid, &client.address);
+    let signature = BytesN::from_array(&env, &signing_key.sign(&legacy_hash.to_array()).to_bytes());
 
-    client.user_mint(&caller, &amount, &price, &nonce, &uid, &signature);
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &nonce,
+        &EXPIRES_AT,
+        &signature,
+    );
 }
 
-// ============================================================
-// User Mint With Token Tests
-// ============================================================
+#[test]
+fn test_v2_rejects_cross_caller() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
 
-/// Build the signed message for user_mint_with_token.
-/// Layout: amount(16 LE) | payment_amount(16 LE) | nonce(8 LE) | uid(8 LE)
-///         | contract_xdr | payment_token_xdr
-fn build_message_with_token(
-    env: &Env,
-    amount: i128,
-    payment_amount: i128,
-    nonce: u64,
-    uid: u64,
-    contract_id: &Address,
-    payment_token: &Address,
-) -> BytesN<32> {
-    let mut msg = Bytes::new(env);
-    for b in amount.to_le_bytes() {
-        msg.push_back(b);
-    }
-    for b in payment_amount.to_le_bytes() {
-        msg.push_back(b);
-    }
-    for b in nonce.to_le_bytes() {
-        msg.push_back(b);
-    }
-    for b in uid.to_le_bytes() {
-        msg.push_back(b);
-    }
-    let contract_xdr: Bytes = contract_id.to_xdr(env);
-    msg.append(&contract_xdr);
-    let payment_token_xdr: Bytes = payment_token.to_xdr(env);
-    msg.append(&payment_token_xdr);
-    env.crypto().sha256(&msg).into()
+    let alice = Address::generate(&env);
+    let mallory = Address::generate(&env);
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
+    let quote_id = BytesN::from_array(&env, &[0x1a; 16]);
+
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &alice,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+    );
+
+    let result = client.try_user_mint(
+        &mallory,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(result.is_err());
+    assert_eq!(client.balance(&mallory), 0);
+    assert_eq!(client.get_nonce(&mallory), 0);
 }
 
-/// Register a second LunarxyToken to act as the payment token, mint some
-/// balance to `holder`, and approve `spender` to pull `allowance` from it.
-fn setup_payment_token<'a>(
-    env: &'a Env,
-    admins: &[Address; 5],
-    holder: &Address,
-    spender: &Address,
-    mint_amount: i128,
-    allowance: i128,
-) -> LunarxyTokenClient<'a> {
-    let admin_vec = vec![
-        env,
-        admins[0].clone(),
-        admins[1].clone(),
-        admins[2].clone(),
-        admins[3].clone(),
-        admins[4].clone(),
+#[test]
+fn test_v2_rejects_cross_contract() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
+    let other_admins = vec![
+        &env,
+        Address::generate(&env),
+        Address::generate(&env),
+        Address::generate(&env),
     ];
-    let payment_contract_id = env.register(
+    let other_contract = env.register(
         LunarxyToken,
         (
-            admin_vec,
-            3u32,
-            String::from_str(env, "PAY"),
-            String::from_str(env, "PAY"),
+            other_admins,
+            2u32,
+            String::from_str(&env, "OTHER"),
+            String::from_str(&env, "OTHER"),
+            test_network_id(&env),
         ),
     );
-    let pay_client = LunarxyTokenClient::new(env, &payment_contract_id);
-    // Mint payment tokens to holder
-    pay_client.mint(&admins[0], holder, &mint_amount);
-    // Approve spender (the main contract) to pull payment_amount
-    let expiration_ledger = env.ledger().sequence() + 10_000;
-    pay_client.approve(holder, spender, &allowance, &expiration_ledger);
-    pay_client
+
+    let caller = Address::generate(&env);
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
+    let quote_id = BytesN::from_array(&env, &[0x1b; 16]);
+
+    let mut mint = mint_preimage(
+        &env,
+        &client,
+        &caller,
+        MintFunction::UserMint,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        None,
+        None,
+    );
+    mint.contract_id = address_key(&env, &other_contract);
+    let signature = sign_preimage(&env, &signing_key, &mint);
+
+    let result = client.try_user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(result.is_err());
+    assert_eq!(client.balance(&caller), 0);
+}
+
+#[test]
+fn test_v2_rejects_cross_network() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
+    let quote_id = BytesN::from_array(&env, &[0x1c; 16]);
+
+    let mut mint = mint_preimage(
+        &env,
+        &client,
+        &caller,
+        MintFunction::UserMint,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        None,
+        None,
+    );
+    mint.network_id = network_id_from_passphrase(&env, OTHER_PASSPHRASE);
+    let signature = sign_preimage(&env, &signing_key, &mint);
+
+    let result = client.try_user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(result.is_err());
+    assert_eq!(client.balance(&caller), 0);
+}
+
+#[test]
+fn test_cross_network_signature_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
+    let quote_id = BytesN::from_array(&env, &[0x1d; 16]);
+
+    // A payment-token mint is the other signed entry point; the stored network
+    // id is checked there too.
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+    let treasury = Address::generate(&env);
+
+    let mut mint = mint_preimage(
+        &env,
+        &client,
+        &caller,
+        MintFunction::UserMintWithToken,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        Some(&token.address),
+        Some(&treasury),
+    );
+    mint.network_id = network_id_from_passphrase(&env, OTHER_PASSPHRASE);
+    let signature = sign_preimage(&env, &signing_key, &mint);
+
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(result.is_err());
+    assert_eq!(token.balance(&treasury), 0);
+}
+
+#[test]
+fn test_v2_rejects_wrong_function_tag() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
+    let quote_id = BytesN::from_array(&env, &[0x1e; 16]);
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+    let treasury = Address::generate(&env);
+
+    // Signed for `user_mint`, submitted to `user_mint_with_token`.
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+    );
+
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(result.is_err());
+    assert_eq!(client.balance(&caller), 0);
+}
+
+#[test]
+fn test_v2_rejects_mutated_fields() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
+    let quote_id = BytesN::from_array(&env, &[0x1f; 16]);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+    );
+
+    let mutated_quote = BytesN::from_array(&env, &[0x20; 16]);
+
+    // amount
+    assert!(client
+        .try_user_mint(
+            &caller,
+            &(amount + 1),
+            &total_payment,
+            &quote_id,
+            &0u64,
+            &EXPIRES_AT,
+            &signature,
+        )
+        .is_err());
+    // total_payment
+    assert!(client
+        .try_user_mint(
+            &caller,
+            &amount,
+            &(total_payment + 1),
+            &quote_id,
+            &0u64,
+            &EXPIRES_AT,
+            &signature,
+        )
+        .is_err());
+    // quote_id
+    assert!(client
+        .try_user_mint(
+            &caller,
+            &amount,
+            &total_payment,
+            &mutated_quote,
+            &0u64,
+            &EXPIRES_AT,
+            &signature,
+        )
+        .is_err());
+    // nonce
+    assert!(client
+        .try_user_mint(
+            &caller,
+            &amount,
+            &total_payment,
+            &quote_id,
+            &1u64,
+            &EXPIRES_AT,
+            &signature,
+        )
+        .is_err());
+    // expires_at
+    assert!(client
+        .try_user_mint(
+            &caller,
+            &amount,
+            &total_payment,
+            &quote_id,
+            &0u64,
+            &(EXPIRES_AT + 1),
+            &signature,
+        )
+        .is_err());
+
+    assert_eq!(client.balance(&caller), 0);
+    assert_eq!(client.get_nonce(&caller), 0);
+}
+
+#[test]
+#[should_panic(expected = "quote expired")]
+fn test_v2_rejects_expired_quote() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let amount: i128 = 100;
+    let total_payment: i128 = 10;
+    let quote_id = BytesN::from_array(&env, &[0x21; 16]);
+
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+    );
+
+    env.ledger().set_timestamp(EXPIRES_AT + 1);
+
+    client.user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+}
+
+// ============================================================
+// Payment Token Tests
+// ============================================================
+
+/// A SEP-41-shaped payment token whose transfer can shave a fee or add a
+/// rebasing bonus, so the contract's treasury-delta check can be exercised.
+#[soroban_sdk::contract]
+pub struct MockPaymentToken;
+
+#[soroban_sdk::contracttype]
+pub enum MockPaymentData {
+    FeeBps,
+    Bonus,
+    Balance(Address),
+}
+
+#[soroban_sdk::contractimpl]
+impl MockPaymentToken {
+    pub fn __constructor(env: Env, fee_bps: u32, bonus: i128) {
+        env.storage()
+            .instance()
+            .set(&MockPaymentData::FeeBps, &fee_bps);
+        env.storage()
+            .instance()
+            .set(&MockPaymentData::Bonus, &bonus);
+    }
+
+    pub fn mint(env: Env, to: Address, amount: i128) {
+        let key = MockPaymentData::Balance(to);
+        let balance: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        env.storage().persistent().set(&key, &(balance + amount));
+    }
+
+    pub fn balance(env: Env, account: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&MockPaymentData::Balance(account))
+            .unwrap_or(0)
+    }
+
+    pub fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128) {
+        spender.require_auth();
+
+        let from_key = MockPaymentData::Balance(from);
+        let from_balance: i128 = env.storage().persistent().get(&from_key).unwrap_or(0);
+        if from_balance < amount {
+            panic!("insufficient balance");
+        }
+
+        let fee_bps: u32 = env
+            .storage()
+            .instance()
+            .get(&MockPaymentData::FeeBps)
+            .unwrap_or(0);
+        let bonus: i128 = env
+            .storage()
+            .instance()
+            .get(&MockPaymentData::Bonus)
+            .unwrap_or(0);
+        let fee = amount * fee_bps as i128 / 10_000;
+
+        let to_key = MockPaymentData::Balance(to);
+        let to_balance: i128 = env.storage().persistent().get(&to_key).unwrap_or(0);
+
+        env.storage()
+            .persistent()
+            .set(&from_key, &(from_balance - amount));
+        env.storage()
+            .persistent()
+            .set(&to_key, &(to_balance + amount - fee + bonus));
+    }
+}
+
+fn register_payment_token<'a>(
+    env: &'a Env,
+    fee_bps: u32,
+    bonus: i128,
+    holder: &Address,
+    mint_amount: i128,
+) -> MockPaymentTokenClient<'a> {
+    let token_id = env.register(MockPaymentToken, (fee_bps, bonus));
+    let token = MockPaymentTokenClient::new(env, &token_id);
+    if mint_amount > 0 {
+        token.mint(holder, &mint_amount);
+    }
+    token
+}
+
+fn allowlist_payment_token(client: &LunarxyTokenClient, admins: &[Address; 5], token: &Address) {
+    client.propose_add_payment_token(&admins[0], token);
+    approve_payment_token_signed(client, &admins[1]);
+    approve_payment_token_signed(client, &admins[2]);
+    assert!(client.get_payment_tokens().contains(token));
 }
 
 #[test]
@@ -1132,54 +1986,573 @@ fn test_user_mint_with_token_happy_path() {
     let (client, admins, signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
+    let treasury = Address::generate(&env);
     let amount: i128 = 500;
-    let payment_amount: i128 = 100;
+    let total_payment: i128 = 100;
     let nonce: u64 = 0;
-    let uid: u64 = 7;
+    let quote_id = BytesN::from_array(&env, &[0x31; 16]);
 
-    let pay_client = setup_payment_token(
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
         &env,
-        &admins,
+        &client,
+        &signing_key,
         &caller,
-        &contract_id,
-        payment_amount,
-        payment_amount,
-    );
-    let payment_token = pay_client.address.clone();
-
-    let msg_hash = build_message_with_token(
-        &env,
         amount,
-        payment_amount,
+        total_payment,
+        &quote_id,
         nonce,
-        uid,
-        &contract_id,
-        &payment_token,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
     );
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
 
     assert_eq!(client.get_nonce(&caller), 0);
     client.user_mint_with_token(
         &caller,
         &amount,
-        &payment_token,
-        &payment_amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
         &nonce,
-        &uid,
+        &EXPIRES_AT,
         &signature,
     );
 
-    // LunarXY minted
     assert_eq!(client.balance(&caller), 500);
     assert_eq!(client.total_supply(), 500);
-    // Nonce advanced
     assert_eq!(client.get_nonce(&caller), 1);
-    // Payment tokens deducted from caller, now held by main contract
-    assert_eq!(pay_client.balance(&caller), 0);
-    assert_eq!(pay_client.balance(&contract_id), payment_amount);
+    assert_eq!(token.balance(&caller), 0);
+    assert_eq!(token.balance(&treasury), total_payment);
+}
+
+#[test]
+fn test_payment_routed_to_treasury() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 10;
+    let total_payment: i128 = 1000;
+    let quote_id = BytesN::from_array(&env, &[0x32; 16]);
+
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
+    );
+
+    client.user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    // Paid to the treasury named in the quote, never to the token contract.
+    assert_eq!(token.balance(&treasury), total_payment);
+    assert_eq!(token.balance(&client.address), 0);
+    assert_eq!(token.balance(&caller), 0);
+    assert_eq!(client.balance(&caller), amount);
+}
+
+#[test]
+fn test_non_allowlisted_token_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 10;
+    let total_payment: i128 = 100;
+    let quote_id = BytesN::from_array(&env, &[0x33; 16]);
+
+    // Registered but never allowlisted.
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
+    );
+
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    assert!(result.is_err());
+    assert_eq!(token.balance(&treasury), 0);
+    assert_eq!(token.balance(&caller), total_payment);
+    assert_eq!(client.balance(&caller), 0);
+}
+
+#[test]
+fn test_substituted_payment_token_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 10;
+    let total_payment: i128 = 100;
+    let quote_id = BytesN::from_array(&env, &[0x37; 16]);
+
+    // Both tokens are allowlisted, so only the signature separates them.
+    let signed_token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    let substituted_token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &signed_token.address);
+    allowlist_payment_token(&client, &admins, &substituted_token.address);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &signed_token.address,
+        &treasury,
+    );
+
+    // Call with a different (but allowlisted) payment token.
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &substituted_token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    assert!(result.is_err());
+    assert_eq!(substituted_token.balance(&treasury), 0);
+    assert_eq!(substituted_token.balance(&caller), total_payment);
+    assert_eq!(signed_token.balance(&caller), total_payment);
+    assert_eq!(client.balance(&caller), 0);
+    assert_eq!(client.get_nonce(&caller), 0);
+}
+
+#[test]
+fn test_substituted_treasury_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let signed_treasury = Address::generate(&env);
+    let substituted_treasury = Address::generate(&env);
+    let amount: i128 = 10;
+    let total_payment: i128 = 100;
+    let quote_id = BytesN::from_array(&env, &[0x38; 16]);
+
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &signed_treasury,
+    );
+
+    // Call with a different treasury than the quote named.
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &substituted_treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    assert!(result.is_err());
+    assert_eq!(token.balance(&substituted_treasury), 0);
+    assert_eq!(token.balance(&signed_treasury), 0);
+    assert_eq!(token.balance(&caller), total_payment);
+    assert_eq!(client.balance(&caller), 0);
+    assert_eq!(client.get_nonce(&caller), 0);
+}
+
+#[test]
+fn test_fee_on_transfer_shortfall_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 10;
+    let total_payment: i128 = 100;
+    let quote_id = BytesN::from_array(&env, &[0x34; 16]);
+
+    // 1% transfer fee: the treasury receives 99 for a 100 payment.
+    let token = register_payment_token(&env, 100, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
+    );
+
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    assert!(result.is_err());
+    // The whole call rolled back: no payment moved and nothing was minted.
+    assert_eq!(token.balance(&treasury), 0);
+    assert_eq!(token.balance(&caller), total_payment);
+    assert_eq!(client.balance(&caller), 0);
+    assert_eq!(client.get_nonce(&caller), 0);
+}
+
+#[test]
+fn test_rebasing_token_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 10;
+    let total_payment: i128 = 100;
+    let quote_id = BytesN::from_array(&env, &[0x35; 16]);
+
+    // The treasury is credited one extra unit; the delta no longer matches.
+    let token = register_payment_token(&env, 0, 1, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
+    );
+
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    assert!(result.is_err());
+    assert_eq!(token.balance(&treasury), 0);
+    assert_eq!(client.balance(&caller), 0);
+}
+
+#[test]
+fn test_treasury_balance_delta_exact() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 7;
+    let total_payment: i128 = 3_333;
+    let quote_id = BytesN::from_array(&env, &[0x36; 16]);
+
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment * 2);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    // The treasury already holds a balance; only the delta is measured.
+    token.mint(&treasury, &1_000);
+    let before = token.balance(&treasury);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
+    );
+
+    client.user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    assert_eq!(token.balance(&treasury) - before, total_payment);
+    assert_eq!(client.balance(&caller), amount);
+}
+
+// ============================================================
+// Exact total_payment Tests
+// ============================================================
+
+fn mint_with_exact_total(
+    env: &Env,
+    client: &LunarxyTokenClient,
+    admins: &[Address; 5],
+    signing_key: &SigningKey,
+    amount: i128,
+    total_payment: i128,
+) -> (Address, i128) {
+    let caller = Address::generate(env);
+    let treasury = Address::generate(env);
+    let quote_id = BytesN::from_array(env, &[0x41; 16]);
+
+    let token = register_payment_token(env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(client, admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
+        env,
+        client,
+        signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
+    );
+
+    client.user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    (caller, token.balance(&treasury))
+}
+
+#[test]
+fn test_exact_total_zero_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 10;
+    let total_payment: i128 = 0;
+    let quote_id = BytesN::from_array(&env, &[0x42; 16]);
+
+    let token = register_payment_token(&env, 0, 0, &caller, 1);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
+    );
+
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(result.is_err());
+    assert_eq!(client.balance(&caller), 0);
+}
+
+#[test]
+fn test_exact_total_single_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let (caller, received) = mint_with_exact_total(&env, &client, &admins, &signing_key, 1, 100);
+
+    assert_eq!(received, 100);
+    assert_eq!(client.balance(&caller), 1);
+}
+
+#[test]
+fn test_exact_total_multi_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    let (caller, received) = mint_with_exact_total(&env, &client, &admins, &signing_key, 10, 1000);
+
+    assert_eq!(received, 1000);
+    assert_eq!(client.balance(&caller), 10);
+}
+
+#[test]
+fn test_exact_total_rounding_boundary() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+
+    // 100/3 would round under a unit-price model; the contract must charge the
+    // signed total exactly and never re-derive it.
+    let (caller, received) = mint_with_exact_total(&env, &client, &admins, &signing_key, 3, 100);
+
+    assert_eq!(received, 100);
+    assert_eq!(client.balance(&caller), 3);
+}
+
+#[test]
+fn test_supply_cap_enforced_on_signed_mint() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
+
+    let caller = Address::generate(&env);
+    let quote_id = BytesN::from_array(&env, &[0x43; 16]);
+
+    // Filling the cap exactly is allowed.
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        MAX_SUPPLY,
+        1,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+    );
+    client.user_mint(
+        &caller,
+        &MAX_SUPPLY,
+        &1,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert_eq!(client.total_supply(), MAX_SUPPLY);
+
+    // One unit more is refused and creates no supply.
+    let over_quote = BytesN::from_array(&env, &[0x44; 16]);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        1,
+        1,
+        &over_quote,
+        1,
+        EXPIRES_AT,
+    );
+    let result = client.try_user_mint(&caller, &1, &1, &over_quote, &1u64, &EXPIRES_AT, &signature);
+    assert!(result.is_err());
+    assert_eq!(client.total_supply(), MAX_SUPPLY);
+    assert_eq!(client.balance(&caller), MAX_SUPPLY);
 }
 
 #[test]
@@ -1190,42 +2563,38 @@ fn test_user_mint_with_token_wrong_nonce() {
     let (client, admins, signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
+    let treasury = Address::generate(&env);
     let amount: i128 = 100;
-    let payment_amount: i128 = 10;
+    let total_payment: i128 = 10;
     let wrong_nonce: u64 = 5;
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x51; 16]);
 
-    let pay_client = setup_payment_token(
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
         &env,
-        &admins,
+        &client,
+        &signing_key,
         &caller,
-        &contract_id,
-        payment_amount,
-        payment_amount,
-    );
-    let payment_token = pay_client.address.clone();
-
-    let msg_hash = build_message_with_token(
-        &env,
         amount,
-        payment_amount,
+        total_payment,
+        &quote_id,
         wrong_nonce,
-        uid,
-        &contract_id,
-        &payment_token,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
     );
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
 
     client.user_mint_with_token(
         &caller,
         &amount,
-        &payment_token,
-        &payment_amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
         &wrong_nonce,
-        &uid,
+        &EXPIRES_AT,
         &signature,
     );
 }
@@ -1238,104 +2607,96 @@ fn test_user_mint_with_token_invalid_signature() {
     let (client, admins, _signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
+    let treasury = Address::generate(&env);
     let amount: i128 = 100;
-    let payment_amount: i128 = 10;
+    let total_payment: i128 = 10;
     let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x52; 16]);
 
-    let pay_client = setup_payment_token(
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let evil_key = SigningKey::from_bytes(&[0x55; 32]);
+    let signature = sign_user_mint_with_token(
         &env,
-        &admins,
+        &client,
+        &evil_key,
         &caller,
-        &contract_id,
-        payment_amount,
-        payment_amount,
-    );
-    let payment_token = pay_client.address.clone();
-
-    // Sign with a different (evil) key
-    let evil_key = SigningKey::generate(&mut OsRng);
-    let msg_hash = build_message_with_token(
-        &env,
         amount,
-        payment_amount,
+        total_payment,
+        &quote_id,
         nonce,
-        uid,
-        &contract_id,
-        &payment_token,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
     );
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = evil_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
 
     client.user_mint_with_token(
         &caller,
         &amount,
-        &payment_token,
-        &payment_amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
         &nonce,
-        &uid,
+        &EXPIRES_AT,
         &signature,
     );
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "invalid nonce")]
 fn test_user_mint_with_token_replay_attack() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, admins, signing_key, _) = setup_user_mint(&env);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
+    let treasury = Address::generate(&env);
     let amount: i128 = 100;
-    let payment_amount: i128 = 10;
+    let total_payment: i128 = 10;
     let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x53; 16]);
 
-    // Mint enough for two transfers
-    let pay_client = setup_payment_token(
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment * 2);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
         &env,
-        &admins,
+        &client,
+        &signing_key,
         &caller,
-        &contract_id,
-        payment_amount * 2,
-        payment_amount * 2,
-    );
-    let payment_token = pay_client.address.clone();
-
-    let msg_hash = build_message_with_token(
-        &env,
         amount,
-        payment_amount,
+        total_payment,
+        &quote_id,
         nonce,
-        uid,
-        &contract_id,
-        &payment_token,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
     );
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
 
-    // First call succeeds
+    // First call succeeds.
     client.user_mint_with_token(
         &caller,
         &amount,
-        &payment_token,
-        &payment_amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
         &nonce,
-        &uid,
+        &EXPIRES_AT,
         &signature,
     );
-    // Replay with same nonce/signature must fail
+    // Replay with the same nonce/signature must fail.
     client.user_mint_with_token(
         &caller,
         &amount,
-        &payment_token,
-        &payment_amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
         &nonce,
-        &uid,
+        &EXPIRES_AT,
         &signature,
     );
 }
@@ -1350,151 +2711,79 @@ fn test_user_mint_with_token_blocked_when_paused() {
     client.pause(&admins[0]);
 
     let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
+    let treasury = Address::generate(&env);
     let amount: i128 = 100;
-    let payment_amount: i128 = 10;
+    let total_payment: i128 = 10;
     let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let quote_id = BytesN::from_array(&env, &[0x54; 16]);
 
-    let pay_client = setup_payment_token(
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+
+    let signature = sign_user_mint_with_token(
         &env,
-        &admins,
+        &client,
+        &signing_key,
         &caller,
-        &contract_id,
-        payment_amount,
-        payment_amount,
-    );
-    let payment_token = pay_client.address.clone();
-
-    let msg_hash = build_message_with_token(
-        &env,
         amount,
-        payment_amount,
+        total_payment,
+        &quote_id,
         nonce,
-        uid,
-        &contract_id,
-        &payment_token,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
     );
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
 
     client.user_mint_with_token(
         &caller,
         &amount,
-        &payment_token,
-        &payment_amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
         &nonce,
-        &uid,
+        &EXPIRES_AT,
         &signature,
     );
 }
 
 #[test]
-#[should_panic]
-fn test_user_mint_with_token_wrong_payment_token_in_sig() {
-    // Signature is built with a different payment_token address than what is
-    // passed in the call — the contract must reject it.
+fn test_payment_token_allowlist_requires_threshold() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admins, signing_key, _) = setup_user_mint(&env);
+    let (client, admins) = create_token(&env);
 
-    let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
-    let amount: i128 = 100;
-    let payment_amount: i128 = 10;
-    let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let token = Address::generate(&env);
 
-    // Actual payment token used in the call
-    let pay_client = setup_payment_token(
-        &env,
-        &admins,
-        &caller,
-        &contract_id,
-        payment_amount,
-        payment_amount,
-    );
-    let real_payment_token = pay_client.address.clone();
+    client.propose_add_payment_token(&admins[0], &token);
+    assert!(!client.get_payment_tokens().contains(&token));
+    assert!(client.get_payment_token_proposal().is_some());
 
-    // A different (fake) address used when building the signature
-    let fake_payment_token = Address::generate(&env);
+    approve_payment_token_signed(&client, &admins[1]);
+    assert!(!client.get_payment_tokens().contains(&token));
 
-    let msg_hash = build_message_with_token(
-        &env,
-        amount,
-        payment_amount,
-        nonce,
-        uid,
-        &contract_id,
-        &fake_payment_token,
-    );
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
-
-    client.user_mint_with_token(
-        &caller,
-        &amount,
-        &real_payment_token,
-        &payment_amount,
-        &nonce,
-        &uid,
-        &signature,
-    );
+    approve_payment_token_signed(&client, &admins[2]);
+    assert!(client.get_payment_tokens().contains(&token));
+    assert!(client.get_payment_token_proposal().is_none());
 }
 
 #[test]
-#[should_panic]
-fn test_user_mint_with_token_wrong_payment_amount_in_sig() {
-    // Signature is built with payment_amount=100 but the call passes 1 —
-    // the contract must reject it because the amounts don't match the hash.
+fn test_payment_token_removal_requires_threshold() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admins, signing_key, _) = setup_user_mint(&env);
+    let (client, admins) = create_token(&env);
 
-    let caller = Address::generate(&env);
-    let contract_id = client.address.clone();
-    let amount: i128 = 100;
-    let signed_payment_amount: i128 = 100;
-    let actual_payment_amount: i128 = 1;
-    let nonce: u64 = 0;
-    let uid: u64 = 1;
+    let token = Address::generate(&env);
+    allowlist_payment_token(&client, &admins, &token);
 
-    let pay_client = setup_payment_token(
-        &env,
-        &admins,
-        &caller,
-        &contract_id,
-        signed_payment_amount,
-        signed_payment_amount,
-    );
-    let payment_token = pay_client.address.clone();
+    client.propose_remove_payment_token(&admins[0], &token);
+    assert!(client.get_payment_tokens().contains(&token));
 
-    // Sign with the higher payment_amount
-    let msg_hash = build_message_with_token(
-        &env,
-        amount,
-        signed_payment_amount,
-        nonce,
-        uid,
-        &contract_id,
-        &payment_token,
-    );
-    let hash_bytes: [u8; 32] = msg_hash.to_array();
-    let sig_bytes = signing_key.sign(&hash_bytes).to_bytes();
-    let signature = BytesN::from_array(&env, &sig_bytes);
+    approve_payment_token_signed(&client, &admins[1]);
+    assert!(client.get_payment_tokens().contains(&token));
 
-    // But pass the lower amount in the actual call
-    client.user_mint_with_token(
-        &caller,
-        &amount,
-        &payment_token,
-        &actual_payment_amount,
-        &nonce,
-        &uid,
-        &signature,
-    );
+    approve_payment_token_signed(&client, &admins[2]);
+    assert!(!client.get_payment_tokens().contains(&token));
 }
 
 // ============================================================
@@ -1518,10 +2807,10 @@ fn test_propose_freeze_and_approve() {
     assert!(client.get_freeze_proposal().is_some());
 
     // Approve by admin[1]
-    client.approve_freeze_proposal(&admins[1]);
+    approve_freeze_signed(&client, &admins[1]);
 
     // Approve by admin[2] — meets threshold (3)
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Now frozen
     assert!(client.is_frozen(&user));
@@ -1539,14 +2828,14 @@ fn test_propose_unfreeze_and_approve() {
 
     // Freeze the account first
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
     assert!(client.is_frozen(&user));
 
     // Propose unfreeze
     client.propose_unfreeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Now unfrozen
     assert!(!client.is_frozen(&user));
@@ -1564,8 +2853,8 @@ fn test_frozen_account_cannot_transfer() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Transfer should fail
     let result = client.try_transfer(&user, &recipient, &100);
@@ -1584,8 +2873,8 @@ fn test_frozen_account_cannot_receive_transfer() {
 
     // Freeze the recipient
     client.propose_freeze(&admins[0], &frozen_user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Transfer to frozen account should fail
     let result = client.try_transfer(&sender, &frozen_user, &100);
@@ -1603,8 +2892,8 @@ fn test_frozen_account_cannot_burn() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Burn should fail
     let result = client.try_burn(&user, &100);
@@ -1624,8 +2913,8 @@ fn test_frozen_account_cannot_burn_from() {
 
     // Freeze the user (token owner)
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // burn_from should fail
     let result = client.try_burn_from(&spender, &user, &100);
@@ -1644,31 +2933,12 @@ fn test_frozen_account_cannot_approve() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Approve should fail
     let result = client.try_approve(&user, &spender, &500, &10000);
     assert!(result.is_err());
-}
-
-#[test]
-fn test_frozen_account_can_receive_admin_mint() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, admins) = create_token(&env);
-
-    let user = Address::generate(&env);
-    client.mint(&admins[0], &user, &1000);
-
-    // Freeze
-    client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
-
-    // Admin mint should still work
-    client.mint(&admins[0], &user, &500);
-    assert_eq!(client.balance(&user), 1500);
 }
 
 #[test]
@@ -1682,8 +2952,8 @@ fn test_cannot_freeze_already_frozen() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Try to freeze again
     client.propose_freeze(&admins[0], &user);
@@ -1771,16 +3041,16 @@ fn test_propose_seizure_and_approve() {
 
     // Freeze the account first
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Propose seizure
     client.propose_seizure(&admins[0], &user, &treasury, &600);
     assert!(client.get_seizure_proposal().is_some());
 
     // Approve
-    client.approve_seizure(&admins[1]);
-    client.approve_seizure(&admins[2]);
+    approve_seizure_signed(&client, &admins[1]);
+    approve_seizure_signed(&client, &admins[2]);
 
     // Executed — balances updated
     assert_eq!(client.balance(&user), 400);
@@ -1819,8 +3089,8 @@ fn test_seizure_zero_amount() {
 
     // Freeze first
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     client.propose_seizure(&admins[0], &user, &treasury, &0);
 }
@@ -1838,8 +3108,8 @@ fn test_seizure_exceeds_balance() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     client.propose_seizure(&admins[0], &user, &treasury, &1001);
 }
@@ -1856,8 +3126,8 @@ fn test_seizure_destination_cannot_be_target() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     client.propose_seizure(&admins[0], &user, &user, &500);
 }
@@ -1874,8 +3144,8 @@ fn test_seizure_cancel_by_proposer() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Propose seizure and cancel
     client.propose_seizure(&admins[0], &user, &treasury, &500);
@@ -1901,8 +3171,8 @@ fn test_seizure_cancel_by_non_proposer_fails() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     client.propose_seizure(&admins[0], &user, &treasury, &500);
     client.cancel_seizure(&admins[1]);
@@ -1920,8 +3190,8 @@ fn test_frozen_transfer_after_unfreeze_works() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
     assert!(client.is_frozen(&user));
 
     // Cannot transfer while frozen
@@ -1930,8 +3200,8 @@ fn test_frozen_transfer_after_unfreeze_works() {
 
     // Unfreeze
     client.propose_unfreeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
     assert!(!client.is_frozen(&user));
 
     // Transfer works again
@@ -1952,13 +3222,13 @@ fn test_seizure_full_balance() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     // Seize entire balance
     client.propose_seizure(&admins[0], &user, &treasury, &1000);
-    client.approve_seizure(&admins[1]);
-    client.approve_seizure(&admins[2]);
+    approve_seizure_signed(&client, &admins[1]);
+    approve_seizure_signed(&client, &admins[2]);
 
     assert_eq!(client.balance(&user), 0);
     assert_eq!(client.balance(&treasury), 1000);
@@ -1976,7 +3246,7 @@ fn test_freeze_double_approval_fails() {
     client.propose_freeze(&admins[0], &user);
 
     // admin[0] already approved during propose — try again
-    client.approve_freeze_proposal(&admins[0]);
+    approve_freeze_signed(&client, &admins[0]);
 }
 
 #[test]
@@ -1992,10 +3262,1455 @@ fn test_seizure_double_approval_fails() {
 
     // Freeze
     client.propose_freeze(&admins[0], &user);
-    client.approve_freeze_proposal(&admins[1]);
-    client.approve_freeze_proposal(&admins[2]);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
 
     client.propose_seizure(&admins[0], &user, &treasury, &500);
     // admin[0] already approved during propose
-    client.approve_seizure(&admins[0]);
+    approve_seizure_signed(&client, &admins[0]);
+}
+
+// ============================================================
+// Proposal-hash binding (governance console truth)
+//
+// Every approval carries the digest of the proposal the approver reviewed. The
+// golden vectors below are shared with the console unit tests
+// (`superWebAdminStellar/tests/governanceGuard.test.ts`), so a divergence
+// between the two implementations shows up as a failing test on either side.
+// ============================================================
+
+fn hex32(env: &Env, value: &str) -> soroban_sdk::BytesN<32> {
+    let bytes = value.as_bytes();
+    assert_eq!(bytes.len(), 64, "golden vectors are 32-byte hex strings");
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = (bytes[i * 2] as char).to_digit(16).unwrap() as u8;
+        let lo = (bytes[i * 2 + 1] as char).to_digit(16).unwrap() as u8;
+        out[i] = (hi << 4) | lo;
+    }
+    soroban_sdk::BytesN::from_array(env, &out)
+}
+
+const GOLDEN_ACCOUNT_A: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+const GOLDEN_ACCOUNT_B: &str = "GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGSNFHEYVXM3XOJMDS674JZ";
+
+#[test]
+fn test_golden_proposal_digests() {
+    let env = Env::default();
+    let a = Address::from_string(&String::from_str(&env, GOLDEN_ACCOUNT_A));
+    let b = Address::from_string(&String::from_str(&env, GOLDEN_ACCOUNT_B));
+    let wasm = soroban_sdk::BytesN::from_array(&env, &[1u8; 32]);
+
+    assert_eq!(
+        governance::upgrade_hash(&env, &wasm),
+        hex32(
+            &env,
+            "fe1753b6c7d49b4add39c10a232bc605352ab720015a3097edb94d81dd7d766b"
+        ),
+    );
+    assert_eq!(
+        governance::admin_hash(&env, &AdminAction::Add, &a),
+        hex32(
+            &env,
+            "63c2ece874b1dfe545204c2a5a32424ef8939193c5b483b7c0812d12f4d34e4d"
+        ),
+    );
+    assert_eq!(
+        governance::admin_hash(&env, &AdminAction::Remove, &a),
+        hex32(
+            &env,
+            "5ce6ea05a4d1605845bf19227d37f5f72fdcb3b4272238c2547496358e410bd9"
+        ),
+    );
+    assert_eq!(
+        governance::threshold_hash(&env, 2),
+        hex32(
+            &env,
+            "fcaccae00ee1be65671cd0fa2d0c7831c6cb1afd6bac7f1e0d5f2d1ebf442e79"
+        ),
+    );
+    assert_eq!(
+        governance::unpause_hash(&env),
+        hex32(
+            &env,
+            "0dee4189112f6c343a21100157b59ce667c4719d5606c8ced07a6338c5dd355e"
+        ),
+    );
+    assert_eq!(
+        governance::freeze_hash(&env, &FreezeAction::Freeze, &a),
+        hex32(
+            &env,
+            "4ead815a701d678bfaa6c781562793faf115fb84c8e644d395f268a33aa4d71d"
+        ),
+    );
+    assert_eq!(
+        governance::seizure_hash(&env, &a, &b, 1000),
+        hex32(
+            &env,
+            "97892e808c0ade3692e0ee3be9606d51bb4a23c9d83fe4bcc9f92e98fa0b67b5"
+        ),
+    );
+    assert_eq!(
+        governance::payment_token_hash(&env, &PaymentTokenAction::Add, &b),
+        hex32(
+            &env,
+            "3eb6802013e3c280bbabe7a1e1cecc9dab0b26460b31f01e5c4229885d9fe1f0"
+        ),
+    );
+    assert_eq!(
+        governance::signer_rotation_hash(&env, &soroban_sdk::BytesN::from_array(&env, &[9u8; 32])),
+        hex32(
+            &env,
+            "e9cab53cdc128d9dcae97ecf4bf089abcb96fa853c1ca928b0d7e4a72ae7be5b"
+        ),
+    );
+    // Kind 10 (compliance registry): body is the new registry `Address`. The
+    // console reproduces this in `proposalDigest.ts` before an approval.
+    assert_eq!(
+        governance::compliance_registry_hash(&env, &b),
+        hex32(
+            &env,
+            "6e2a8b2aa401f3f003127e0f9bd7a985cddc571395b67932a587c013340bbcbf"
+        ),
+    );
+}
+
+#[test]
+fn test_proposal_hash_is_stable_across_approvals() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let target = Address::generate(&env);
+    client.propose_add_admin(&admins[0], &target);
+    let before = client.get_admin_proposal_hash().unwrap();
+
+    // Approvals are appended as the proposal advances; they are not part of the
+    // digest, so a second approver sees exactly the same hash.
+    approve_admin_signed(&client, &admins[1]);
+
+    let after = client.get_admin_proposal_hash().unwrap();
+    assert_eq!(before, after);
+}
+
+#[test]
+#[should_panic(expected = "proposal hash mismatch")]
+fn test_approve_admin_proposal_rejects_a_different_proposal() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let target = Address::generate(&env);
+    client.propose_add_admin(&admins[0], &target);
+
+    // The same target but the opposite action is a different proposal.
+    let other = governance::admin_hash(&env, &AdminAction::Remove, &target);
+    client.approve_admin_proposal(&admins[1], &other);
+}
+
+#[test]
+#[should_panic(expected = "proposal hash mismatch")]
+fn test_stale_hash_from_a_replaced_upgrade_proposal_is_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    client.propose_upgrade(
+        &admins[0],
+        &soroban_sdk::BytesN::from_array(&env, &[1u8; 32]),
+    );
+    let reviewed = client.get_upgrade_proposal_hash().unwrap();
+
+    client.cancel_upgrade(&admins[0]);
+    client.propose_upgrade(
+        &admins[0],
+        &soroban_sdk::BytesN::from_array(&env, &[2u8; 32]),
+    );
+    assert!(client.get_upgrade_proposal_hash().unwrap() != reviewed);
+
+    client.approve_upgrade(&admins[1], &reviewed);
+}
+
+#[test]
+#[should_panic(expected = "proposal hash mismatch")]
+fn test_approve_unpause_rejects_a_wrong_hash() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    client.pause(&admins[0]);
+    client.propose_unpause(&admins[0]);
+
+    client.approve_unpause(&admins[1], &hex32(&env, &"aa".repeat(32)));
+}
+
+#[test]
+#[should_panic(expected = "proposal hash mismatch")]
+fn test_approve_threshold_proposal_rejects_a_wrong_hash() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    client.propose_change_threshold(&admins[0], &3);
+
+    client.approve_threshold_proposal(&admins[1], &governance::threshold_hash(&env, 2));
+}
+
+#[test]
+#[should_panic(expected = "proposal hash mismatch")]
+fn test_approve_freeze_proposal_rejects_the_opposite_action() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let target = Address::generate(&env);
+    client.propose_freeze(&admins[0], &target);
+
+    let unfreeze = governance::freeze_hash(&env, &FreezeAction::Unfreeze, &target);
+    client.approve_freeze_proposal(&admins[1], &unfreeze);
+}
+
+#[test]
+#[should_panic(expected = "proposal hash mismatch")]
+fn test_approve_seizure_rejects_a_different_amount() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let user = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+    client.propose_freeze(&admins[0], &user);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
+
+    client.propose_seizure(&admins[0], &user, &treasury, &500);
+
+    // One token of difference is a different seizure.
+    let larger = governance::seizure_hash(&env, &user, &treasury, 501);
+    client.approve_seizure(&admins[1], &larger);
+}
+
+#[test]
+#[should_panic(expected = "proposal hash mismatch")]
+fn test_approve_payment_token_proposal_rejects_the_opposite_action() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let token = Address::generate(&env);
+    client.propose_add_payment_token(&admins[0], &token);
+
+    let remove = governance::payment_token_hash(&env, &PaymentTokenAction::Remove, &token);
+    client.approve_payment_token_proposal(&admins[1], &remove);
+}
+
+// ============================================================
+// Governance completion: signer rotation, execution revalidation,
+// timelocked upgrades
+// ============================================================
+
+#[test]
+fn test_invalid_signer_key_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    // The all-zero value is not a valid Ed25519 public key.
+    let zero = BytesN::from_array(&env, &[0u8; 32]);
+    let result = client.try_propose_signer_rotation(&admins[0], &zero);
+
+    assert!(result.is_err());
+    assert!(client.get_signer_rotation_proposal().is_none());
+    assert_eq!(client.get_signer_key(), None);
+}
+
+#[test]
+fn test_signer_rotation_single_admin_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    // Remove the timelock from the failure condition: a single administrator
+    // must be refused on approvals alone.
+    set_governance_timelock(&env, &client, 0);
+
+    let new_key = BytesN::from_array(&env, &[0x77; 32]);
+    client.propose_signer_rotation(&admins[0], &new_key);
+    let hash = client.get_signer_rotation_hash().unwrap();
+
+    let result = client.try_execute_signer_rotation(&admins[0], &hash);
+
+    assert!(result.is_err());
+    assert_eq!(client.get_signer_key(), None);
+    assert!(client.get_signer_rotation_proposal().is_some());
+}
+
+#[test]
+fn test_signer_key_rotated_event_contents() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    set_governance_timelock(&env, &client, 0);
+
+    // Pretend an upgrade already executed so the event can carry the code
+    // identity that authorized the rotation.
+    let wasm_hash = BytesN::from_array(&env, &[0xab; 32]);
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&DataKey::LastExecutedWasmHash, &wasm_hash);
+    });
+
+    let new_key = BytesN::from_array(&env, &[0x33; 32]);
+    client.propose_signer_rotation(&admins[0], &new_key);
+    let proposal_id = client.get_signer_rotation_hash().unwrap();
+    approve_signer_rotation_signed(&client, &admins[1]);
+    approve_signer_rotation_signed(&client, &admins[2]);
+
+    // Reaching the threshold does not rotate anything: execution is explicit.
+    assert_eq!(client.get_signer_key(), None);
+
+    client.execute_signer_rotation(&admins[0], &proposal_id);
+
+    // Read the events immediately: the test host keeps only the events of the
+    // last contract invocation.
+    let expected = crate::event::SignerKeyRotated {
+        old_signer: None,
+        new_signer: new_key.clone(),
+        proposal_id,
+        approvals: vec![
+            &env,
+            admins[0].clone(),
+            admins[1].clone(),
+            admins[2].clone(),
+        ],
+        effective_at: 0,
+        wasm_hash: Some(wasm_hash),
+    };
+    let events = env.events().all();
+    assert_eq!(
+        events.events().last().unwrap(),
+        &expected.to_xdr(&env, &client.address)
+    );
+
+    assert_eq!(client.get_signer_key(), Some(new_key));
+}
+
+#[test]
+fn test_changed_proposal_cannot_execute_with_old_approvals() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    set_governance_timelock(&env, &client, 0);
+
+    client.propose_upgrade(
+        &admins[0],
+        &soroban_sdk::BytesN::from_array(&env, &[1u8; 32]),
+    );
+    let reviewed = client.get_upgrade_proposal_hash().unwrap();
+    client.cancel_upgrade(&admins[0]);
+
+    // A different target replaces the proposal. The old digest is stale.
+    client.propose_upgrade(
+        &admins[0],
+        &soroban_sdk::BytesN::from_array(&env, &[2u8; 32]),
+    );
+    let current = client.get_upgrade_proposal_hash().unwrap();
+    assert_ne!(reviewed, current);
+
+    approve_upgrade_signed(&client, &admins[1]);
+    approve_upgrade_signed(&client, &admins[2]);
+
+    let result = client.try_execute_upgrade(&admins[0], &reviewed);
+    assert!(result.is_err());
+    assert_eq!(client.version(), 1);
+    assert!(client.get_upgrade_proposal().is_some());
+}
+
+#[test]
+fn test_substituted_proposal_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let target_a = Address::generate(&env);
+    client.propose_add_admin(&admins[0], &target_a);
+    let reviewed = client.get_admin_proposal_hash().unwrap();
+    client.cancel_admin_proposal(&admins[0]);
+
+    let target_b = Address::generate(&env);
+    client.propose_add_admin(&admins[0], &target_b);
+    assert_ne!(client.get_admin_proposal_hash().unwrap(), reviewed);
+
+    // The approval refers to a proposal that no longer exists.
+    let result = client.try_approve_admin_proposal(&admins[1], &reviewed);
+    assert!(result.is_err());
+    assert_eq!(client.get_admins().len(), 5);
+}
+
+#[test]
+fn test_threshold_change_invalidates_open_approvals() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    client.propose_upgrade(
+        &admins[0],
+        &soroban_sdk::BytesN::from_array(&env, &[0x11; 32]),
+    );
+    let upgrade_hash = client.get_upgrade_proposal_hash().unwrap();
+
+    // Change the threshold while the upgrade proposal is open.
+    client.propose_change_threshold(&admins[0], &2);
+    approve_threshold_signed(&client, &admins[1]);
+    approve_threshold_signed(&client, &admins[2]);
+    assert_eq!(client.get_threshold(), 2);
+
+    // The approval from the old committee generation is refused.
+    let result = client.try_approve_upgrade(&admins[1], &upgrade_hash);
+    assert!(result.is_err());
+    assert!(client.get_upgrade_proposal().is_some());
+}
+
+#[test]
+fn test_execution_rechecks_preconditions() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let user = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+
+    client.propose_freeze(&admins[0], &user);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
+    assert!(client.is_frozen(&user));
+
+    // Propose a seizure while the target is frozen...
+    client.propose_seizure(&admins[0], &user, &treasury, &500);
+    let seizure_hash = client.get_seizure_proposal_hash().unwrap();
+
+    // ...then unfreeze it before the seizure gathers enough approvals.
+    client.propose_unfreeze(&admins[0], &user);
+    approve_freeze_signed(&client, &admins[1]);
+    approve_freeze_signed(&client, &admins[2]);
+    assert!(!client.is_frozen(&user));
+
+    // Two more approvals reach the threshold; the second one would execute,
+    // but execution revalidates the frozen precondition and refuses to move
+    // funds.
+    client.approve_seizure(&admins[1], &seizure_hash);
+    let result = client.try_approve_seizure(&admins[2], &seizure_hash);
+    assert!(result.is_err());
+    assert_eq!(client.balance(&user), 1000);
+    assert_eq!(client.balance(&treasury), 0);
+}
+
+#[test]
+fn test_concurrent_governance_changes_serialized() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let new_admin = Address::generate(&env);
+
+    // Two governance changes are open at once (different proposal slots).
+    client.propose_add_admin(&admins[0], &new_admin);
+    let admin_hash = client.get_admin_proposal_hash().unwrap();
+    client.propose_change_threshold(&admins[0], &2);
+    let threshold_hash = client.get_threshold_proposal_hash().unwrap();
+
+    // A second proposal of the same kind cannot coexist.
+    let another = Address::generate(&env);
+    assert!(client.try_propose_add_admin(&admins[1], &another).is_err());
+
+    // The admin change commits first and bumps the committee generation.
+    client.approve_admin_proposal(&admins[1], &admin_hash);
+    client.approve_admin_proposal(&admins[2], &admin_hash);
+    assert_eq!(client.get_admins().len(), 6);
+
+    // The threshold proposal opened under the old committee cannot commit.
+    let result = client.try_approve_threshold_proposal(&admins[1], &threshold_hash);
+    assert!(result.is_err());
+    assert_eq!(client.get_threshold(), 3);
+    assert!(client.get_threshold_proposal().is_some());
+}
+
+#[test]
+fn test_upgrade_before_window_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    client.propose_upgrade(
+        &admins[0],
+        &soroban_sdk::BytesN::from_array(&env, &[0x21; 32]),
+    );
+    let hash = client.get_upgrade_proposal_hash().unwrap();
+    approve_upgrade_signed(&client, &admins[1]);
+    approve_upgrade_signed(&client, &admins[2]);
+
+    let proposal = client.get_upgrade_proposal().unwrap();
+    assert_eq!(
+        proposal.execute_after,
+        crate::storage_types::DEFAULT_GOVERNANCE_TIMELOCK
+    );
+    assert_eq!(proposal.approvals.len(), 3);
+
+    let result = client.try_execute_upgrade(&admins[0], &hash);
+    assert!(result.is_err());
+    assert_eq!(client.version(), 1);
+    assert!(client.get_upgrade_proposal().is_some());
+}
+
+#[test]
+fn test_expired_upgrade_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    set_governance_timelock(&env, &client, 0);
+
+    client.propose_upgrade(
+        &admins[0],
+        &soroban_sdk::BytesN::from_array(&env, &[0x22; 32]),
+    );
+    let hash = client.get_upgrade_proposal_hash().unwrap();
+    approve_upgrade_signed(&client, &admins[1]);
+    approve_upgrade_signed(&client, &admins[2]);
+
+    env.ledger().set_timestamp(PROPOSAL_VALIDITY + 1);
+
+    let result = client.try_execute_upgrade(&admins[0], &hash);
+    assert!(result.is_err());
+    assert_eq!(client.version(), 1);
+    assert!(client.get_upgrade_proposal().is_some());
+}
+
+#[test]
+fn test_emergency_pause_independent_of_upgrade() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    client.propose_upgrade(
+        &admins[0],
+        &soroban_sdk::BytesN::from_array(&env, &[0x23; 32]),
+    );
+    let hash = client.get_upgrade_proposal_hash().unwrap();
+    approve_upgrade_signed(&client, &admins[1]);
+    approve_upgrade_signed(&client, &admins[2]);
+
+    // Pause is immediate: it does not wait for the upgrade timelock.
+    client.pause(&admins[0]);
+    assert!(client.is_paused());
+
+    // Pausing does not authorize the upgrade: the window is still closed and
+    // the proposal remains pending.
+    let result = client.try_execute_upgrade(&admins[0], &hash);
+    assert!(result.is_err());
+    assert_eq!(client.version(), 1);
+    assert!(client.get_upgrade_proposal().is_some());
+    assert!(client.is_paused());
+}
+
+// ============================================================
+// Global pause covers every value-moving entry point (decision 30)
+// ============================================================
+
+fn create_token_with<'a>(
+    env: &Env,
+    admin_count: u32,
+    threshold: u32,
+) -> (LunarxyTokenClient<'a>, soroban_sdk::Vec<Address>) {
+    let mut admins = soroban_sdk::Vec::new(env);
+    for _ in 0..admin_count {
+        admins.push_back(Address::generate(env));
+    }
+    let contract_id = env.register(
+        LunarxyToken,
+        (
+            admins.clone(),
+            threshold,
+            String::from_str(env, "LUNARXY"),
+            String::from_str(env, "LUNARXY"),
+            test_network_id(env),
+        ),
+    );
+    (LunarxyTokenClient::new(env, &contract_id), admins)
+}
+
+#[test]
+#[should_panic(expected = "contract is paused")]
+fn test_burn_from_blocked_when_paused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    let spender = Address::generate(&env);
+
+    client.mint(&admins[0], &user, &1000);
+    client.approve(&user, &spender, &500, &10000);
+    client.pause(&admins[0]);
+
+    client.burn_from(&spender, &user, &100);
+}
+
+#[test]
+#[should_panic(expected = "contract is paused")]
+fn test_approve_blocked_when_paused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    let spender = Address::generate(&env);
+
+    client.mint(&admins[0], &user, &1000);
+    client.pause(&admins[0]);
+
+    client.approve(&user, &spender, &500, &10000);
+}
+
+#[test]
+fn test_governance_still_available_while_paused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    client.pause(&admins[0]);
+    assert!(client.is_paused());
+
+    // Reads, proposals and approvals stay available: only value moves stop.
+    assert_eq!(client.get_admins().len(), 5);
+    assert_eq!(client.get_threshold(), 3);
+    client.propose_freeze(&admins[0], &Address::generate(&env));
+    assert!(client.get_freeze_proposal().is_some());
+    assert!(client.get_freeze_proposal_hash().is_some());
+    client.propose_upgrade(&admins[0], &BytesN::from_array(&env, &[0x41; 32]));
+    assert!(client.get_upgrade_proposal().is_some());
+    assert!(client.is_paused());
+}
+
+#[test]
+fn test_recovery_burn_while_paused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+
+    client.mint(&admins[0], &user, &500);
+    client.pause(&admins[0]);
+
+    // The ordinary burn path is closed; recovery is the explicit M-of-N route.
+    assert!(client.try_burn(&user, &200).is_err());
+    assert_eq!(client.balance(&user), 500);
+
+    client.propose_recovery_burn(&admins[0], &user, &200);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+
+    // Reaching the threshold does not burn: execution is a separate step.
+    approve_recovery_signed(&client, &admins[2]);
+    assert_eq!(client.balance(&user), 500);
+
+    client.execute_recovery(&admins[0], &hash);
+
+    assert_eq!(client.balance(&user), 300);
+    assert_eq!(client.total_supply(), 300);
+    assert!(client.get_recovery_proposal().is_none());
+    assert!(client.is_paused());
+}
+
+#[test]
+fn test_recovery_burn_available_while_not_paused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+    client.execute_recovery(&admins[0], &hash);
+
+    assert_eq!(client.balance(&user), 400);
+}
+
+// ============================================================
+// M-of-N sweep of accidental residue (decision 18, task 13.9)
+// ============================================================
+
+#[test]
+fn test_sweep_residue_executes_with_threshold_and_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let destination = Address::generate(&env);
+
+    // Residue: tokens transferred to the token contract itself by mistake.
+    seed_balance(&env, &client.address, &client.address, 777);
+    assert_eq!(client.balance(&client.address), 777);
+
+    client.propose_sweep(&admins[0], &destination, &500);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+
+    // One approval is not enough, and execution refuses an unapproved action.
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+    assert_eq!(client.balance(&destination), 0);
+
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+    assert_eq!(client.balance(&destination), 0);
+
+    client.execute_recovery(&admins[0], &hash);
+
+    // Read the events immediately: the test host keeps only the events of the
+    // last contract invocation.
+    let expected = crate::event::RecoveryExecuted {
+        target: destination.clone(),
+        kind: soroban_sdk::String::from_str(&env, "sweep"),
+        amount: 500,
+        approvals: vec![
+            &env,
+            admins[0].clone(),
+            admins[1].clone(),
+            admins[2].clone(),
+        ],
+    };
+    let events = env.events().all();
+    assert_eq!(
+        events.events().last().unwrap(),
+        &expected.to_xdr(&env, &client.address)
+    );
+
+    assert_eq!(client.balance(&destination), 500);
+    assert_eq!(client.balance(&client.address), 277);
+    assert_eq!(client.total_supply(), 777);
+    assert!(client.get_recovery_proposal().is_none());
+}
+
+#[test]
+fn test_sweep_unauthorized_call_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let destination = Address::generate(&env);
+    let outsider = Address::generate(&env);
+
+    seed_balance(&env, &client.address, &client.address, 400);
+    client.propose_sweep(&admins[0], &destination, &400);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+
+    // A non-administrator cannot execute the approved action.
+    assert!(client.try_execute_recovery(&outsider, &hash).is_err());
+    assert_eq!(client.balance(&destination), 0);
+    assert_eq!(client.balance(&client.address), 400);
+    assert!(client.get_recovery_proposal().is_some());
+}
+
+#[test]
+fn test_recovery_reentrant_execution_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let destination = Address::generate(&env);
+
+    seed_balance(&env, &client.address, &client.address, 250);
+    client.propose_sweep(&admins[0], &destination, &250);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+
+    // Simulate an execution that is already in flight: the guard is set.
+    env.as_contract(&client.address, || {
+        env.storage().instance().set(&DataKey::RecoveryLock, &true);
+    });
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+    assert_eq!(client.balance(&destination), 0);
+    assert_eq!(client.balance(&client.address), 250);
+    assert!(client.get_recovery_proposal().is_some());
+
+    // Releasing the guard lets the same approved action execute exactly once.
+    env.as_contract(&client.address, || {
+        env.storage().instance().set(&DataKey::RecoveryLock, &false);
+    });
+    client.execute_recovery(&admins[0], &hash);
+    assert_eq!(client.balance(&destination), 250);
+    assert!(client.get_recovery_proposal().is_none());
+    assert!(client.try_execute_recovery(&admins[0], &hash).is_err());
+}
+
+#[test]
+fn test_sweep_destination_cannot_be_the_contract() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    seed_balance(&env, &client.address, &client.address, 100);
+
+    let result = client.try_propose_sweep(&admins[0], &client.address, &100);
+    assert!(result.is_err());
+    assert!(client.get_recovery_proposal().is_none());
+}
+
+#[test]
+fn test_recovery_approval_binds_to_the_reviewed_digest() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+
+    // A different amount is a different proposal.
+    let other = governance::recovery_hash(&env, &RecoveryKind::Burn, &user, 101);
+    assert!(client.try_approve_recovery(&admins[1], &other).is_err());
+    assert_eq!(client.get_recovery_proposal().unwrap().approvals.len(), 1);
+}
+
+// ============================================================
+// Unified TTL policy (decision 42, task 13.7)
+// ============================================================
+
+fn instance_ttl(env: &Env, contract: &Address) -> u32 {
+    env.as_contract(contract, || env.storage().instance().get_ttl())
+}
+
+fn nonce_ttl(env: &Env, contract: &Address, account: &Address) -> u32 {
+    env.as_contract(contract, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::Nonce(account.clone()))
+    })
+}
+
+#[test]
+fn test_instance_ttl_started_in_constructor() {
+    let env = Env::default();
+    let (client, _admins) = create_token(&env);
+
+    assert!(
+        instance_ttl(&env, &client.address) >= crate::storage_types::INSTANCE_LIFETIME_THRESHOLD
+    );
+}
+
+#[test]
+fn test_nonce_ttl_covers_quote_validity_and_operational_window() {
+    let env = Env::default();
+    let (client, _admins, signing_key, _signer_key) = setup_user_mint(&env);
+    let caller = Address::generate(&env);
+    let quote_id = BytesN::from_array(&env, &[0x51; 16]);
+
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        100,
+        100,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+    );
+    client.user_mint(
+        &caller,
+        &100,
+        &100,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    let ttl = nonce_ttl(&env, &client.address, &caller);
+    assert_eq!(ttl, NONCE_BUMP_AMOUNT);
+    assert!(ttl >= QUOTE_VALIDITY_LEDGERS + OPERATIONAL_WINDOW_LEDGERS);
+}
+
+#[test]
+fn test_admin_write_extends_instance_ttl() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    // Leave the instance 100 ledgers from archival but still live.
+    env.ledger()
+        .set_sequence_number(crate::storage_types::INSTANCE_BUMP_AMOUNT - 100);
+    assert_eq!(instance_ttl(&env, &client.address), 100);
+
+    let new_admin = Address::generate(&env);
+    client.propose_add_admin(&admins[0], &new_admin);
+    approve_admin_signed(&client, &admins[1]);
+    approve_admin_signed(&client, &admins[2]);
+    assert_eq!(client.get_admins().len(), 6);
+
+    assert!(instance_ttl(&env, &client.address) >= crate::storage_types::INSTANCE_BUMP_AMOUNT);
+}
+
+#[test]
+fn test_archived_and_restored_nonce_cannot_replay() {
+    let env = Env::default();
+    let (client, _admins, signing_key, _signer_key) = setup_user_mint(&env);
+    let caller = Address::generate(&env);
+    let quote_id = BytesN::from_array(&env, &[0x52; 16]);
+    // Expiry is deliberately far away: it must not be what stops the replay.
+    let expires_at = u64::MAX;
+
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        100,
+        100,
+        &quote_id,
+        0,
+        expires_at,
+    );
+    client.user_mint(
+        &caller,
+        &100,
+        &100,
+        &quote_id,
+        &0u64,
+        &expires_at,
+        &signature,
+    );
+    assert_eq!(client.get_nonce(&caller), 1);
+
+    // Advance past the nonce TTL. The entry is archived; the test host restores
+    // it (with its stored value) the next time it is read, which is exactly the
+    // state a restore transaction would leave behind.
+    env.ledger().set_sequence_number(NONCE_BUMP_AMOUNT + 10);
+    assert_eq!(client.get_nonce(&caller), 1);
+    // The restored entry is live again (the host restores it with at least the
+    // minimum persistent TTL).
+    assert!(nonce_ttl(&env, &client.address, &caller) > 0);
+
+    // The restored nonce still refuses the consumed signature.
+    let replay = client.try_user_mint(
+        &caller,
+        &100,
+        &100,
+        &quote_id,
+        &0u64,
+        &expires_at,
+        &signature,
+    );
+    assert!(replay.is_err());
+    assert_eq!(client.balance(&caller), 100);
+    assert_eq!(client.get_nonce(&caller), 1);
+}
+
+// ============================================================
+// Administrator set bounds (decision 45, task 13.8)
+// ============================================================
+
+#[test]
+#[should_panic(expected = "maximum 10 admins allowed")]
+fn test_constructor_eleven_admins_rejected() {
+    let env = Env::default();
+    let (client, _admins) = create_token_with(&env, 11, 3);
+    let _ = client.get_admins();
+}
+
+#[test]
+#[should_panic(expected = "maximum 10 admins allowed")]
+fn test_eleventh_admin_proposal_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token_with(&env, 10, 3);
+
+    let eleventh = Address::generate(&env);
+    client.propose_add_admin(&admins.get(0).unwrap(), &eleventh);
+}
+
+#[test]
+fn test_admin_set_at_maximum_is_accepted() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token_with(&env, 9, 3);
+
+    let tenth = Address::generate(&env);
+    client.propose_add_admin(&admins.get(0).unwrap(), &tenth);
+    approve_admin_signed(&client, &admins.get(1).unwrap());
+    approve_admin_signed(&client, &admins.get(2).unwrap());
+
+    assert_eq!(client.get_admins().len(), 10);
+}
+
+#[test]
+#[should_panic(expected = "minimum 3 admins required")]
+fn test_admin_removal_below_minimum_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    // Threshold 1 so the size check, not the quorum check, is what refuses.
+    let (client, admins) = create_token_with(&env, 3, 1);
+
+    client.propose_remove_admin(&admins.get(0).unwrap(), &admins.get(2).unwrap());
+}
+
+#[test]
+fn test_admin_execution_rechecks_the_bound() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token_with(&env, 9, 3);
+
+    let tenth = Address::generate(&env);
+    client.propose_add_admin(&admins.get(0).unwrap(), &tenth);
+    let hash = client.get_admin_proposal_hash().unwrap();
+
+    // The committee grows behind the open proposal without the epoch bumping
+    // (test-only direct write). Execution must catch the resulting 11.
+    let mut grown = client.get_admins();
+    grown.push_back(Address::generate(&env));
+    env.as_contract(&client.address, || {
+        crate::admin::write_admins(&env, &grown);
+    });
+    assert_eq!(client.get_admins().len(), 10);
+
+    approve_admin_signed(&client, &admins.get(1).unwrap());
+    let result = client.try_approve_admin_proposal(&admins.get(2).unwrap(), &hash);
+    assert!(result.is_err());
+    assert_eq!(client.get_admins().len(), 10);
+    assert!(client.get_admin_proposal().is_some());
+}
+
+#[test]
+fn test_admin_change_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let new_admin = Address::generate(&env);
+
+    client.propose_add_admin(&admins[0], &new_admin);
+    approve_admin_signed(&client, &admins[1]);
+    approve_admin_signed(&client, &admins[2]);
+
+    let expected = crate::event::AdminAdded {
+        new_admin: new_admin.clone(),
+        approvals: vec![
+            &env,
+            admins[0].clone(),
+            admins[1].clone(),
+            admins[2].clone(),
+        ],
+    };
+    let events = env.events().all();
+    assert_eq!(
+        events.events().last().unwrap(),
+        &expected.to_xdr(&env, &client.address)
+    );
+}
+
+// ============================================================
+// Compliance registry enforcement (security-hardening 14.4)
+//
+// `transfer`, `transfer_from` and both mint paths consult the registry stored
+// on the token. Non-compliant, paused, unreadable and unset registries all
+// deny the action before any balance, supply or nonce changes.
+// ============================================================
+
+#[test]
+fn test_transfer_to_non_compliant_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let sender = Address::generate(&env);
+    let blocked = Address::generate(&env);
+    client.mint(&admins[0], &sender, &1000);
+    registry.set_compliant(&blocked, &false);
+
+    let result = client.try_transfer(&sender, &blocked, &100);
+    assert!(result.is_err());
+    assert_eq!(client.balance(&sender), 1000);
+    assert_eq!(client.balance(&blocked), 0);
+}
+
+#[test]
+fn test_transfer_by_non_compliant_holder_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    client.mint(&admins[0], &sender, &1000);
+    registry.set_compliant(&sender, &false);
+
+    let result = client.try_transfer(&sender, &recipient, &100);
+    assert!(result.is_err());
+    assert_eq!(client.balance(&sender), 1000);
+    assert_eq!(client.balance(&recipient), 0);
+}
+
+#[test]
+fn test_transfer_from_non_compliant_sender_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let sender = Address::generate(&env);
+    let spender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    client.mint(&admins[0], &sender, &1000);
+    client.approve(&sender, &spender, &500, &10000);
+    registry.set_compliant(&sender, &false);
+
+    let result = client.try_transfer_from(&spender, &sender, &recipient, &100);
+    assert!(result.is_err());
+    assert_eq!(client.balance(&sender), 1000);
+    assert_eq!(client.balance(&recipient), 0);
+    assert_eq!(client.allowance(&sender, &spender), 500);
+}
+
+#[test]
+fn test_transfer_from_non_compliant_recipient_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let sender = Address::generate(&env);
+    let spender = Address::generate(&env);
+    let blocked = Address::generate(&env);
+    client.mint(&admins[0], &sender, &1000);
+    client.approve(&sender, &spender, &500, &10000);
+    registry.set_compliant(&blocked, &false);
+
+    let result = client.try_transfer_from(&spender, &sender, &blocked, &100);
+    assert!(result.is_err());
+    assert_eq!(client.balance(&sender), 1000);
+    assert_eq!(client.allowance(&sender, &spender), 500);
+}
+
+#[test]
+fn test_mint_to_non_compliant_refused() {
+    let env = Env::default();
+    let (client, _admins, signing_key, _) = setup_user_mint(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let caller = Address::generate(&env);
+    registry.set_compliant(&caller, &false);
+
+    let amount: i128 = 500;
+    let total_payment: i128 = 100;
+    let quote_id = BytesN::from_array(&env, &[0x61; 16]);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+    );
+
+    let result = client.try_user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(result.is_err());
+    assert_eq!(client.balance(&caller), 0);
+    assert_eq!(client.total_supply(), 0);
+    assert_eq!(client.get_nonce(&caller), 0);
+}
+
+#[test]
+fn test_mint_with_token_to_non_compliant_refused() {
+    let env = Env::default();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 500;
+    let total_payment: i128 = 100;
+    let quote_id = BytesN::from_array(&env, &[0x62; 16]);
+
+    let token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    allowlist_payment_token(&client, &admins, &token.address);
+    registry.set_compliant(&caller, &false);
+
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &token.address,
+        &treasury,
+    );
+
+    let result = client.try_user_mint_with_token(
+        &caller,
+        &amount,
+        &token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(result.is_err());
+    assert_eq!(client.balance(&caller), 0);
+    assert_eq!(client.total_supply(), 0);
+    assert_eq!(client.get_nonce(&caller), 0);
+    // The payment never moved: compliance is checked before the transfer.
+    assert_eq!(token.balance(&caller), total_payment);
+    assert_eq!(token.balance(&treasury), 0);
+}
+
+#[test]
+fn test_registry_pause_blocks_token_movement() {
+    let env = Env::default();
+    let (client, admins, signing_key, _) = setup_user_mint(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    client.mint(&admins[0], &sender, &1000);
+    let caller = Address::generate(&env);
+
+    registry.set_paused(&true);
+
+    let transfer = client.try_transfer(&sender, &recipient, &100);
+    assert!(transfer.is_err());
+    assert_eq!(client.balance(&sender), 1000);
+    assert_eq!(client.balance(&recipient), 0);
+
+    let amount: i128 = 500;
+    let total_payment: i128 = 100;
+    let quote_id = BytesN::from_array(&env, &[0x63; 16]);
+    let signature = sign_user_mint(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+    );
+    let mint = client.try_user_mint(
+        &caller,
+        &amount,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+    assert!(mint.is_err());
+    assert_eq!(client.balance(&caller), 0);
+    assert_eq!(client.get_nonce(&caller), 0);
+}
+
+#[test]
+fn test_registry_unreachable_denies_movement() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    client.mint(&admins[0], &sender, &1000);
+
+    // A registry whose read reverts must deny, not approve.
+    registry.set_unreachable(&true);
+    let reverting = client.try_transfer(&sender, &recipient, &100);
+    assert!(reverting.is_err());
+    assert_eq!(client.balance(&sender), 1000);
+
+    // Same outcome for an address that is not a deployed contract at all.
+    registry.set_unreachable(&false);
+    set_compliance_registry(&env, &client, &Address::generate(&env));
+    let absent = client.try_transfer(&sender, &recipient, &100);
+    assert!(absent.is_err());
+    assert_eq!(client.balance(&sender), 1000);
+    assert_eq!(client.balance(&recipient), 0);
+}
+
+#[test]
+fn test_registry_not_configured_denies_movement() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    client.mint(&admins[0], &sender, &1000);
+
+    clear_compliance_registry(&env, &client);
+    assert_eq!(client.get_compliance_registry(), None);
+
+    let result = client.try_transfer(&sender, &recipient, &100);
+    assert!(result.is_err());
+    assert_eq!(client.balance(&sender), 1000);
+    assert_eq!(client.balance(&recipient), 0);
+}
+
+#[test]
+fn test_registry_without_pause_entry_point_still_enforces_compliance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    // The current `compliant-id` exposes only `is_compliant`; a failed pause
+    // probe must not be mistaken for a denial or for approval.
+    let registry_id = env.register(MockLegacyComplianceRegistry, ());
+    let registry = MockLegacyComplianceRegistryClient::new(&env, &registry_id);
+    set_compliance_registry(&env, &client, &registry_id);
+
+    let sender = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    client.mint(&admins[0], &sender, &1000);
+
+    client.transfer(&sender, &recipient, &100);
+    assert_eq!(client.balance(&recipient), 100);
+
+    registry.set_compliant(&recipient, &false);
+    let blocked = client.try_transfer(&sender, &recipient, &100);
+    assert!(blocked.is_err());
+    assert_eq!(client.balance(&recipient), 100);
+}
+
+#[test]
+fn test_min_compliance_level_is_one() {
+    let env = Env::default();
+    let (client, _admins) = create_token(&env);
+    assert_eq!(client.get_min_compliance_level(), 1);
+}
+
+// ============================================================
+// Compliance registry change (security-hardening 14.5)
+//
+// The registry address is configuration, so it changes only through the same
+// M-of-N flow as the payment-token allowlist: one administrator can open a
+// proposal, but nothing moves until the configured threshold approves it.
+// ============================================================
+
+fn register_second_registry<'a>(env: &'a Env) -> MockComplianceRegistryClient<'a> {
+    let registry_id = env.register(MockComplianceRegistry, (true,));
+    MockComplianceRegistryClient::new(env, &registry_id)
+}
+
+#[test]
+fn test_registry_address_change_requires_threshold() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let current = client.get_compliance_registry().unwrap();
+    let new_registry = register_second_registry(&env);
+
+    // One administrator alone cannot change it: the proposer's approval is
+    // recorded, the proposal stays open and the configured address is intact.
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+    assert_eq!(client.get_compliance_registry(), Some(current.clone()));
+    assert_eq!(client.get_compliance_proposal().unwrap().approvals.len(), 1);
+
+    approve_registry_signed(&client, &admins[1]);
+    assert_eq!(client.get_compliance_registry(), Some(current.clone()));
+
+    approve_registry_signed(&client, &admins[2]);
+
+    // Read the events before any other contract call: the test host keeps only
+    // the events of the last invocation.
+    let expected = crate::event::ComplianceRegistryChanged {
+        old_registry: Some(current.clone()),
+        new_registry: new_registry.address.clone(),
+        approvals: vec![
+            &env,
+            admins[0].clone(),
+            admins[1].clone(),
+            admins[2].clone(),
+        ],
+    };
+    let events = env.events().all();
+    assert_eq!(
+        events.events().last().unwrap(),
+        &expected.to_xdr(&env, &client.address)
+    );
+
+    assert_eq!(
+        client.get_compliance_registry(),
+        Some(new_registry.address.clone())
+    );
+    assert!(client.get_compliance_proposal().is_none());
+}
+
+#[test]
+fn test_registry_change_approval_binds_to_the_digest() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let current = client.get_compliance_registry().unwrap();
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+
+    let other_registry = register_second_registry(&env);
+    let wrong = governance::compliance_registry_hash(&env, &other_registry.address);
+    assert!(client
+        .try_approve_compliance_registry(&admins[1], &wrong)
+        .is_err());
+    assert_eq!(client.get_compliance_registry(), Some(current));
+
+    approve_registry_signed(&client, &admins[1]);
+    approve_registry_signed(&client, &admins[2]);
+    assert_eq!(
+        client.get_compliance_registry(),
+        Some(new_registry.address.clone())
+    );
+}
+
+#[test]
+#[should_panic(expected = "not an admin")]
+fn test_registry_change_requires_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _admins) = create_token(&env);
+
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&Address::generate(&env), &new_registry.address);
+}
+
+#[test]
+fn test_registry_change_cancel_only_by_proposer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+
+    assert!(client.try_cancel_compliance_registry(&admins[1]).is_err());
+    client.cancel_compliance_registry(&admins[0]);
+    assert!(client.get_compliance_proposal().is_none());
+    assert_ne!(
+        client.get_compliance_registry(),
+        Some(new_registry.address.clone())
+    );
 }

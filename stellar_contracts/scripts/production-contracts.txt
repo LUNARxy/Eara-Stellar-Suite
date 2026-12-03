@@ -1,0 +1,11 @@
+# Contract packages that production deployment scripts may target.
+#
+# One Cargo package name per line; blank lines and `#` comments are ignored.
+# Adding a name here is a production decision, not a build detail.
+#
+# `simple-token` is intentionally absent: it is a test fixture, not a product
+# token. See contracts/simple-token/README.md for what it would need before any
+# product use. scripts/lib/production-contracts.sh enforces this list, and
+# contracts/simple-token/src/test.rs fails if this file ever lists it.
+lunarxy-token
+compliant-id

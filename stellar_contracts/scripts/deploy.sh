@@ -55,6 +55,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DEPLOYED_DIR="${REPO_ROOT}/deployed"
 WASM_PATH="${REPO_ROOT}/target/wasm32v1-none/release/lunarxy_token.wasm"
+# shellcheck source=lib/secret-safety.sh
+. "${SCRIPT_DIR}/lib/secret-safety.sh"
+# shellcheck source=lib/production-contracts.sh
+. "${SCRIPT_DIR}/lib/production-contracts.sh"
 
 # ---------------------------------------------------------------------------
 # Prerequisite check
@@ -80,6 +84,7 @@ validate_network() {
 # Build the WASM (output goes to stderr)
 # ---------------------------------------------------------------------------
 cmd_build() {
+  require_production_contract "lunarxy-token"
   header "Building lunarxy-token contract"
   (cd "${REPO_ROOT}" && stellar contract build) >&2
   [[ -f "$WASM_PATH" ]] || die "WASM not found at ${WASM_PATH} after build."
@@ -225,6 +230,7 @@ subcmd_deploy() {
   done
 
   [[ -z "$source"    ]] && die "--source is required (stellar keys profile name)"
+  reject_inline_secret "--source" "$source"
   [[ -z "$threshold" ]] && die "--threshold is required (u32)"
 
   # Exactly one of --admins or --admin-keys must be provided
@@ -276,9 +282,13 @@ subcmd_deploy() {
   info "Symbol:     ${symbol}"
 
   # Use --alias so the CLI stores the contract-id; use tee to capture output
-  # without $() to avoid any interactive-mode issues.
+  # without $() to avoid any interactive-mode issues. The capture file lives in
+  # a 700 directory that the EXIT trap removes, so a failure leaves nothing
+  # behind and a predictable /tmp name cannot be pre-created by another user.
   local alias_name="lunarxy-token-${network}"
-  local deploy_out="/tmp/stellar_deploy_$$.txt"
+  local deploy_out capture_dir
+  make_private_dir capture_dir
+  deploy_out="${capture_dir}/deploy-output.txt"
 
   stellar contract deploy \
     --wasm "${WASM_PATH}" \
@@ -295,7 +305,6 @@ subcmd_deploy() {
   # Parse contract ID (C + 55 base32 chars)
   local contract_id
   contract_id=$(grep -E '^C[A-Z2-7]{55}$' "${deploy_out}" | tail -1 || true)
-  rm -f "${deploy_out}"
 
   if [[ -z "$contract_id" ]]; then
     die "Deploy failed: could not determine contract ID from output."
@@ -315,14 +324,13 @@ subcmd_deploy() {
   echo "  # Verify deployment:" >&2
   echo "  ./scripts/deploy.sh info --network ${network}" >&2
   echo >&2
-  echo "  # Set the Ed25519 signer key for user_mint (optional):" >&2
-  echo "  stellar contract invoke \\" >&2
-  echo "    --id ${contract_id} \\" >&2
-  echo "    --source <ADMIN_KEY> \\" >&2
-  echo "    --network ${network} \\" >&2
-  echo "    -- set_signer_key \\" >&2
-  echo "    --admin <ADMIN_ADDRESS> \\" >&2
-  echo "    --signer_key <ED25519_PUBLIC_KEY_HEX>" >&2
+  echo "  # Propose the Ed25519 signer key for user_mint (M-of-N rotation):" >&2
+  echo "  ./scripts/set-signer-key.sh propose --network ${network} \\" >&2
+  echo "    --source <ADMIN_PROFILE> --signer-key <ED25519_PUBLIC_KEY_HEX>" >&2
+  echo >&2
+  echo "  # Then approve from the other admins, wait for the timelock, and execute:" >&2
+  echo "  ./scripts/set-signer-key.sh approve --network ${network} --source <OTHER_ADMIN_PROFILE>" >&2
+  echo "  ./scripts/set-signer-key.sh execute --network ${network} --source <ADMIN_PROFILE>" >&2
 
   # Emit contract ID to stdout for scripting: CONTRACT=$(./deploy.sh deploy ...)
   echo "$contract_id"
@@ -344,6 +352,7 @@ subcmd_upgrade() {
   done
 
   [[ -z "$source" ]] && die "--source is required (stellar keys profile name)"
+  reject_inline_secret "--source" "$source"
   network=$(validate_network "$network")
 
   if [[ -z "$contract_id" ]]; then
@@ -391,22 +400,25 @@ subcmd_upgrade() {
   fi
 
   echo >&2
-  info "The upgrade proposal is now active. Each remaining admin must approve:"
+  info "The upgrade proposal is now active. Each remaining admin must approve"
+  info "the reviewed digest (read it with get_upgrade_proposal_hash):"
   echo >&2
   echo "  stellar contract invoke \\" >&2
   echo "    --id ${contract_id} \\" >&2
-  echo "    --source <OTHER_ADMIN_KEY> \\" >&2
+  echo "    --source <OTHER_ADMIN_PROFILE> \\" >&2
   echo "    --network ${network} \\" >&2
   echo "    -- approve_upgrade \\" >&2
-  echo "    --approver <OTHER_ADMIN_ADDRESS>" >&2
+  echo "    --approver <OTHER_ADMIN_ADDRESS> \\" >&2
+  echo "    --proposal_hash <PROPOSAL_DIGEST_HEX>" >&2
   echo >&2
-  echo "  # After reaching threshold, run handle_upgrade (any admin):" >&2
+  echo "  # After reaching the threshold and the timelock, any admin executes:" >&2
   echo "  stellar contract invoke \\" >&2
   echo "    --id ${contract_id} \\" >&2
-  echo "    --source <ADMIN_KEY> \\" >&2
+  echo "    --source <ADMIN_PROFILE> \\" >&2
   echo "    --network ${network} \\" >&2
-  echo "    -- handle_upgrade \\" >&2
-  echo "    --admin <ADMIN_ADDRESS>" >&2
+  echo "    -- execute_upgrade \\" >&2
+  echo "    --caller <ADMIN_ADDRESS> \\" >&2
+  echo "    --proposal_hash <PROPOSAL_DIGEST_HEX>" >&2
   echo >&2
   info "Check proposal status:"
   echo "  ./scripts/deploy.sh info --network ${network} --contract-id ${contract_id}" >&2
@@ -441,6 +453,7 @@ subcmd_info() {
       source=$(grep '^SOURCE=' "$env_file" | cut -d= -f2 || true)
     fi
   fi
+  reject_inline_secret "--source" "$source"
 
   header "Contract info — ${network}"
 

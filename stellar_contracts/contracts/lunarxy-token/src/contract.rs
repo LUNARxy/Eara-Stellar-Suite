@@ -1,30 +1,137 @@
-use soroban_sdk::{
-    contract, contractimpl, xdr::ToXdr, Address, Bytes, BytesN, Env, IntoVal, String, Symbol, Vec,
-};
+// `#[contractimpl]` generates the client argument types, so the lint for the
+// 9-argument `user_mint_with_token` entry point is raised against the macro
+// expansion and cannot be scoped to that function alone.
+#![allow(clippy::too_many_arguments)]
 
-use crate::admin::{self, extend_instance_ttl, require_admin};
+use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, IntoVal, String, Symbol, Vec};
+
+use crate::admin::{
+    self, check_admin_set_bounds, extend_instance_ttl, read_governance_timelock,
+    read_last_executed_wasm_hash, require_admin,
+};
 use crate::allowance::{read_allowance, spend_allowance, write_allowance};
 use crate::balance::{
     check_not_frozen, decrease_total_supply, increase_total_supply, read_balance, read_frozen,
     read_total_supply, receive_balance, spend_balance,
 };
+use crate::compliance;
 use crate::event;
 use crate::freeze;
+use crate::governance;
 use crate::metadata::{read_decimal, read_name, read_symbol, write_metadata};
+use crate::payment;
+use crate::preimage::{self, MintFunction, MintPreimageV2};
+use crate::recovery;
 use crate::seizure;
+use crate::signer;
 use crate::storage_types::{
-    AdminProposal, DataKey, FreezeProposal, SeizureProposal, ThresholdProposal, UnpauseProposal,
-    UpgradeProposal,
+    AdminProposal, ComplianceRegistryProposal, DataKey, FreezeProposal, PaymentTokenProposal,
+    RecoveryProposal, SeizureProposal, SignerRotationProposal, ThresholdProposal, UnpauseProposal,
+    UpgradeProposal, MAX_SUPPLY, NONCE_BUMP_AMOUNT, NONCE_LIFETIME_THRESHOLD,
 };
 use crate::upgrade;
 
 #[contract]
 pub struct LunarxyToken;
 
+// ABI note (security-hardening 13.1–13.9): this revision removes the
+// administrator `mint` and single-admin `set_signer_key` entry points, adds the
+// `propose/approve/execute/cancel_signer_rotation` family,
+// `execute_upgrade`, and the `propose_recovery_burn` / `propose_sweep` /
+// `approve_recovery` / `execute_recovery` / `cancel_recovery` family with
+// `get_recovery_proposal` and `get_recovery_proposal_hash`. It extends
+// every `get_*_proposal` result with the timelock/committee fields. Upgrade
+// proposals no longer execute when the approval threshold is reached: an
+// administrator must call `execute_upgrade` inside `[execute_after,
+// expires_at]`. The global pause now also blocks `burn`, `burn_from` and
+// `approve`, and all value moves except the recovery actions are refused while
+// paused. The governance console and the contract must be deployed together,
+// and any caller of the removed entry points (`LunarxyAdminService.mint` /
+// `setSignerKey`, `scripts/set-signer-key.sh`) must move to the new flow.
+// The console does not build recovery approvals yet: it needs the new digest
+// kind 9 before it can propose or approve a recovery action.
+//
+// Storage note: `DataKey` only gained variants at the end, so existing
+// balances, nonces and configuration keep their encodings. Proposal structs
+// gained trailing fields, so cancel any active proposal before upgrading a
+// live contract; otherwise its stored bytes will not decode.
+//
+// Compliance note (security-hardening 14.4 / 14.5): this revision adds
+// `get_compliance_registry`, `get_min_compliance_level` and the
+// `propose/approve/cancel_compliance_registry` family. `transfer`,
+// `transfer_from`, `user_mint` and `user_mint_with_token` now consult the
+// stored Compliant-ID registry and deny the action when it is unset, paused,
+// unreachable or reports the address as non-compliant. A live contract
+// upgraded to this revision has no registry yet, so every movement fails
+// closed until the committee executes a registry proposal: deploy the new
+// Compliant-ID, then propose, approve and execute the change before resuming
+// movement.
+
 fn check_nonnegative_amount(amount: i128) {
     if amount < 0 {
         panic!("negative amount is not allowed");
     }
+}
+
+fn check_positive_amount(amount: i128) {
+    check_nonnegative_amount(amount);
+    if amount == 0 {
+        panic!("amount must be positive");
+    }
+}
+
+fn check_positive_total(total_payment: i128) {
+    if total_payment <= 0 {
+        panic!("total payment must be positive");
+    }
+}
+
+fn check_quote_not_expired(env: &Env, expires_at: u64) {
+    if env.ledger().timestamp() > expires_at {
+        panic!("quote expired");
+    }
+}
+
+/// Reject an issuance that would exceed `MAX_SUPPLY` before any side effect.
+fn check_supply_capacity(env: &Env, amount: i128) {
+    let supply = read_total_supply(env);
+    match supply.checked_add(amount) {
+        Some(new_supply) if new_supply <= MAX_SUPPLY => {}
+        _ => panic!("maximum supply exceeded"),
+    }
+}
+
+fn read_network_id(env: &Env) -> BytesN<32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::NetworkId)
+        .unwrap_or_else(|| panic!("network id not configured"))
+}
+
+fn read_nonce(env: &Env, caller: &Address) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Nonce(caller.clone()))
+        .unwrap_or(0u64)
+}
+
+fn write_nonce(env: &Env, caller: &Address, nonce: u64) {
+    let key = DataKey::Nonce(caller.clone());
+    env.storage().persistent().set(&key, &nonce);
+    // The nonce is the replay guard for a signed mint. Keep it alive for the
+    // quote validity window plus the operational window, so an archived and
+    // restored entry can never let a consumed nonce be replayed (decision 42).
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, NONCE_LIFETIME_THRESHOLD, NONCE_BUMP_AMOUNT);
+}
+
+fn read_payment_balance(env: &Env, payment_token: &Address, account: &Address) -> i128 {
+    env.invoke_contract::<i128>(
+        payment_token,
+        &Symbol::new(env, "balance"),
+        Vec::from_array(env, [account.into_val(env)]),
+    )
 }
 
 fn check_not_paused(e: &Env) {
@@ -61,13 +168,8 @@ impl LunarxyToken {
         threshold: u32,
         name: String,
         symbol: String,
+        network_id: BytesN<32>,
     ) {
-        if admins.len() < 3 {
-            panic!("minimum 3 admins required");
-        }
-        if admins.len() > 10 {
-            panic!("maximum 10 admins allowed");
-        }
         if threshold < 1 {
             panic!("threshold must be at least 1");
         }
@@ -76,6 +178,7 @@ impl LunarxyToken {
         }
 
         check_no_duplicate_admins(&admins);
+        check_admin_set_bounds(admins.len());
 
         admin::write_admins(&env, &admins);
         admin::write_threshold(&env, threshold);
@@ -83,6 +186,16 @@ impl LunarxyToken {
         env.storage().instance().set(&DataKey::Paused, &false);
         env.storage().instance().set(&DataKey::Version, &1u32);
         env.storage().instance().set(&DataKey::TotalSupply, &0i128);
+        env.storage()
+            .instance()
+            .set(&DataKey::NetworkId, &network_id);
+        env.storage()
+            .instance()
+            .set(&DataKey::GovernanceEpoch, &1u32);
+
+        // Start the instance clock at the bump amount, so governance and
+        // configuration entries are not immediately close to archival.
+        extend_instance_ttl(&env);
     }
 
     // ============================================================
@@ -123,26 +236,28 @@ impl LunarxyToken {
         env.storage().instance().get(&DataKey::Version).unwrap_or(1)
     }
 
+    /// The network binding stored at construction (SHA-256 of the passphrase).
+    pub fn get_network_id(env: Env) -> BytesN<32> {
+        extend_instance_ttl(&env);
+        read_network_id(&env)
+    }
+
     // ============================================================
     // Token Operations
     // ============================================================
 
-    /// Mint new tokens. Any admin can call this without multi-sig.
-    pub fn mint(env: Env, admin: Address, to: Address, amount: i128) {
-        admin.require_auth();
-        require_admin(&env, &admin);
-        check_nonnegative_amount(amount);
-        extend_instance_ttl(&env);
-
-        receive_balance(&env, &to, amount);
-        increase_total_supply(&env, amount);
-
-        event::mint(&env, &admin, &to, amount);
-    }
+    // There is deliberately no administrator-only mint. `require_admin`
+    // ignores the M-of-N threshold, so exposing it would let one compromised
+    // key inflate supply. Every issuance goes through `user_mint` or
+    // `user_mint_with_token`, both of which enforce `MAX_SUPPLY`.
 
     /// Burn tokens from caller's own balance.
+    ///
+    /// Blocked by the global pause: a burn while paused has to go through the
+    /// M-of-N `propose_recovery_burn` / `execute_recovery` path instead.
     pub fn burn(env: Env, from: Address, amount: i128) {
         from.require_auth();
+        check_not_paused(&env);
         check_nonnegative_amount(amount);
         check_not_frozen(&env, &from);
         extend_instance_ttl(&env);
@@ -153,9 +268,10 @@ impl LunarxyToken {
         event::burn(&env, &from, amount);
     }
 
-    /// Burn tokens from another account using allowance.
+    /// Burn tokens from another account using allowance. Blocked when paused.
     pub fn burn_from(env: Env, spender: Address, from: Address, amount: i128) {
         spender.require_auth();
+        check_not_paused(&env);
         check_nonnegative_amount(amount);
         check_not_frozen(&env, &from);
         extend_instance_ttl(&env);
@@ -168,6 +284,10 @@ impl LunarxyToken {
     }
 
     /// Transfer tokens between accounts. Blocked when paused or accounts frozen.
+    ///
+    /// Both sides must be compliant in the registry stored on this contract
+    /// (security-hardening 14.4): the sender is losing a holder position and the
+    /// recipient is gaining one.
     pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
         from.require_auth();
         check_not_paused(&env);
@@ -175,6 +295,8 @@ impl LunarxyToken {
         check_not_frozen(&env, &from);
         check_not_frozen(&env, &to);
         extend_instance_ttl(&env);
+        compliance::require_compliant(&env, &from);
+        compliance::require_compliant(&env, &to);
 
         spend_balance(&env, &from, amount);
         receive_balance(&env, &to, amount);
@@ -183,6 +305,9 @@ impl LunarxyToken {
     }
 
     /// Transfer tokens using allowance. Blocked when paused or accounts frozen.
+    ///
+    /// Both sides are validated against the compliance registry, exactly as in
+    /// `transfer`.
     pub fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128) {
         spender.require_auth();
         check_not_paused(&env);
@@ -190,6 +315,8 @@ impl LunarxyToken {
         check_not_frozen(&env, &from);
         check_not_frozen(&env, &to);
         extend_instance_ttl(&env);
+        compliance::require_compliant(&env, &from);
+        compliance::require_compliant(&env, &to);
 
         spend_allowance(&env, &from, &spender, amount);
         spend_balance(&env, &from, amount);
@@ -198,7 +325,8 @@ impl LunarxyToken {
         event::transfer(&env, &from, &to, amount);
     }
 
-    /// Approve a spender to use tokens on behalf of the owner.
+    /// Approve a spender to use tokens on behalf of the owner. Blocked when
+    /// paused, so a pause cannot be worked around by pre-authorizing a spender.
     pub fn approve(
         env: Env,
         from: Address,
@@ -207,6 +335,7 @@ impl LunarxyToken {
         expiration_ledger: u32,
     ) {
         from.require_auth();
+        check_not_paused(&env);
         check_nonnegative_amount(amount);
         check_not_frozen(&env, &from);
         extend_instance_ttl(&env);
@@ -236,9 +365,9 @@ impl LunarxyToken {
         admin::propose_unpause(&env, &proposer);
     }
 
-    /// Approve an unpause proposal.
-    pub fn approve_unpause(env: Env, approver: Address) {
-        admin::approve_unpause_proposal(&env, &approver);
+    /// Approve an unpause proposal, bound to the reviewed proposal digest.
+    pub fn approve_unpause(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        admin::approve_unpause_proposal(&env, &approver, &proposal_hash);
     }
 
     /// Cancel an unpause proposal.
@@ -258,6 +387,10 @@ impl LunarxyToken {
     pub fn get_unpause_proposal(env: Env) -> Option<UnpauseProposal> {
         admin::get_unpause_proposal(&env)
     }
+    /// Digest of the active unpause proposal, if any.
+    pub fn get_unpause_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        admin::get_unpause_proposal(&env).map(|_| governance::unpause_proposal_hash(&env))
+    }
 
     // ============================================================
     // Multi-Sig: Upgrade
@@ -268,9 +401,15 @@ impl LunarxyToken {
         upgrade::propose_upgrade(&env, &proposer, &new_wasm_hash);
     }
 
-    /// Approve a pending upgrade proposal.
-    pub fn approve_upgrade(env: Env, approver: Address) {
-        upgrade::approve_upgrade(&env, &approver);
+    /// Approve a pending upgrade proposal, bound to the reviewed proposal digest.
+    pub fn approve_upgrade(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        upgrade::approve_upgrade(&env, &approver, &proposal_hash);
+    }
+
+    /// Execute an approved upgrade inside its `[execute_after, expires_at]`
+    /// window. Revalidates the committee, threshold, digest and preconditions.
+    pub fn execute_upgrade(env: Env, caller: Address, proposal_hash: BytesN<32>) {
+        upgrade::execute_upgrade(&env, &caller, &proposal_hash);
     }
 
     /// Cancel a pending upgrade proposal (only the proposer).
@@ -281,6 +420,22 @@ impl LunarxyToken {
     /// Get the current upgrade proposal, if any.
     pub fn get_upgrade_proposal(env: Env) -> Option<UpgradeProposal> {
         upgrade::get_upgrade_proposal(&env)
+    }
+    /// Digest of the active upgrade proposal, if any.
+    pub fn get_upgrade_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        upgrade::get_upgrade_proposal(&env).map(|p| governance::upgrade_proposal_hash(&env, &p))
+    }
+
+    /// Delay between proposal and execution for upgrades and signer rotations.
+    pub fn get_governance_timelock(env: Env) -> u64 {
+        extend_instance_ttl(&env);
+        read_governance_timelock(&env)
+    }
+
+    /// WASM hash recorded by the most recent successful upgrade, if any.
+    pub fn get_last_executed_wasm_hash(env: Env) -> Option<BytesN<32>> {
+        extend_instance_ttl(&env);
+        read_last_executed_wasm_hash(&env)
     }
 
     /// Called after an upgrade to migrate data if needed.
@@ -295,21 +450,42 @@ impl LunarxyToken {
     // User Mint (signature-based)
     // ============================================================
 
-    /// Set the Ed25519 public key of the trusted signer (backend server).
-    /// Any single admin can call this.
-    pub fn set_signer_key(env: Env, admin: Address, signer_key: BytesN<32>) {
-        admin.require_auth();
-        require_admin(&env, &admin);
-        extend_instance_ttl(&env);
-        env.storage()
-            .instance()
-            .set(&DataKey::SignerKey, &signer_key);
+    /// Propose replacing the Ed25519 public key of the trusted mint signer.
+    /// Requires M-of-N approval and a timelock before it executes.
+    pub fn propose_signer_rotation(env: Env, proposer: Address, new_signer: BytesN<32>) {
+        signer::propose_signer_rotation(&env, &proposer, &new_signer);
+    }
+
+    /// Approve a pending signer rotation, bound to the reviewed digest.
+    pub fn approve_signer_rotation(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        signer::approve_signer_rotation(&env, &approver, &proposal_hash);
+    }
+
+    /// Execute an approved signer rotation inside its window.
+    pub fn execute_signer_rotation(env: Env, caller: Address, proposal_hash: BytesN<32>) {
+        signer::execute_signer_rotation(&env, &caller, &proposal_hash);
+    }
+
+    /// Cancel a pending signer rotation (only the proposer).
+    pub fn cancel_signer_rotation(env: Env, caller: Address) {
+        signer::cancel_signer_rotation(&env, &caller);
+    }
+
+    /// Get the current signer rotation proposal, if any.
+    pub fn get_signer_rotation_proposal(env: Env) -> Option<SignerRotationProposal> {
+        signer::get_signer_rotation_proposal(&env)
+    }
+
+    /// Digest of the active signer rotation proposal, if any.
+    pub fn get_signer_rotation_hash(env: Env) -> Option<BytesN<32>> {
+        signer::get_signer_rotation_proposal(&env)
+            .map(|p| governance::signer_rotation_proposal_hash(&env, &p))
     }
 
     /// Get the configured signer key, if any.
     pub fn get_signer_key(env: Env) -> Option<BytesN<32>> {
         extend_instance_ttl(&env);
-        env.storage().instance().get(&DataKey::SignerKey)
+        signer::read_signer_key(&env)
     }
 
     /// Get the current nonce for a wallet address.
@@ -323,192 +499,140 @@ impl LunarxyToken {
 
     /// Mint tokens to the caller using a backend-issued signature.
     ///
-    /// The backend signs a message containing all parameters plus the contract
-    /// address to prevent cross-contract replay attacks.
-    ///
-    /// Message layout (SHA-256 over the concatenation of):
-    ///   - amount    : 16 bytes little-endian (i128)
-    ///   - price     : 16 bytes little-endian (i128)
-    ///   - nonce     : 8  bytes little-endian (u64)
-    ///   - uid       : 8  bytes little-endian (u64)
-    ///   - contract  : 32 bytes (contract's own address bytes)
+    /// The signed message is the versioned v2 preimage (see
+    /// `crate::preimage`): it binds the caller, this contract, the stored
+    /// network id, this function's tag, `amount`, `total_payment`, `quote_id`,
+    /// `nonce` and `expires_at`, so a signature cannot be replayed outside the
+    /// context it was issued for.
     ///
     /// The `nonce` must equal the caller's current on-chain nonce; it is
-    /// incremented after a successful mint to prevent replay.
+    /// incremented after a successful verification and before any external
+    /// call to prevent replay.
+    #[allow(clippy::too_many_arguments)]
     pub fn user_mint(
         env: Env,
         caller: Address,
         amount: i128,
-        price: i128,
+        total_payment: i128,
+        quote_id: BytesN<16>,
         nonce: u64,
-        uid: u64,
+        expires_at: u64,
         signature: BytesN<64>,
     ) {
         caller.require_auth();
         check_not_paused(&env);
-        check_nonnegative_amount(amount);
+        check_positive_amount(amount);
+        check_positive_total(total_payment);
         check_not_frozen(&env, &caller);
+        // The mint has no recipient parameter: the caller is the address that
+        // receives the new holder position.
+        compliance::require_compliant(&env, &caller);
+        check_supply_capacity(&env, amount);
         extend_instance_ttl(&env);
 
-        // 1. Load signer key (must be configured first).
-        let signer_key: BytesN<32> = env
-            .storage()
-            .instance()
-            .get(&DataKey::SignerKey)
-            .unwrap_or_else(|| panic!("signer key not configured"));
-
-        // 2. Verify nonce (anti-replay per wallet).
-        let stored_nonce: u64 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Nonce(caller.clone()))
-            .unwrap_or(0u64);
+        let signer_key = signer::require_signer_key(&env);
+        let stored_nonce = read_nonce(&env, &caller);
         if nonce != stored_nonce {
             panic!("invalid nonce");
         }
+        check_quote_not_expired(&env, expires_at);
 
-        // 3. Build the message to verify.
-        //    Layout: amount(16) | price(16) | nonce(8) | uid(8) | contract_addr(32)
-        let mut msg_bytes = Bytes::new(&env);
+        let mint = MintPreimageV2 {
+            network_id: read_network_id(&env),
+            contract_id: preimage::address_key(&env, &env.current_contract_address()),
+            caller: preimage::address_key(&env, &caller),
+            function: MintFunction::UserMint,
+            amount,
+            total_payment,
+            quote_id: quote_id.clone(),
+            nonce,
+            expires_at,
+            payment_token: None,
+            treasury: None,
+        };
+        preimage::verify_mint_signature(&env, &signer_key, &mint, &signature);
 
-        // amount — 16 bytes little-endian
-        for b in amount.to_le_bytes() {
-            msg_bytes.push_back(b);
-        }
-        // price — 16 bytes little-endian
-        for b in price.to_le_bytes() {
-            msg_bytes.push_back(b);
-        }
-        // nonce — 8 bytes little-endian
-        for b in nonce.to_le_bytes() {
-            msg_bytes.push_back(b);
-        }
-        // uid — 8 bytes little-endian
-        for b in uid.to_le_bytes() {
-            msg_bytes.push_back(b);
-        }
-        // contract address — serialized via XDR into the message
-        let contract_addr: Address = env.current_contract_address();
-        contract_addr.to_xdr(&env).iter().for_each(|b| {
-            msg_bytes.push_back(b);
-        });
+        // Advance the nonce before any external interaction.
+        write_nonce(&env, &caller, stored_nonce + 1);
 
-        // 4. Hash the message (Ed25519 verify expects the raw 32-byte digest).
-        let message_hash: BytesN<32> = env.crypto().sha256(&msg_bytes).into();
-
-        // 5. Verify Ed25519 signature.
-        env.crypto()
-            .ed25519_verify(&signer_key, &message_hash.into(), &signature);
-
-        // 6. Advance the nonce to prevent replay.
-        env.storage()
-            .persistent()
-            .set(&DataKey::Nonce(caller.clone()), &(stored_nonce + 1));
-
-        // 7. Mint tokens.
         receive_balance(&env, &caller, amount);
         increase_total_supply(&env, amount);
 
-        event::user_mint(&env, &caller, amount, uid, nonce);
+        event::user_mint(&env, &caller, amount, total_payment, &quote_id, nonce);
     }
 
     /// Mint tokens to the caller using a backend-issued signature, paying with
-    /// an external fungible token (any SEP-41 / Stellar Asset Contract).
+    /// an external fungible token (any SEP-41 / Stellar Asset Contract) that is
+    /// on the on-chain payment-token allowlist.
     ///
     /// Before calling this method the caller MUST have called
-    /// `approve(caller, this_contract, payment_amount, expiration_ledger)`
-    /// on the `payment_token` contract so that this contract can pull the funds.
+    /// `approve(caller, this_contract, total_payment, expiration_ledger)` on the
+    /// `payment_token` contract so that this contract can pull the funds.
     ///
-    /// Message layout (SHA-256 over the concatenation of):
-    ///   - amount         : 16 bytes little-endian (i128)
-    ///   - payment_amount : 16 bytes little-endian (i128)
-    ///   - nonce          : 8  bytes little-endian (u64)
-    ///   - uid            : 8  bytes little-endian (u64)
-    ///   - contract       : XDR bytes of this contract's own address
-    ///   - payment_token  : XDR bytes of the payment token contract address
-    ///
-    /// Including `payment_token` and `payment_amount` in the signed message
-    /// prevents the caller from substituting a cheaper token or a lower amount.
+    /// Payment moves directly from the caller to `treasury`; this contract
+    /// never holds purchase payments. The treasury balance is measured before
+    /// and after the transfer and must increase by exactly `total_payment`, so
+    /// a fee-on-transfer, rebasing or otherwise misbehaving token fails the
+    /// mint instead of under- or over-crediting the purchase.
     #[allow(clippy::too_many_arguments)]
     pub fn user_mint_with_token(
         env: Env,
         caller: Address,
         amount: i128,
         payment_token: Address,
-        payment_amount: i128,
+        treasury: Address,
+        total_payment: i128,
+        quote_id: BytesN<16>,
         nonce: u64,
-        uid: u64,
+        expires_at: u64,
         signature: BytesN<64>,
     ) {
         caller.require_auth();
         check_not_paused(&env);
-        check_nonnegative_amount(amount);
-        check_nonnegative_amount(payment_amount);
+        check_positive_amount(amount);
+        check_positive_total(total_payment);
         check_not_frozen(&env, &caller);
+        // The mint has no recipient parameter: the caller is the address that
+        // receives the new holder position.
+        compliance::require_compliant(&env, &caller);
+        check_supply_capacity(&env, amount);
         extend_instance_ttl(&env);
 
-        // 1. Load signer key (must be configured first).
-        let signer_key: BytesN<32> = env
-            .storage()
-            .instance()
-            .get(&DataKey::SignerKey)
-            .unwrap_or_else(|| panic!("signer key not configured"));
+        // The token contract must never accumulate purchase payments.
+        if treasury == env.current_contract_address() {
+            panic!("treasury cannot be the token contract");
+        }
 
-        // 2. Verify nonce (anti-replay per wallet).
-        let stored_nonce: u64 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Nonce(caller.clone()))
-            .unwrap_or(0u64);
+        let signer_key = signer::require_signer_key(&env);
+        let stored_nonce = read_nonce(&env, &caller);
         if nonce != stored_nonce {
             panic!("invalid nonce");
         }
+        check_quote_not_expired(&env, expires_at);
 
-        // 3. Build the message to verify.
-        //    Layout: amount(16) | payment_amount(16) | nonce(8) | uid(8)
-        //            | contract_xdr | payment_token_xdr
-        let mut msg_bytes = Bytes::new(&env);
+        let mint = MintPreimageV2 {
+            network_id: read_network_id(&env),
+            contract_id: preimage::address_key(&env, &env.current_contract_address()),
+            caller: preimage::address_key(&env, &caller),
+            function: MintFunction::UserMintWithToken,
+            amount,
+            total_payment,
+            quote_id: quote_id.clone(),
+            nonce,
+            expires_at,
+            payment_token: Some(preimage::address_key(&env, &payment_token)),
+            treasury: Some(preimage::address_key(&env, &treasury)),
+        };
+        preimage::verify_mint_signature(&env, &signer_key, &mint, &signature);
 
-        // amount — 16 bytes little-endian
-        for b in amount.to_le_bytes() {
-            msg_bytes.push_back(b);
-        }
-        // payment_amount — 16 bytes little-endian
-        for b in payment_amount.to_le_bytes() {
-            msg_bytes.push_back(b);
-        }
-        // nonce — 8 bytes little-endian
-        for b in nonce.to_le_bytes() {
-            msg_bytes.push_back(b);
-        }
-        // uid — 8 bytes little-endian
-        for b in uid.to_le_bytes() {
-            msg_bytes.push_back(b);
-        }
-        // this contract's address — prevents cross-contract replay
-        let contract_addr: Address = env.current_contract_address();
-        contract_addr.to_xdr(&env).iter().for_each(|b| {
-            msg_bytes.push_back(b);
-        });
-        // payment token address — prevents swapping the token after signing
-        payment_token.clone().to_xdr(&env).iter().for_each(|b| {
-            msg_bytes.push_back(b);
-        });
+        // Reject unlisted tokens before touching the payment contract.
+        payment::require_allowed_payment_token(&env, &payment_token);
 
-        // 4. Hash the message.
-        let message_hash: BytesN<32> = env.crypto().sha256(&msg_bytes).into();
+        // Advance the nonce before the external call.
+        write_nonce(&env, &caller, stored_nonce + 1);
 
-        // 5. Verify Ed25519 signature.
-        env.crypto()
-            .ed25519_verify(&signer_key, &message_hash.into(), &signature);
-
-        // 6. Advance the nonce to prevent replay.
-        env.storage()
-            .persistent()
-            .set(&DataKey::Nonce(caller.clone()), &(stored_nonce + 1));
-
-        // 7. Pull payment tokens from the caller into this contract.
-        //    Requires the caller to have pre-approved this contract as spender.
+        // Pay the treasury named in the quote, then require the exact delta.
+        let treasury_before = read_payment_balance(&env, &payment_token, &treasury);
         env.invoke_contract::<()>(
             &payment_token,
             &Symbol::new(&env, "transfer_from"),
@@ -517,13 +641,19 @@ impl LunarxyToken {
                 [
                     env.current_contract_address().into_val(&env),
                     caller.clone().into_val(&env),
-                    env.current_contract_address().into_val(&env),
-                    payment_amount.into_val(&env),
+                    treasury.clone().into_val(&env),
+                    total_payment.into_val(&env),
                 ],
             ),
         );
+        let treasury_after = read_payment_balance(&env, &payment_token, &treasury);
+        let received = treasury_after
+            .checked_sub(treasury_before)
+            .unwrap_or_else(|| panic!("payment balance decreased"));
+        if received != total_payment {
+            panic!("payment amount does not match total payment");
+        }
 
-        // 8. Mint LunarXY tokens to the caller.
         receive_balance(&env, &caller, amount);
         increase_total_supply(&env, amount);
 
@@ -531,11 +661,101 @@ impl LunarxyToken {
             &env,
             &caller,
             amount,
+            total_payment,
             &payment_token,
-            payment_amount,
-            uid,
+            &treasury,
+            &quote_id,
             nonce,
         );
+    }
+
+    // ============================================================
+    // Payment Token Allowlist (M-of-N)
+    // ============================================================
+
+    /// Propose allowing a payment token (multi-sig required).
+    pub fn propose_add_payment_token(env: Env, proposer: Address, token: Address) {
+        payment::propose_add_payment_token(&env, &proposer, &token);
+    }
+
+    /// Propose removing a payment token (multi-sig required).
+    pub fn propose_remove_payment_token(env: Env, proposer: Address, token: Address) {
+        payment::propose_remove_payment_token(&env, &proposer, &token);
+    }
+
+    /// Approve a pending payment-token proposal, bound to the reviewed digest.
+    pub fn approve_payment_token_proposal(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        payment::approve_payment_token_proposal(&env, &approver, &proposal_hash);
+    }
+
+    /// Cancel a pending payment-token proposal (only the proposer).
+    pub fn cancel_payment_token_proposal(env: Env, caller: Address) {
+        payment::cancel_payment_token_proposal(&env, &caller);
+    }
+
+    /// Get the current payment-token proposal, if any.
+    pub fn get_payment_token_proposal(env: Env) -> Option<PaymentTokenProposal> {
+        payment::get_payment_token_proposal(&env)
+    }
+    /// Digest of the active payment-token proposal, if any.
+    pub fn get_payment_token_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        payment::get_payment_token_proposal(&env)
+            .map(|p| governance::payment_token_proposal_hash(&env, &p))
+    }
+
+    /// Get the current payment-token allowlist.
+    pub fn get_payment_tokens(env: Env) -> Vec<Address> {
+        extend_instance_ttl(&env);
+        payment::read_payment_tokens(&env)
+    }
+
+    // ============================================================
+    // Compliance Registry (M-of-N)
+    // ============================================================
+    //
+    // The registry address is what makes `transfer` / `transfer_from` and every
+    // mint fail closed (14.4). Replacing it is therefore as sensitive as the
+    // signer key, and only an M-of-N proposal can do it (14.5): one
+    // administrator can propose, but the change needs the configured threshold
+    // and emits `ComplianceRegistryChanged` with the old and new addresses.
+
+    /// The Compliant-ID registry this token consults, if configured.
+    pub fn get_compliance_registry(env: Env) -> Option<Address> {
+        extend_instance_ttl(&env);
+        compliance::read_registry(&env)
+    }
+
+    /// The compliance level `transfer`, `transfer_from` and the mint paths
+    /// require (`is_compliant(account, level)`).
+    pub fn get_min_compliance_level(env: Env) -> u32 {
+        extend_instance_ttl(&env);
+        compliance::MIN_COMPLIANCE_LEVEL
+    }
+
+    /// Propose replacing the registry address (multi-sig required).
+    pub fn propose_compliance_registry(env: Env, proposer: Address, new_registry: Address) {
+        compliance::propose_registry_change(&env, &proposer, &new_registry);
+    }
+
+    /// Approve a pending registry change, bound to the reviewed digest.
+    pub fn approve_compliance_registry(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        compliance::approve_registry_change(&env, &approver, &proposal_hash);
+    }
+
+    /// Cancel a pending registry change (only the proposer).
+    pub fn cancel_compliance_registry(env: Env, caller: Address) {
+        compliance::cancel_registry_change(&env, &caller);
+    }
+
+    /// Get the current registry change proposal, if any.
+    pub fn get_compliance_proposal(env: Env) -> Option<ComplianceRegistryProposal> {
+        compliance::get_registry_proposal(&env)
+    }
+
+    /// Digest of the active registry change proposal, if any.
+    pub fn get_compliance_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        compliance::get_registry_proposal(&env)
+            .map(|p| governance::compliance_registry_proposal_hash(&env, &p))
     }
 
     // ============================================================
@@ -552,9 +772,9 @@ impl LunarxyToken {
         admin::propose_remove_admin_with_target(&env, &proposer, &admin_to_remove);
     }
 
-    /// Approve a pending admin proposal.
-    pub fn approve_admin_proposal(env: Env, approver: Address) {
-        admin::approve_admin_proposal(&env, &approver);
+    /// Approve a pending admin proposal, bound to the reviewed proposal digest.
+    pub fn approve_admin_proposal(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        admin::approve_admin_proposal(&env, &approver, &proposal_hash);
     }
 
     /// Cancel a pending admin proposal (only the proposer).
@@ -565,6 +785,10 @@ impl LunarxyToken {
     /// Get the current admin proposal, if any.
     pub fn get_admin_proposal(env: Env) -> Option<AdminProposal> {
         admin::get_admin_proposal(&env)
+    }
+    /// Digest of the active admin proposal, if any.
+    pub fn get_admin_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        admin::get_admin_proposal(&env).map(|p| governance::admin_proposal_hash(&env, &p))
     }
 
     /// Get all admins.
@@ -586,9 +810,9 @@ impl LunarxyToken {
         admin::propose_change_threshold(&env, &proposer, new_threshold);
     }
 
-    /// Approve a pending threshold change proposal.
-    pub fn approve_threshold_proposal(env: Env, approver: Address) {
-        admin::approve_threshold_proposal(&env, &approver);
+    /// Approve a pending threshold change proposal, bound to the reviewed digest.
+    pub fn approve_threshold_proposal(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        admin::approve_threshold_proposal(&env, &approver, &proposal_hash);
     }
 
     /// Cancel a pending threshold change proposal (only the proposer).
@@ -599,6 +823,10 @@ impl LunarxyToken {
     /// Get the current threshold proposal, if any.
     pub fn get_threshold_proposal(env: Env) -> Option<ThresholdProposal> {
         admin::get_threshold_proposal(&env)
+    }
+    /// Digest of the active threshold-change proposal, if any.
+    pub fn get_threshold_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        admin::get_threshold_proposal(&env).map(|p| governance::threshold_proposal_hash(&env, &p))
     }
 
     // ============================================================
@@ -616,8 +844,8 @@ impl LunarxyToken {
     }
 
     /// Approve a pending freeze/unfreeze proposal.
-    pub fn approve_freeze_proposal(env: Env, approver: Address) {
-        freeze::approve_freeze_proposal(&env, &approver);
+    pub fn approve_freeze_proposal(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        freeze::approve_freeze_proposal(&env, &approver, &proposal_hash);
     }
 
     /// Cancel a pending freeze/unfreeze proposal (only the proposer).
@@ -635,6 +863,10 @@ impl LunarxyToken {
     pub fn get_freeze_proposal(env: Env) -> Option<FreezeProposal> {
         freeze::get_freeze_proposal(&env)
     }
+    /// Digest of the active freeze/unfreeze proposal, if any.
+    pub fn get_freeze_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        freeze::get_freeze_proposal(&env).map(|p| governance::freeze_proposal_hash(&env, &p))
+    }
 
     // ============================================================
     // Multi-Sig: Seizure (Embargo)
@@ -651,9 +883,9 @@ impl LunarxyToken {
         seizure::propose_seizure(&env, &proposer, &target, &destination, amount);
     }
 
-    /// Approve a pending seizure proposal.
-    pub fn approve_seizure(env: Env, approver: Address) {
-        seizure::approve_seizure(&env, &approver);
+    /// Approve a pending seizure proposal, bound to the reviewed proposal digest.
+    pub fn approve_seizure(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        seizure::approve_seizure(&env, &approver, &proposal_hash);
     }
 
     /// Cancel a pending seizure proposal (only the proposer).
@@ -664,5 +896,56 @@ impl LunarxyToken {
     /// Get the current seizure proposal, if any.
     pub fn get_seizure_proposal(env: Env) -> Option<SeizureProposal> {
         seizure::get_seizure_proposal(&env)
+    }
+    /// Digest of the active seizure proposal, if any.
+    pub fn get_seizure_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        seizure::get_seizure_proposal(&env).map(|p| governance::seizure_proposal_hash(&env, &p))
+    }
+
+    // ============================================================
+    // Multi-Sig: Recovery (burn during pause, sweep residue)
+    // ============================================================
+    //
+    // These are the only value-moving entry points available while the token is
+    // paused. They need the full threshold and an explicit execution call, so
+    // the emergency pause stays immediate while a value move still cannot
+    // happen without the committee.
+
+    /// Propose burning `amount` from `target`'s balance. Available while the
+    /// token is paused.
+    pub fn propose_recovery_burn(env: Env, proposer: Address, target: Address, amount: i128) {
+        recovery::propose_recovery_burn(&env, &proposer, &target, amount);
+    }
+
+    /// Propose sweeping `amount` of this token held by the contract itself to
+    /// `destination`, for residue accidentally sent to the token address.
+    pub fn propose_sweep(env: Env, proposer: Address, destination: Address, amount: i128) {
+        recovery::propose_sweep(&env, &proposer, &destination, amount);
+    }
+
+    /// Approve a pending recovery proposal, bound to the reviewed digest.
+    pub fn approve_recovery(env: Env, approver: Address, proposal_hash: BytesN<32>) {
+        recovery::approve_recovery(&env, &approver, &proposal_hash);
+    }
+
+    /// Execute an approved recovery action. Refused while another recovery
+    /// execution holds the reentrancy guard.
+    pub fn execute_recovery(env: Env, caller: Address, proposal_hash: BytesN<32>) {
+        recovery::execute_recovery(&env, &caller, &proposal_hash);
+    }
+
+    /// Cancel a pending recovery proposal (only the proposer).
+    pub fn cancel_recovery(env: Env, caller: Address) {
+        recovery::cancel_recovery(&env, &caller);
+    }
+
+    /// Get the current recovery proposal, if any.
+    pub fn get_recovery_proposal(env: Env) -> Option<RecoveryProposal> {
+        recovery::get_recovery_proposal(&env)
+    }
+
+    /// Digest of the active recovery proposal, if any.
+    pub fn get_recovery_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        recovery::get_recovery_proposal(&env).map(|p| governance::recovery_proposal_hash(&env, &p))
     }
 }

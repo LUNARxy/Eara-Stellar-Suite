@@ -1,5 +1,9 @@
 use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, String};
 
+// TEST-ONLY fixture. A single admin mints without a supply cap, there are no
+// SEP-41 events, no pause and no compliance check. Do not deploy it as a
+// product token; see ../README.md and scripts/production-contracts.txt.
+
 // ---------------------------------------------------------------------------
 // TTL constants (approx 30-day threshold / 60-day bump)
 // ---------------------------------------------------------------------------

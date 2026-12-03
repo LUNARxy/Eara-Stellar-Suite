@@ -1,11 +1,24 @@
-# Lunarxy-Token Test Suite — Complete Reference
+# Contract test coverage
 
-**Contract:** `lunarxy-token` (Soroban/Soroban SDK)  
-**File:** `contracts/lunarxy-token/src/test.rs`  
-**Total tests:** 77  
-**Tests expecting panic:** 27  
+| Contract | Tests |
+|---|---|
+| `compliant-id` | 56 |
+| `lunarxy-token` | 177 |
+| `simple-token` | 11 |
+| **Total** | **244** |
+
+The counts are the `#[test]` functions in the workspace on 2026-12-03, run with `cargo test` from
+`stellar_contracts/`. Per-scenario traceability for the security work lives in
+`docs/security-test-matrix.md` at the repository root.
 
 ---
+
+> **The detailed catalog below is historical.** It was written against the pre-remediation suite
+> (77 `lunarxy-token` tests) and still names entry points that no longer exist: the administrator
+> `mint`, the single-admin `set_signer_key`, `handle_upgrade`, the legacy V1 mint preimage and the
+> `rand` dev-dependency. Do not use it to verify current behaviour. `cargo test -- --list` and
+> `docs/security-test-matrix.md` are the current sources of truth; the sections below are kept only
+> as a record of the original suite.
 
 ## Summary by Category
 

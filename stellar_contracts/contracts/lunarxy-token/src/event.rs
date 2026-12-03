@@ -3,15 +3,6 @@ use soroban_sdk::{contractevent, Address, BytesN, Env, Vec};
 // --- Token Events ---
 
 #[contractevent(data_format = "single-value")]
-pub struct Mint {
-    #[topic]
-    pub admin: Address,
-    #[topic]
-    pub to: Address,
-    pub amount: i128,
-}
-
-#[contractevent(data_format = "single-value")]
 pub struct Burn {
     #[topic]
     pub from: Address,
@@ -73,6 +64,41 @@ pub struct UpgradeExecuted {
 
 #[contractevent(data_format = "single-value")]
 pub struct UpgradeCancelled {
+    pub cancelled_by: Address,
+}
+
+// --- Signer Rotation Events ---
+
+#[contractevent(data_format = "single-value")]
+pub struct SignerRotationProposed {
+    #[topic]
+    pub proposer: Address,
+    pub new_signer: BytesN<32>,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct SignerRotationApproved {
+    #[topic]
+    pub approver: Address,
+    pub approval_count: u32,
+}
+
+#[contractevent]
+pub struct SignerKeyRotated {
+    pub old_signer: Option<BytesN<32>>,
+    #[topic]
+    pub new_signer: BytesN<32>,
+    pub proposal_id: BytesN<32>,
+    pub approvals: Vec<Address>,
+    pub effective_at: u64,
+    /// WASM hash of the last upgrade that executed on this contract, i.e. the
+    /// code identity under which the rotation was authorized. `None` before
+    /// the first upgrade.
+    pub wasm_hash: Option<BytesN<32>>,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct SignerRotationCancelled {
     pub cancelled_by: Address,
 }
 
@@ -167,7 +193,8 @@ pub struct UserMint {
     #[topic]
     pub caller: Address,
     pub amount: i128,
-    pub uid: u64,
+    pub total_payment: i128,
+    pub quote_id: BytesN<16>,
     pub nonce: u64,
 }
 
@@ -176,10 +203,81 @@ pub struct UserMintWithToken {
     #[topic]
     pub caller: Address,
     pub amount: i128,
+    pub total_payment: i128,
     pub payment_token: Address,
-    pub payment_amount: i128,
-    pub uid: u64,
+    pub treasury: Address,
+    pub quote_id: BytesN<16>,
     pub nonce: u64,
+}
+
+// --- Payment Token Allowlist Events ---
+
+#[contractevent]
+pub struct PaymentTokenProposalCreated {
+    #[topic]
+    pub proposer: Address,
+    #[topic]
+    pub token: Address,
+    pub action: soroban_sdk::String,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct PaymentTokenProposalApproved {
+    #[topic]
+    pub approver: Address,
+    pub approval_count: u32,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct PaymentTokenProposalCancelled {
+    pub cancelled_by: Address,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct PaymentTokenAllowed {
+    #[topic]
+    pub token: Address,
+    pub approvals: Vec<Address>,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct PaymentTokenRemoved {
+    #[topic]
+    pub token: Address,
+    pub approvals: Vec<Address>,
+}
+
+// --- Compliance Registry Events ---
+
+#[contractevent]
+pub struct ComplianceProposalCreated {
+    #[topic]
+    pub proposer: Address,
+    #[topic]
+    pub new_registry: Address,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct ComplianceProposalApproved {
+    #[topic]
+    pub approver: Address,
+    pub approval_count: u32,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct ComplianceProposalCancelled {
+    pub cancelled_by: Address,
+}
+
+/// Emitted when an M-of-N proposal changes the registry the token consults.
+/// The old address is `None` for the first configuration, so an auditor can
+/// tell a first wiring from a replacement.
+#[contractevent]
+pub struct ComplianceRegistryChanged {
+    pub old_registry: Option<Address>,
+    #[topic]
+    pub new_registry: Address,
+    pub approvals: Vec<Address>,
 }
 
 // --- Freeze Events ---
@@ -219,8 +317,40 @@ pub struct FreezeProposalCancelled {
     pub cancelled_by: Address,
 }
 
-// --- Seizure Events ---
+// --- Recovery Events ---
 
+#[contractevent]
+pub struct RecoveryProposalCreated {
+    #[topic]
+    pub proposer: Address,
+    #[topic]
+    pub target: Address,
+    pub kind: soroban_sdk::String,
+    pub amount: i128,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct RecoveryProposalApproved {
+    #[topic]
+    pub approver: Address,
+    pub approval_count: u32,
+}
+
+#[contractevent]
+pub struct RecoveryExecuted {
+    #[topic]
+    pub target: Address,
+    pub kind: soroban_sdk::String,
+    pub amount: i128,
+    pub approvals: Vec<Address>,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct RecoveryProposalCancelled {
+    pub cancelled_by: Address,
+}
+
+// --- Seizure Events ---
 #[contractevent]
 pub struct SeizureProposalCreated {
     #[topic]
@@ -254,15 +384,6 @@ pub struct SeizureProposalCancelled {
 }
 
 // --- Helper publish functions ---
-
-pub fn mint(e: &Env, admin: &Address, to: &Address, amount: i128) {
-    Mint {
-        admin: admin.clone(),
-        to: to.clone(),
-        amount,
-    }
-    .publish(e);
-}
 
 pub fn burn(e: &Env, from: &Address, amount: i128) {
     Burn {
@@ -331,6 +452,50 @@ pub fn upgrade_executed(e: &Env, wasm_hash: &BytesN<32>, approvals: &Vec<Address
 
 pub fn upgrade_cancelled(e: &Env, cancelled_by: &Address) {
     UpgradeCancelled {
+        cancelled_by: cancelled_by.clone(),
+    }
+    .publish(e);
+}
+
+pub fn signer_rotation_proposed(e: &Env, proposer: &Address, new_signer: &BytesN<32>) {
+    SignerRotationProposed {
+        proposer: proposer.clone(),
+        new_signer: new_signer.clone(),
+    }
+    .publish(e);
+}
+
+pub fn signer_rotation_approved(e: &Env, approver: &Address, approval_count: u32) {
+    SignerRotationApproved {
+        approver: approver.clone(),
+        approval_count,
+    }
+    .publish(e);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn signer_key_rotated(
+    e: &Env,
+    old_signer: &Option<BytesN<32>>,
+    new_signer: &BytesN<32>,
+    proposal_id: &BytesN<32>,
+    approvals: &Vec<Address>,
+    effective_at: u64,
+    wasm_hash: &Option<BytesN<32>>,
+) {
+    SignerKeyRotated {
+        old_signer: old_signer.clone(),
+        new_signer: new_signer.clone(),
+        proposal_id: proposal_id.clone(),
+        approvals: approvals.clone(),
+        effective_at,
+        wasm_hash: wasm_hash.clone(),
+    }
+    .publish(e);
+}
+
+pub fn signer_rotation_cancelled(e: &Env, cancelled_by: &Address) {
+    SignerRotationCancelled {
         cancelled_by: cancelled_by.clone(),
     }
     .publish(e);
@@ -429,38 +594,129 @@ pub fn unpause_proposal_cancelled(e: &Env, cancelled_by: &Address) {
     .publish(e);
 }
 
-pub fn user_mint(e: &Env, caller: &Address, amount: i128, uid: u64, nonce: u64) {
+pub fn user_mint(
+    e: &Env,
+    caller: &Address,
+    amount: i128,
+    total_payment: i128,
+    quote_id: &BytesN<16>,
+    nonce: u64,
+) {
     UserMint {
         caller: caller.clone(),
         amount,
-        uid,
+        total_payment,
+        quote_id: quote_id.clone(),
         nonce,
     }
     .publish(e);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn user_mint_with_token(
     e: &Env,
     caller: &Address,
     amount: i128,
+    total_payment: i128,
     payment_token: &Address,
-    payment_amount: i128,
-    uid: u64,
+    treasury: &Address,
+    quote_id: &BytesN<16>,
     nonce: u64,
 ) {
     UserMintWithToken {
         caller: caller.clone(),
         amount,
+        total_payment,
         payment_token: payment_token.clone(),
-        payment_amount,
-        uid,
+        treasury: treasury.clone(),
+        quote_id: quote_id.clone(),
         nonce,
     }
     .publish(e);
 }
 
-// --- Freeze event helpers ---
+// --- Payment token allowlist event helpers ---
 
+pub fn payment_token_proposal_created(e: &Env, proposer: &Address, token: &Address, action: &str) {
+    PaymentTokenProposalCreated {
+        proposer: proposer.clone(),
+        token: token.clone(),
+        action: soroban_sdk::String::from_str(e, action),
+    }
+    .publish(e);
+}
+
+pub fn payment_token_proposal_approved(e: &Env, approver: &Address, approval_count: u32) {
+    PaymentTokenProposalApproved {
+        approver: approver.clone(),
+        approval_count,
+    }
+    .publish(e);
+}
+
+pub fn payment_token_proposal_cancelled(e: &Env, cancelled_by: &Address) {
+    PaymentTokenProposalCancelled {
+        cancelled_by: cancelled_by.clone(),
+    }
+    .publish(e);
+}
+
+pub fn payment_token_allowed(e: &Env, token: &Address, approvals: &Vec<Address>) {
+    PaymentTokenAllowed {
+        token: token.clone(),
+        approvals: approvals.clone(),
+    }
+    .publish(e);
+}
+
+pub fn payment_token_removed(e: &Env, token: &Address, approvals: &Vec<Address>) {
+    PaymentTokenRemoved {
+        token: token.clone(),
+        approvals: approvals.clone(),
+    }
+    .publish(e);
+}
+
+// --- Compliance registry event helpers ---
+
+pub fn compliance_registry_proposal_created(e: &Env, proposer: &Address, new_registry: &Address) {
+    ComplianceProposalCreated {
+        proposer: proposer.clone(),
+        new_registry: new_registry.clone(),
+    }
+    .publish(e);
+}
+
+pub fn compliance_registry_proposal_approved(e: &Env, approver: &Address, approval_count: u32) {
+    ComplianceProposalApproved {
+        approver: approver.clone(),
+        approval_count,
+    }
+    .publish(e);
+}
+
+pub fn compliance_registry_proposal_cancelled(e: &Env, cancelled_by: &Address) {
+    ComplianceProposalCancelled {
+        cancelled_by: cancelled_by.clone(),
+    }
+    .publish(e);
+}
+
+pub fn compliance_registry_changed(
+    e: &Env,
+    old_registry: &Option<Address>,
+    new_registry: &Address,
+    approvals: &Vec<Address>,
+) {
+    ComplianceRegistryChanged {
+        old_registry: old_registry.clone(),
+        new_registry: new_registry.clone(),
+        approvals: approvals.clone(),
+    }
+    .publish(e);
+}
+
+// --- Freeze event helpers ---
 pub fn freeze_proposal_created(e: &Env, proposer: &Address, target: &Address, action: &str) {
     FreezeProposalCreated {
         proposer: proposer.clone(),
@@ -501,8 +757,56 @@ pub fn freeze_proposal_cancelled(e: &Env, cancelled_by: &Address) {
     .publish(e);
 }
 
-// --- Seizure event helpers ---
+// --- Recovery event helpers ---
 
+pub fn recovery_proposal_created(
+    e: &Env,
+    proposer: &Address,
+    target: &Address,
+    kind: &str,
+    amount: i128,
+) {
+    RecoveryProposalCreated {
+        proposer: proposer.clone(),
+        target: target.clone(),
+        kind: soroban_sdk::String::from_str(e, kind),
+        amount,
+    }
+    .publish(e);
+}
+
+pub fn recovery_proposal_approved(e: &Env, approver: &Address, approval_count: u32) {
+    RecoveryProposalApproved {
+        approver: approver.clone(),
+        approval_count,
+    }
+    .publish(e);
+}
+
+pub fn recovery_executed(
+    e: &Env,
+    target: &Address,
+    kind: &str,
+    amount: i128,
+    approvals: &Vec<Address>,
+) {
+    RecoveryExecuted {
+        target: target.clone(),
+        kind: soroban_sdk::String::from_str(e, kind),
+        amount,
+        approvals: approvals.clone(),
+    }
+    .publish(e);
+}
+
+pub fn recovery_proposal_cancelled(e: &Env, cancelled_by: &Address) {
+    RecoveryProposalCancelled {
+        cancelled_by: cancelled_by.clone(),
+    }
+    .publish(e);
+}
+
+// --- Seizure event helpers ---
 pub fn seizure_proposal_created(
     e: &Env,
     proposer: &Address,
