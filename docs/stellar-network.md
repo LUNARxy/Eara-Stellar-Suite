@@ -10,7 +10,7 @@ The implementation is `apitokenStellar/config.py`:
 - `STELLAR_NETWORKS` — the per-network table.
 - `DEFAULT_STELLAR_NETWORK` — the development default (`testnet`).
 - `Settings.resolve_stellar_network()` — the model validator that resolves the row, validates any
-  legacy override and derives the SAC.
+  legacy override (and requires the explicit mainnet RPC and registry) and derives the SAC.
 - `_native_sac_contract_id(passphrase)` — the SAC derivation.
 
 `blockchain/stellar/network.py` reports the same selection to the signing code
@@ -21,22 +21,29 @@ The implementation is `apitokenStellar/config.py`:
 | `STELLAR_NETWORK` | Horizon | Soroban RPC | Passphrase | Compliant-ID registry |
 |---|---|---|---|---|
 | `testnet` | `https://horizon-testnet.stellar.org` | `https://soroban-testnet.stellar.org` | `Test SDF Network ; September 2015` | `CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC` |
-| `mainnet` | `https://horizon.stellar.org` | `https://mainnet.sorobanrpc.com` | `Public Global Stellar Network ; September 2015` | **none** (`None` in the table) |
+| `mainnet` | `https://horizon.stellar.org` | **required** — no default (`STELLAR_RPC_URL`) | `Public Global Stellar Network ; September 2015` | **required** — no default (`COMPLIANT_ID_CONTRACT_ID`) |
 | `futurenet` | `https://horizon-futurenet.stellar.org` | `https://rpc-futurenet.stellar.org` | `Test SDF Future Network ; October 2022` | **none** (`None` in the table) |
 
-A network with no registry is not an error at startup: the selector resolves
-`COMPLIANT_ID_CONTRACT_ID` to the empty string, and the operation that needs the registry fails
-closed instead of writing to another chain's registry. `testnet` is the only row with a registry
-address in the table today.
+`testnet` and `futurenet` keep their defaults: selecting either needs no extra configuration. On
+`futurenet`, which has no registry in the table, the selector resolves `COMPLIANT_ID_CONTRACT_ID` to
+the empty string and the operation that needs the registry fails closed instead of writing to
+another chain's registry.
+
+`mainnet` is different on purpose (D-08). The Stellar Development Foundation runs no public mainnet
+Soroban RPC, and a community endpoint is not an acceptable silent default for real money, so the
+table stores `None` for both the RPC URL and the registry. The operator must supply `STELLAR_RPC_URL`
+and `COMPLIANT_ID_CONTRACT_ID`; the startup checks in §4 reject a mainnet that is missing either,
+pointed at another network's endpoint, or carrying an address that is not a Soroban contract. There
+is no fallback to a community host and no fallback to the testnet registry.
 
 ## 2. What is derived
 
 | Value | Source | Exposed as |
 |---|---|---|
 | Horizon URL | `row["horizon_url"]` | `STELLAR_HORIZON_URL` |
-| Soroban RPC URL | `row["rpc_url"]` | `STELLAR_RPC_URL` |
+| Soroban RPC URL | `row["rpc_url"]`, or the explicit `STELLAR_RPC_URL` when the row has none (`mainnet`) | `STELLAR_RPC_URL` |
 | Passphrase | `row["network_passphrase"]` | `STELLAR_NETWORK_PASSPHRASE` |
-| Compliant-ID registry | `row["compliant_id_contract_id"]` | `COMPLIANT_ID_CONTRACT_ID` |
+| Compliant-ID registry | `row["compliant_id_contract_id"]`, or the explicit `COMPLIANT_ID_CONTRACT_ID` when the row has none (`mainnet`) | `COMPLIANT_ID_CONTRACT_ID` |
 | Native XLM SAC | `Asset.native().contract_id(passphrase)` from `stellar_sdk` | `STELLAR_NATIVE_SAC_CONTRACT_ID` |
 | Effective network name | the normalised selector | `STELLAR_NETWORK` |
 
@@ -49,26 +56,33 @@ The passphrase and the network id (`sha256` of the passphrase, via
 `blockchain/stellar/mint_preimage.network_id_from_passphrase`) also feed the signed mint preimage and
 the deterministic contract-id derivation, so changing the selector changes what a signature means.
 
-## 3. Legacy overrides are validated, never used
+## 3. Overrides: validated on defaulted networks, required on mainnet
 
-Four settings predate the selector and are still *accepted* so an older `.env` does not break:
+Four settings predate the selector. On a network whose table row has a value, they are still
+*accepted* so an older `.env` does not break, but only when they match; on `mainnet`, where the table
+has no RPC or registry, they are the required input.
 
-| Setting | Accepted only when it equals |
-|---|---|
-| `STELLAR_HORIZON_URL` | the selected row's `horizon_url` |
-| `STELLAR_RPC_URL` | the selected row's `rpc_url` |
-| `STELLAR_NETWORK_PASSPHRASE` | the selected row's `network_passphrase` |
-| `COMPLIANT_ID_CONTRACT_ID` | the selected row's `compliant_id_contract_id` |
+| Setting | On a row with a table value | On `mainnet` (no table value) |
+|---|---|---|
+| `STELLAR_HORIZON_URL` | must equal the row's `horizon_url` | must equal `https://horizon.stellar.org` |
+| `STELLAR_RPC_URL` | must equal the row's `rpc_url` | **required**; must be an `http(s)://` URL and must not be another network's RPC |
+| `STELLAR_NETWORK_PASSPHRASE` | must equal the row's `network_passphrase` | must equal the mainnet passphrase |
+| `COMPLIANT_ID_CONTRACT_ID` | must equal the row's `compliant_id_contract_id` | **required**; must be a valid `C...` contract address and must not be another network's registry |
 
 Rules enforced by `resolve_stellar_network()`:
 
-- An empty value or an unset value counts as absent (`None` or `""` is skipped).
+- An empty value or an unset value counts as absent (`None` or `""` is skipped) — except on
+  `mainnet`, where an absent `STELLAR_RPC_URL` or `COMPLIANT_ID_CONTRACT_ID` is an error.
 - A value that differs from the selected row fails startup with
   `… conflicts with STELLAR_NETWORK=<name>; derive it from the selector instead of setting it`,
   naming the field (`STELLAR_HORIZON_URL`, `STELLAR_RPC_URL`, `STELLAR_NETWORK_PASSPHRASE` or
   `COMPLIANT_ID_CONTRACT_ID`).
-- The effective value is always the table row, never the override. Overrides exist for
-  compatibility, not as a second source of truth.
+- A value supplied for a network whose row has no value and which is not `mainnet` fails startup
+  (`… cannot be set when STELLAR_NETWORK=<name>: the selector defines no value for it on that
+  network`).
+- Every problem found is reported in one startup error, so a half-configured mainnet names both
+  missing values at once instead of failing one at a time.
+- On a defaulted network the effective value is always the table row, never the override.
 
 `STELLAR_NATIVE_SAC_CONTRACT_ID` is derived at startup and must never be set in the environment.
 
@@ -80,30 +94,38 @@ Rules enforced by `resolve_stellar_network()`:
 | `STELLAR_NETWORK` unset, `ENVIRONMENT=production` | Fails at import: `STELLAR_NETWORK must be set explicitly in production`. |
 | `STELLAR_NETWORK` set to an unknown value | Fails at import: `STELLAR_NETWORK must be one of futurenet, mainnet, testnet`. |
 | Selector and a legacy override disagree | Fails at import, naming the conflicting setting. |
+| `STELLAR_NETWORK=mainnet` without `STELLAR_RPC_URL` | Fails at import: `STELLAR_RPC_URL is required when STELLAR_NETWORK=mainnet: no public Soroban RPC is configured by default.` |
+| `STELLAR_NETWORK=mainnet` without `COMPLIANT_ID_CONTRACT_ID` | Fails at import: `COMPLIANT_ID_CONTRACT_ID is required when STELLAR_NETWORK=mainnet: deploy the Compliant-ID registry on mainnet and set its C... address.` |
+| `STELLAR_NETWORK=mainnet` with a registry that is not a contract | Fails at import: `COMPLIANT_ID_CONTRACT_ID must be a Soroban contract address (C..., 56 characters)`. |
+| `STELLAR_NETWORK=mainnet` with the testnet RPC or the testnet registry | Fails at import: `STELLAR_RPC_URL is the testnet Soroban RPC endpoint; mainnet needs its own RPC` (same for the registry). |
+| `STELLAR_NETWORK=mainnet` with an RPC URL that has no `http(s)://` scheme | Fails at import: `STELLAR_RPC_URL must be an http:// or https:// URL when STELLAR_NETWORK=mainnet`. |
 
 The value is normalised (`strip().lower()`) before lookup, so `TESTNET` selects `testnet`.
 
 Because `settings = Settings()` runs at import time in `config.py`, a bad network configuration
-stops the container before the application object exists. There is no partially configured state.
+stops the container before the application object exists. There is no partially configured state,
+including no mainnet process that starts and later discovers it has no registry.
 
-## 5. Mainnet: read this before pointing anything at it
+## 5. Mainnet is fail-closed, not ready
 
-`mainnet` is in the table so the selector can name every network the code knows, but it is **not a
-supported deployment target yet**:
+`mainnet` is in the table so the selector can name every network the code knows. As of D-08 the
+backend refuses to start on it without an explicit, coherent configuration, but that is a guard rail,
+not a launch approval:
 
-- **The Soroban RPC endpoint is a community service** (`https://mainnet.sorobanrpc.com`). The Stellar
-  Development Foundation does not run a public mainnet Soroban RPC. Availability, rate limits and
-  data retention are outside this project's control, and the endpoint can change without notice.
-  Treat it as a third party: verify it, pin it deliberately, and do not assume an SLA. A
-  production deployment should use an RPC provider it has a relationship with, which means the
-  table row changes — not an ad-hoc environment override.
-- **There is no Compliant-ID registry on mainnet** (`compliant_id_contract_id` is `None`). Any
-  operation that needs the registry fails closed until one is deployed and added to the table.
+- **The RPC must be named by the operator.** `STELLAR_RPC_URL` is required and must be an `http(s)`
+  endpoint that is not the testnet or futurenet RPC. A production deployment should use an RPC
+  provider it has a relationship with and pin that URL deliberately; there is no default and no
+  community fallback.
+- **The registry must exist first.** `COMPLIANT_ID_CONTRACT_ID` is required, must be a valid `C...`
+  contract address and must not be the testnet registry. Deploying a mainnet Compliant-ID registry
+  with its own committee, and registering the platform issuer through the timelocked M-of-N flow,
+  remains a deployment prerequisite outside this repository.
 - **The frontends carry their own build-time passphrase** (`VUE_APP_STELLAR_NETWORK_PASSPHRASE` in
-  each `.env*` file). Switching the backend does not switch the apps; both must be rebuilt with the
-  matching value.
+  each `.env*` file) and their own `VUE_APP_COMPLIANT_ID_CONTRACT_ADDRESS`. Switching the backend
+  does not switch the apps; both must be rebuilt with the matching values.
 
-Until those three points are resolved, `testnet` is the only end-to-end target.
+Until those points are completed and the testnet rehearsal (D-07) has run, `testnet` remains the only
+end-to-end target. Do not describe mainnet as supported because the startup checks pass.
 
 ## 6. What the selector does not cover
 
@@ -132,7 +154,8 @@ cd apitokenStellar
 uv run pytest tests/test_network_config.py
 ```
 
-`tests/test_network_config.py` covers the four `stellar-network-config` scenarios:
+`tests/test_network_config.py` covers the four `stellar-network-config` scenarios and the D-08
+fail-closed checks:
 
 | Test | Scenario |
 |---|---|
@@ -141,5 +164,14 @@ uv run pytest tests/test_network_config.py
 | `test_mixed_network_startup_fails` (parametrised over the four legacy settings) | SNC-03 — mixed values fail startup |
 | `test_missing_or_unknown_network_fails` | SNC-04 — missing or unknown network fails |
 | `test_matching_legacy_values_are_accepted` | A matching legacy set is tolerated (compatibility, not a source of truth) |
+| `test_testnet_still_starts_with_no_extra_configuration` | testnet keeps its defaults (D-08 applies to mainnet only) |
+| `test_mainnet_has_no_default_rpc_or_registry` | no community RPC or testnet registry is baked in; bare `mainnet` fails |
+| `test_mainnet_requires_an_explicit_rpc` | mainnet without `STELLAR_RPC_URL` fails, naming the variable |
+| `test_mainnet_requires_an_explicit_registry` | mainnet without `COMPLIANT_ID_CONTRACT_ID` fails, naming the variable |
+| `test_mainnet_starts_with_an_explicit_rpc_and_registry` | mainnet starts only with both values |
+| `test_mainnet_rejects_a_registry_that_is_not_a_contract` | `C...` validation (garbage, short, account address) |
+| `test_mainnet_rejects_an_invalid_rpc_url` | the RPC must be an `http(s)://` URL |
+| `test_mainnet_rejects_another_networks_endpoint_or_registry` | the testnet RPC or registry is refused on mainnet |
+| `test_derived_mainnet_values_are_consistent` | mainnet passphrase, Horizon and SAC all agree |
 
 Run the whole backend suite with `uv run pytest` from `apitokenStellar/`.

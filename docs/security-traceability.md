@@ -2,10 +2,11 @@
 
 OpenSpec change: `security-hardening` (task 15.5)
 Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
-`make verify` (15.2) was last re-run on 2026-12-03, after the D-12 residual closure (console
-migration plus the kind-5 digest parity test), and passed (see "Verification gates"). That run
-re-executed every suite, so it also covers the D-09, D-05, D-04 and D-02 closures, whose earlier runs
-had only re-executed their own suites.
+`make verify` (15.2) was last re-run on 2026-12-03, after the D-08 startup hardening (mainnet
+fails closed without an explicit RPC and registry), and passed (see "Verification gates"). That run
+re-executed every suite, so it also covers the D-12 residual closure, the console migration plus the
+kind-5 digest parity test, and the D-09, D-05, D-04 and D-02 closures, whose earlier runs had only
+re-executed their own suites.
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -58,11 +59,11 @@ run; D-07 records it.
 | 18 | Payments go to treasury; residue only through M-of-N sweep | signed-mint-quote: payments settle in the treasury; token-governance: sweep is a governed recovery | 3.5, 3.6, 13.9 | implemented | lunarxy-token `test_payment_routed_to_treasury`, `test_treasury_balance_delta_exact`, `test_sweep_residue_executes_with_threshold_and_event`, `test_recovery_before_the_timelock_is_refused`, `test_expired_recovery_is_refused_and_can_be_replaced`; SMQ-12...SMQ-16 | — (D-10 resolved) |
 | 19 | Compliant-ID governance | compliance-registry: the registry is governed by M-of-N administrators | 14.1 | implemented | compliant-id `test_single_admin_cannot_change_registry`, `test_admin_change_timelocked_and_emitted`, `test_lost_administrator_recovery`, `test_issuer_change_adds_after_threshold_and_emits`, `test_issuer_change_requires_threshold`, `test_issuer_change_timelocked`, `test_issuer_change_stale_committee_rejected`, `test_issuer_change_revalidated_at_execution`; CR-04...CR-06, CR-18...CR-20 | — (D-12 resolved) |
 | 20 | Issuer- and epoch-scoped certificates | compliance-registry: certificates are scoped to issuer and epoch | 14.2, 14.3 | implemented | compliant-id `test_removed_issuer_certificate_ignored`, `test_epoch_advance_invalidates_certificates`; CR-07, CR-08 | — |
-| 21 | On-chain compliance is authoritative | compliance-registry: on-chain compliance is authoritative and fails closed; country participates | 3.7, 6.6, 14.4 | implemented | `tests/test_compliance.py` (6), `tests/test_signing.py::test_compliance_lookup_failure_returns_503`, lunarxy-token `test_registry_unreachable_denies_movement`; CR-09...CR-12, SMQ-21, SMQ-22 | D-08 |
+| 21 | On-chain compliance is authoritative | compliance-registry: on-chain compliance is authoritative and fails closed; country participates | 3.7, 6.6, 14.4 | implemented | `tests/test_compliance.py` (6), `tests/test_signing.py::test_compliance_lookup_failure_returns_503`, lunarxy-token `test_registry_unreachable_denies_movement`; CR-09...CR-12, SMQ-21, SMQ-22 | D-08 (mitigated: startup fails closed; the mainnet registry deployment is still a prerequisite) |
 | 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`, `test_registry_change_executes_once_and_requires_an_admin`, `test_registry_change_expires`, `test_registry_change_stale_committee_rejected`, `test_registry_change_revalidates_the_target_at_execution`, `test_burn_by_non_compliant_holder_refused`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`; CR-13...CR-17 | — (D-10 resolved) |
 | 23 | Financial idempotency | financial-ledger: every financial command carries an idempotency key; quota is reserved conditionally | 4.5, 5.3-5.5 | implemented | `tests/test_idempotency.py` (8), `tests/test_quota.py` (5), `tests/test_distributions.py` (5); FL-07...FL-13, PL-11 | — |
 | 24 | Alembic repaired with a baseline | deployment-security: schema changes run as versioned migrations before the API starts | 2.1-2.5 | implemented | `apitokenStellar/alembic/env.py`, `alembic/versions/` (14 revisions, baseline `64669b809089`), `api/v1/db_revision.py`, `main.py:59`, `docker/mysql/init/01-database-users.sh`; DS-11...DS-14 | — |
-| 25 | One network selector | stellar-network-config: one selector derives every network-dependent value | 12.3, 3.6 | implemented | `apitokenStellar/config.py:32-56`, `tests/test_network_config.py` (5); SNC-01...SNC-04 | D-08 |
+| 25 | One network selector | stellar-network-config: one selector derives every network-dependent value | 12.3, 3.6 | implemented | `apitokenStellar/config.py:40-67`, `tests/test_network_config.py` (20, including the D-08 mainnet checks); SNC-01...SNC-04 | D-08 (mitigated: mainnet refuses to start without an explicit RPC and registry) |
 | 26 | Scoped project administrators | access-control: administrative authority is global or explicitly scoped | 9.1, 9.2 | implemented | `tests/test_access_control.py` (17); AC-01...AC-06 | — |
 | 27 | Client quote-binding validation | signed-mint-quote: the client validates the quote before signing; governance-console: re-read before signing | 10.5, 12.4 | partially_implemented | `superWebStellar/src/services/stellar/purchaseAuthorization.ts` (`assertSignatureMatchesOrder`, called from `PaymentView.vue:565-571`) and `superWebStellar/tests/purchaseAuthorization.test.ts` (SMQ-17); `superWebAdminStellar/tests/governanceGuard.test.ts` (console re-read and hash binding); backend refuses a substituted treasury or token (`tests/test_signing.py:623,643`) | SMQ-18 typed confirmation (D-13 resolved) |
 | 28 | Await on-chain confirmation | purchase-lifecycle: confirmation requires both on-chain and backend evidence | 4.6, 4.7 | implemented | `tests/test_receipts.py::test_successful_confirmation_credits_once`, `::test_success_without_a_consumed_quote_stays_uncredited`, `::test_on_chain_failure_marks_the_order_failed`; PL-15...PL-17 | test gap for PL-14 (manual) |
@@ -91,10 +92,12 @@ run; D-07 records it.
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
 **Counts:** 51 decisions — 49 `implemented`, 2 `partially_implemented` (15, 27),
-0 `deferred`, 0 `blocked`. Four deviations remain open (D-03, D-06…D-08); D-01, D-02,
+0 `deferred`, 0 `blocked`. Four deviations remain open (D-03, D-06, D-07, D-08); D-01, D-02,
 D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are kept below as resolved history and are not counted. D-06 is
 mitigated in the compose configuration and documented, but it is still counted because at-rest
-encryption remains a host/collector requirement rather than a repository control. No decision is
+encryption remains a host/collector requirement rather than a repository control. D-08 is mitigated
+in code (mainnet fails closed at startup) and still counted because no mainnet registry or reviewed
+RPC endpoint has been deployed. No decision is
 marked `blocked` because none of the 51 depends on the 15.3 rehearsal for its implementation: every
 one has contract, unit or integration evidence in the tree. The rehearsal is the system-level
 acceptance gate, and its absence is recorded as D-07.
@@ -103,9 +106,11 @@ acceptance gate, and its absence is recorded as D-07.
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
 planned follow-up. Line numbers are from the files at the time of this appendix. Four are open
-(D-03, D-06…D-08); D-01, D-02, D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are retained below as
-resolved history and are excluded from that count. D-06 has been reduced to its host-side remainder
-but stays open until that remainder is a verified deployment control, not a checklist item.
+(D-03, D-06, D-07, D-08); D-01, D-02, D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are retained below
+as resolved history and are excluded from that count. D-06 has been reduced to its host-side
+remainder but stays open until that remainder is a verified deployment control, not a checklist item.
+D-08 is mitigated in code — a mainnet process cannot start without an explicit RPC and registry — but
+stays open until those deployments exist and are reviewed.
 
 ### D-01 — Custodial delivery to the investor wallet is not implemented
 
@@ -265,15 +270,48 @@ but stays open until that remainder is a verified deployment control, not a chec
   behaviour (deploy, bind, KYC, fiat and crypto purchase, governance, pause) is currently backed by
   unit and integration tests only.
 
-### D-08 — Mainnet uses a community RPC and has no Compliant-ID registry
+### D-08 — Mainnet had a community RPC default and no Compliant-ID registry
 
-- **Decisions:** 21, 22, 25. **Status:** recorded limitation.
-- **Evidence:** `apitokenStellar/config.py:41-49`: `rpc_url` is `https://mainnet.sorobanrpc.com`
-  ("SDF does not run a public Soroban RPC for mainnet") and `compliant_id_contract_id` is `None`.
-  `docs/stellar-network.md` states the same.
-- **Impact:** selecting mainnet today yields a network with no registry in the table, so every
-  operation that needs compliance fails closed. Mainnet is not a supported deployment target yet; a
-  production rollout needs its own registry deployment and a reviewed RPC choice.
+- **Decisions:** 21, 22, 25. **Status:** mitigated in code (fail-closed); the mainnet deployments are
+  still prerequisites, so this entry stays open.
+- **Was:** `apitokenStellar/config.py` held `rpc_url = "https://mainnet.sorobanrpc.com"` for mainnet
+  ("SDF does not run a public Soroban RPC for mainnet") and `compliant_id_contract_id = None`.
+  Selecting mainnet therefore started successfully against a third-party endpoint the project does
+  not control, with no registry: every compliance operation failed later, at request time.
+- **Now:** the mainnet row has **no** RPC or registry value. `Settings.resolve_stellar_network()`
+  requires `STELLAR_RPC_URL` and `COMPLIANT_ID_CONTRACT_ID` whenever `STELLAR_NETWORK=mainnet` and
+  refuses to start when either is missing, when the RPC is not an `http(s)://` URL, when the registry
+  is not a valid `C...` contract address, or when either is the testnet/futurenet value. All problems
+  are reported together, for example:
+  - `STELLAR_RPC_URL is required when STELLAR_NETWORK=mainnet: no public Soroban RPC is configured by default. Set it to the mainnet RPC endpoint you have chosen and verified.`
+  - `COMPLIANT_ID_CONTRACT_ID is required when STELLAR_NETWORK=mainnet: deploy the Compliant-ID registry on mainnet and set its C... address. The backend does not start on mainnet without a registry.`
+  - `COMPLIANT_ID_CONTRACT_ID is the testnet registry; deploy a mainnet registry and use its own address`
+  - `STELLAR_RPC_URL is the testnet Soroban RPC endpoint; mainnet needs its own RPC`
+
+  There is no fallback: no community host is baked into the table or the code, and a mainnet process
+  never borrows the testnet registry. `testnet` and `futurenet` keep their defaults and still start
+  with no extra configuration.
+- **Evidence:** `apitokenStellar/config.py` (`STELLAR_NETWORKS["mainnet"]`,
+  `Settings.resolve_stellar_network`), `tests/test_network_config.py`:
+  `test_mainnet_has_no_default_rpc_or_registry` (asserts the row values are `None` and that
+  `config.py` contains no community host), `test_mainnet_requires_an_explicit_rpc`,
+  `test_mainnet_requires_an_explicit_registry`,
+  `test_mainnet_starts_with_an_explicit_rpc_and_registry`,
+  `test_mainnet_rejects_a_registry_that_is_not_a_contract`,
+  `test_mainnet_rejects_an_invalid_rpc_url`,
+  `test_mainnet_rejects_another_networks_endpoint_or_registry`,
+  `test_derived_mainnet_values_are_consistent`,
+  `test_testnet_still_starts_with_no_extra_configuration`, plus the existing SNC-01…SNC-04 tests.
+  `docs/stellar-network.md` §1, §3, §4 and §5, `docs/environments.md`,
+  `apitokenStellar/.env.example`.
+- **Impact, still open:** this is a guard rail, not mainnet readiness. A mainnet Compliant-ID registry
+  with its own committee and a registered platform issuer must be deployed before the backend can be
+  pointed at mainnet; the RPC endpoint must be chosen from a provider the project has a relationship
+  with; both frontends must be rebuilt with the matching
+  `VUE_APP_STELLAR_NETWORK_PASSPHRASE`/`VUE_APP_COMPLIANT_ID_CONTRACT_ADDRESS`; and the end-to-end
+  rehearsal (D-07) has not run. Until then, a passing startup check only proves the configuration is
+  coherent, not that mainnet works.
+
 
 ### D-09 — (resolved 2026-12-03) Signer-key curve validation was backend-only
 
@@ -481,21 +519,28 @@ a green suite for proof.
 
 | Gate | State | Consequence |
 |---|---|---|
-| 15.2 full regression (`make verify`) | passed 2026-12-03 after the D-12 residual closure: contracts 270 (67 `compliant-id` + 192 `lunarxy-token` + 11 `simple-token`), backend 517 passed / 1 skipped, admin 219, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
+| 15.2 full regression (`make verify`) | passed 2026-12-03 after the D-08 startup hardening: contracts 280 (67 `compliant-id` + 202 `lunarxy-token` + 11 `simple-token`), backend 529 passed / 1 skipped, admin 228, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
 | 15.3 testnet rehearsal | blocked (D-07) | The end-to-end path has never run against a real network; system-level acceptance is pending. |
 | 15.4 pre-mainnet key rotation | complete, not executed by design | `docs/pre-mainnet-key-rotation.md` inventories every exposed credential and no rotation was performed; mainnet launch is gated on running it. |
 
-The row above is the full `make verify` run after the D-12 residual closure, so it includes D-09 and
-D-02: the contract suite reports 67 / 192 / 11 = 270, and the six D-09 tests are the evidence named
-in row 5 and TG-05. The D-02 closure added 18 backend tests (15 in `tests/test_rate_limit_redis.py`
-and 3 production-store checks in `tests/test_config_startup.py`), which is the 496 -> 514 difference;
-the D-12 closure adds three backend tests (two in `tests/test_kyc_compliance.py`, one in
-`tests/test_compliance_issuer_grants.py`), which is the 514 -> 517 difference, and ten compliant-id
-tests, which is the 56 -> 66 difference. The residual closure adds the kind-5 digest parity test,
-`test_issuer_digest_matches_the_console_golden_vectors` (66 -> 67), and records the 23 console tests
-in `superWebAdminStellar/tests/compliantIdGovernance.test.ts` that accompany the migrated
-`CompliantIdAdminGovernance` panel (admin 196 -> 219). It changed no LunarXY contract or investor
-app file, so lunarxy-token (192) and investor (154) are unchanged. The WASM size in the "Why a
+The row above is the full `make verify` run after the D-08 startup hardening, so it includes D-12,
+D-09, D-02 and the D-10 closures. D-08 added 12 backend tests in `tests/test_network_config.py`
+(8 -> 20), which is the 517 -> 529 difference; it changed no contract, admin or investor file, so the
+other suites are unaffected by it.
+
+The contract and admin counts are higher than the D-12 recording (270 -> 280 and 219 -> 228) because
+the D-10 work landed after that run: commits `9a2ffbe` and `6537618` added ten `lunarxy-token` tests
+(192 -> 202) and nine console tests (admin 219 -> 228). Those counts were already in the tree before
+D-08 and are not caused by it.
+
+The earlier accounting still holds: the D-02 closure added 18 backend tests (15 in
+`tests/test_rate_limit_redis.py` and 3 production-store checks in `tests/test_config_startup.py`),
+which was the 496 -> 514 difference; the D-12 closure added three backend tests (two in
+`tests/test_kyc_compliance.py`, one in `tests/test_compliance_issuer_grants.py`), which was the
+514 -> 517 difference, and ten compliant-id tests, which was the 56 -> 66 difference. The residual
+closure added the kind-5 digest parity test, `test_issuer_digest_matches_the_console_golden_vectors`
+(66 -> 67), and the 23 console tests in `superWebAdminStellar/tests/compliantIdGovernance.test.ts`
+that accompany the migrated `CompliantIdAdminGovernance` panel. The WASM size in the "Why a
 dependency" bullet of the D-09 entry is from `stellar contract build` in `contracts/lunarxy-token`
 before and after that change.
 

@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlparse
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,9 +27,17 @@ DEVELOPMENT_CORS_ORIGINS = [
 #
 # Contract addresses are part of the table on purpose. The global registry is
 # deployed per network, so it is a property of the network, not a free-form
-# override. `None` means "no registry deployed on this network yet"; selecting
-# that network fails closed at the operation that needs it instead of silently
-# writing to another chain's registry.
+# override. `None` means the selector has no value for that network: `mainnet`
+# requires an explicit registry at startup, and `futurenet` fails closed at the
+# operation that needs it instead of silently writing to another chain's
+# registry.
+#
+# `mainnet` is the one row with no defaults for the Soroban RPC and the
+# registry. SDF runs no public mainnet Soroban RPC, and a community endpoint is
+# not an acceptable silent default for real money, so both values must come
+# from `STELLAR_RPC_URL` and `COMPLIANT_ID_CONTRACT_ID` (D-08). The selector
+# refuses to start on mainnet when either is missing or does not belong to
+# mainnet; there is no fallback to testnet values or to a third-party endpoint.
 STELLAR_NETWORKS: Dict[str, Dict[str, Any]] = {
     "testnet": {
         "horizon_url": "https://horizon-testnet.stellar.org",
@@ -40,10 +49,9 @@ STELLAR_NETWORKS: Dict[str, Dict[str, Any]] = {
     },
     "mainnet": {
         "horizon_url": "https://horizon.stellar.org",
-        # SDF does not run a public Soroban RPC for mainnet; this is the
-        # community endpoint the ecosystem documents. Mainnet is not a
-        # supported deployment target yet and has no registry in the table.
-        "rpc_url": "https://mainnet.sorobanrpc.com",
+        # Deliberately no default: the operator must name the RPC they chose
+        # and verified, and the registry deployed for mainnet.
+        "rpc_url": None,
         "network_passphrase": "Public Global Stellar Network ; September 2015",
         "compliant_id_contract_id": None,
     },
@@ -58,6 +66,25 @@ STELLAR_NETWORKS: Dict[str, Dict[str, Any]] = {
 # Development keeps a safe default so a checkout starts without extra setup.
 # Production must name its network explicitly; the validator below enforces it.
 DEFAULT_STELLAR_NETWORK = "testnet"
+
+
+def _clean_setting(value: Any) -> Optional[str]:
+    """Normalise an optional string setting; blank counts as absent."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _is_http_url(value: str) -> bool:
+    parsed = urlparse(value)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _is_contract_address(value: str) -> bool:
+    from stellar_sdk import StrKey
+
+    return StrKey.is_valid_contract(value)
 
 
 def _native_sac_contract_id(passphrase: str) -> str:
@@ -98,10 +125,10 @@ class Settings(BaseSettings):
     SLUG_PORJECT_RESIGN: str = ""
 
     # --- Stellar network selector (OpenSpec 12.3) ----------------------------
-    # `STELLAR_NETWORK` is the only network input. The four legacy variables
-    # below are accepted for backwards compatibility but are not independent:
-    # when present they must agree with the selected table row, and the table
-    # value is what the application actually uses.
+    # `STELLAR_NETWORK` is the only network input. The four variables below
+    # predate it: on a network whose table row has a value they must agree with
+    # it and are never the effective value; on `mainnet`, whose row has no RPC
+    # or registry, they are the required input (D-08).
     STELLAR_NETWORK: Optional[str] = None
     STELLAR_HORIZON_URL: Optional[str] = None
     STELLAR_RPC_URL: Optional[str] = None
@@ -249,7 +276,10 @@ class Settings(BaseSettings):
         The legacy variables are validated so a configuration that names one
         network but carries another network's endpoint, passphrase or contract
         fails loudly at startup instead of producing invalid signatures. The
-        effective values always come from the table, never from the overrides.
+        effective values always come from the table, never from the overrides,
+        with one exception: `mainnet` defines no RPC or registry (D-08), so
+        both must be supplied explicitly and are rejected when they belong to
+        another network.
         """
         name = str(self.STELLAR_NETWORK or "").strip().lower()
         if not name:
@@ -265,26 +295,106 @@ class Settings(BaseSettings):
             )
 
         row = STELLAR_NETWORKS[name]
+        provided = {
+            "STELLAR_HORIZON_URL": _clean_setting(self.STELLAR_HORIZON_URL),
+            "STELLAR_RPC_URL": _clean_setting(self.STELLAR_RPC_URL),
+            "STELLAR_NETWORK_PASSPHRASE": _clean_setting(
+                self.STELLAR_NETWORK_PASSPHRASE
+            ),
+            "COMPLIANT_ID_CONTRACT_ID": _clean_setting(
+                self.COMPLIANT_ID_CONTRACT_ID
+            ),
+        }
+        problems: List[str] = []
+
         for field_name, expected in (
             ("STELLAR_HORIZON_URL", row["horizon_url"]),
             ("STELLAR_RPC_URL", row["rpc_url"]),
             ("STELLAR_NETWORK_PASSPHRASE", row["network_passphrase"]),
             ("COMPLIANT_ID_CONTRACT_ID", row["compliant_id_contract_id"]),
         ):
-            provided = getattr(self, field_name)
-            if provided is None or str(provided).strip() == "":
+            value = provided[field_name]
+            if value is None:
                 continue
-            if str(provided).strip() != (expected or ""):
-                raise ValueError(
+            if expected is None:
+                # mainnet is the only row that accepts an explicit value where
+                # the table has none; its checks follow below.
+                if name != "mainnet":
+                    problems.append(
+                        f"{field_name} cannot be set when STELLAR_NETWORK={name}: "
+                        "the selector defines no value for it on that network"
+                    )
+                continue
+            if value != expected:
+                problems.append(
                     f"{field_name} conflicts with STELLAR_NETWORK={name}; "
                     "derive it from the selector instead of setting it"
                 )
 
+        if name == "mainnet":
+            rpc_url = provided["STELLAR_RPC_URL"]
+            registry = provided["COMPLIANT_ID_CONTRACT_ID"]
+
+            if rpc_url is None:
+                problems.append(
+                    "STELLAR_RPC_URL is required when STELLAR_NETWORK=mainnet: "
+                    "no public Soroban RPC is configured by default. Set it to "
+                    "the mainnet RPC endpoint you have chosen and verified."
+                )
+            elif not _is_http_url(rpc_url):
+                problems.append(
+                    "STELLAR_RPC_URL must be an http:// or https:// URL when "
+                    "STELLAR_NETWORK=mainnet"
+                )
+            else:
+                for other_name, other_row in STELLAR_NETWORKS.items():
+                    if other_name != name and other_row["rpc_url"] == rpc_url:
+                        problems.append(
+                            f"STELLAR_RPC_URL is the {other_name} Soroban RPC "
+                            "endpoint; mainnet needs its own RPC"
+                        )
+                        break
+
+            if registry is None:
+                problems.append(
+                    "COMPLIANT_ID_CONTRACT_ID is required when "
+                    "STELLAR_NETWORK=mainnet: deploy the Compliant-ID registry "
+                    "on mainnet and set its C... address. The backend does not "
+                    "start on mainnet without a registry."
+                )
+            elif not _is_contract_address(registry):
+                problems.append(
+                    "COMPLIANT_ID_CONTRACT_ID must be a Soroban contract "
+                    f"address (C..., 56 characters), not {registry!r}"
+                )
+            else:
+                for other_name, other_row in STELLAR_NETWORKS.items():
+                    if (
+                        other_name != name
+                        and other_row["compliant_id_contract_id"] == registry
+                    ):
+                        problems.append(
+                            "COMPLIANT_ID_CONTRACT_ID is the "
+                            f"{other_name} registry; deploy a mainnet registry "
+                            "and use its own address"
+                        )
+                        break
+
+        if problems:
+            raise ValueError(
+                "invalid Stellar network configuration for "
+                f"STELLAR_NETWORK={name}: " + " | ".join(problems)
+            )
+
         self.STELLAR_NETWORK = name
         self.STELLAR_HORIZON_URL = row["horizon_url"]
-        self.STELLAR_RPC_URL = row["rpc_url"]
+        self.STELLAR_RPC_URL = row["rpc_url"] or provided["STELLAR_RPC_URL"]
         self.STELLAR_NETWORK_PASSPHRASE = row["network_passphrase"]
-        self.COMPLIANT_ID_CONTRACT_ID = row["compliant_id_contract_id"] or ""
+        self.COMPLIANT_ID_CONTRACT_ID = (
+            row["compliant_id_contract_id"]
+            or provided["COMPLIANT_ID_CONTRACT_ID"]
+            or ""
+        )
         self.STELLAR_NATIVE_SAC_CONTRACT_ID = _native_sac_contract_id(
             row["network_passphrase"]
         )

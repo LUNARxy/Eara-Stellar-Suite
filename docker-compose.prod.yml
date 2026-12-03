@@ -164,6 +164,11 @@ services:
       SQLALCHEMY_DATABASE_URL: mysql+pymysql://${MYSQL_MIGRATE_USER:-eara_migrate}:${MYSQL_MIGRATE_PASSWORD:?MYSQL_MIGRATE_PASSWORD is required}@mysql:3306/${MYSQL_DATABASE:-apitoken}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
       STELLAR_NETWORK: ${STELLAR_NETWORK:?STELLAR_NETWORK is required}
+      # mainnet carries no default RPC or registry (D-08): both must be
+      # supplied or the process refuses to start. Empty is correct on
+      # testnet/futurenet, where the selector provides the values.
+      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-}
+      COMPLIANT_ID_CONTRACT_ID: ${COMPLIANT_ID_CONTRACT_ID:-}
     command: ["python", "-m", "alembic", "upgrade", "head"]
     depends_on:
       mysql:
@@ -186,6 +191,9 @@ services:
       IS_DEVELOPMENT_ENVIROMENT: "false"
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
       STELLAR_NETWORK: ${STELLAR_NETWORK:?STELLAR_NETWORK is required}
+      # See the api-migrate comment: required on mainnet (D-08), empty elsewhere.
+      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-}
+      COMPLIANT_ID_CONTRACT_ID: ${COMPLIANT_ID_CONTRACT_ID:-}
       # One-time back-office bootstrap; remove after the first successful run.
       ADMIN_USER: ${ADMIN_USER:?ADMIN_USER is required}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
@@ -262,6 +270,9 @@ services:
       IS_DEVELOPMENT_ENVIROMENT: "false"
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
       STELLAR_NETWORK: ${STELLAR_NETWORK:?STELLAR_NETWORK is required}
+      # See the api-migrate comment: required on mainnet (D-08), empty elsewhere.
+      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-}
+      COMPLIANT_ID_CONTRACT_ID: ${COMPLIANT_ID_CONTRACT_ID:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS is required}
       # Vault: the address is configuration, the token is a mounted secret file
       # (never an env var, so it cannot leak through `docker inspect`).

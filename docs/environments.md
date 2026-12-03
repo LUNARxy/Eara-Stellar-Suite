@@ -43,10 +43,13 @@ configuration.
 The Stellar network has one selector, not a set of endpoints. `STELLAR_NETWORK` derives Horizon, the
 Soroban RPC URL, the passphrase, the native XLM SAC and the Compliant-ID registry from a single table
 row. Development defaults to `testnet`; a production start must name a recognised network explicitly.
-The four legacy variables (`STELLAR_HORIZON_URL`, `STELLAR_RPC_URL`,
+On `testnet` and `futurenet` the four legacy variables (`STELLAR_HORIZON_URL`, `STELLAR_RPC_URL`,
 `STELLAR_NETWORK_PASSPHRASE`, `COMPLIANT_ID_CONTRACT_ID`) are accepted only when they match the
-selected row and are never used as the effective value. See
-[`stellar-network.md`](stellar-network.md) for the table, the derivations and the mainnet caveat.
+selected row and are never used as the effective value. `mainnet` has no RPC or registry in the
+table, so both must be supplied explicitly and are validated at startup (D-08): a mainnet process
+without `STELLAR_RPC_URL` or `COMPLIANT_ID_CONTRACT_ID`, or carrying the testnet registry, does not
+start. See [`stellar-network.md`](stellar-network.md) for the table, the derivations and the mainnet
+caveat.
 
 ### Precedence
 
@@ -103,10 +106,10 @@ Defaults are taken from `config.py` (pydantic-settings) or from the compose file
 | `HVAC_TOKEN` | empty | Vault token read by `config.py`; when set it is used before `VAULT_TOKEN`. The local stack passes `VAULT_DEV_TOKEN` as `VAULT_TOKEN` instead. |
 | `SLUG_PORJECT_RESIGN` | empty | Project slug used by the legacy project flow. |
 | `STELLAR_NETWORK` | `testnet` (development/test only) | The single network selector. `testnet`, `mainnet` or `futurenet`; required in production. |
-| `STELLAR_HORIZON_URL` | unset | **Legacy override.** Rejected unless it equals the selected row's Horizon URL; the effective value always comes from the selector. |
-| `STELLAR_RPC_URL` | unset | **Legacy override.** Same rule as above for the Soroban RPC endpoint. |
-| `STELLAR_NETWORK_PASSPHRASE` | unset | **Legacy override.** Same rule as above for the passphrase. |
-| `COMPLIANT_ID_CONTRACT_ID` | unset | **Legacy override.** Same rule as above for the global registry. Empty on networks with no registry. |
+| `STELLAR_HORIZON_URL` | unset | Validated override. On a defaulted network it must equal the selected row's Horizon URL. |
+| `STELLAR_RPC_URL` | unset | Validated override on `testnet`/`futurenet`; **required on `mainnet`**, which has no default Soroban RPC. Must be `http(s)://` and must not be another network's endpoint. |
+| `STELLAR_NETWORK_PASSPHRASE` | unset | Validated override. Same rule as above for the passphrase. |
+| `COMPLIANT_ID_CONTRACT_ID` | unset | Validated override on `testnet`/`futurenet` (empty or the row's address); **required on `mainnet`**, must be a `C...` contract address and must not be the testnet registry. |
 | `ANTIVIRUS_COMMAND` | empty | External scanner command line (split with `shlex`; the file path is appended). Required in production. |
 | `ANTIVIRUS_REQUIRED` | `false` | Refuse an upload when no scanner is configured. Must be `true` in production. |
 | `ANTIVIRUS_TIMEOUT_SECONDS` | `60` | Wall clock per scanned file. |
@@ -250,9 +253,13 @@ For any non-development deployment:
 1. Set `ENVIRONMENT=production` and `IS_DEVELOPMENT_ENVIROMENT=false`.
 2. Provide `SQLALCHEMY_DATABASE_URL` for the DML user and a separate DDL URL for the migration job.
 3. Provide a fresh `JWT_SECRET_KEY` (32+ random bytes, no markers).
-4. Set `STELLAR_NETWORK` to the target network (`testnet`, `mainnet` or `futurenet`). Do not set the
-   legacy endpoint/passphrase/registry variables; startup rejects any value that disagrees with the
-   selector. See [`stellar-network.md`](stellar-network.md), including the mainnet caveat.
+4. Set `STELLAR_NETWORK` to the target network (`testnet`, `mainnet` or `futurenet`). On `testnet`
+   and `futurenet`, do not set the legacy endpoint/passphrase/registry variables; startup rejects
+   any value that disagrees with the selector. On `mainnet`, `STELLAR_RPC_URL` and
+   `COMPLIANT_ID_CONTRACT_ID` are mandatory: there is no default Soroban RPC for mainnet and no
+   registry in the table, and the process refuses to start without both (D-08). Deploying that
+   registry is a separate prerequisite. See [`stellar-network.md`](stellar-network.md), including
+   the mainnet caveat.
 5. Point `VAULT_ADDR` at the real Vault and give each workload its own scoped token delivered as a
    file readable by uid 10001 (`VAULT_TOKEN_FILE`); do not set `VAULT_DEV_TOKEN` or any root token.
    See [`production-containers.md`](production-containers.md).
