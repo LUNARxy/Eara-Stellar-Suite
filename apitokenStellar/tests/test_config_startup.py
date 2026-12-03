@@ -85,6 +85,8 @@ def test_production_accepts_a_strong_secret(tmp_path):
             "IS_DEVELOPMENT_ENVIROMENT": "false",
             "STELLAR_NETWORK": "testnet",
             "JWT_SECRET_KEY": STRONG_SECRET,
+            "ANTIVIRUS_REQUIRED": "true",
+            "ANTIVIRUS_COMMAND": "clamdscan --no-summary --infected",
         },
     )
     assert result.returncode == 0, result.stderr
@@ -99,6 +101,66 @@ def test_development_keeps_its_existing_local_secret(tmp_path):
             "JWT_SECRET_KEY": DEFAULT_SECRET,
         },
     )
+    assert result.returncode == 0, result.stderr
+
+
+def _production_env(**overrides):
+    env = {
+        "ENVIRONMENT": "production",
+        "IS_DEVELOPMENT_ENVIROMENT": "false",
+        "STELLAR_NETWORK": "testnet",
+        "JWT_SECRET_KEY": STRONG_SECRET,
+    }
+    env.update(overrides)
+    return env
+
+
+def test_production_requires_the_antivirus_flag(tmp_path):
+    """D-04: an unscanned production stack must not start."""
+    result = _import_config(
+        tmp_path,
+        _production_env(
+            ANTIVIRUS_COMMAND="clamdscan --no-summary --infected --token=s3cr3t"
+        ),
+    )
+
+    assert result.returncode != 0
+    assert "ANTIVIRUS_REQUIRED" in result.stderr
+    assert "s3cr3t" not in result.stderr, "the startup error must not echo the command"
+
+
+def test_production_requires_an_antivirus_command(tmp_path):
+    result = _import_config(
+        tmp_path,
+        _production_env(ANTIVIRUS_REQUIRED="true", ANTIVIRUS_COMMAND="   "),
+    )
+
+    assert result.returncode != 0
+    assert "ANTIVIRUS_COMMAND" in result.stderr
+
+
+def test_production_starts_with_a_configured_scanner(tmp_path):
+    result = _import_config(
+        tmp_path,
+        _production_env(
+            ANTIVIRUS_REQUIRED="true",
+            ANTIVIRUS_COMMAND="clamdscan --no-summary --infected",
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_test_environment_keeps_the_optional_hook(tmp_path):
+    result = _import_config(
+        tmp_path,
+        {
+            "ENVIRONMENT": "test",
+            "IS_DEVELOPMENT_ENVIROMENT": "false",
+            "JWT_SECRET_KEY": DEFAULT_SECRET,
+        },
+    )
+
     assert result.returncode == 0, result.stderr
 
 

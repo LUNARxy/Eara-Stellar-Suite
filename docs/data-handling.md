@@ -16,7 +16,7 @@ here too** (and the test-matrix row that pins it).
 | KYC text | Plain text, never bound to an HTML sink | `to_plain_text` + `{{ }}` interpolation | [content-sanitization.md](content-sanitization.md) |
 | CSP | `script-src 'self'`; inline allowance only in `style-src-attr` | `csp.config.js` + `<meta>` in `public/index.html` | [content-sanitization.md](content-sanitization.md#content-security-policy) |
 | Uploads | 10 MiB body, magic bytes, isolated PDF worker, bounded concurrency | `BodySizeLimitMiddleware`, `services/uploads.py`, `services/pdf_inspector.py` | [uploads.md](uploads.md) |
-| Antivirus | Pluggable hook; fail closed when required | `services/antivirus.py` | [uploads.md](uploads.md#antivirus) |
+| Antivirus | Pluggable hook; required and configured in production at startup | `services/antivirus.py`, `config.py` | [uploads.md](uploads.md#antivirus) |
 | KYC documents | Envelope-encrypted per file, `0600`/`0700`, no static route | `services/kyc_storage.py`, `vault/transit.py` | [kyc-protection.md](kyc-protection.md) |
 | KYC access | Short-lived signed URL, re-checked principal, audited | `public_kyc.py`, `security_audit_event` | [kyc-protection.md](kyc-protection.md#signed-download-urls) |
 | KYC retention | `KYC_RETENTION_DAYS` stamped at upload, purge job | `services/kyc_retention.py` | [kyc-protection.md](kyc-protection.md#retention-and-deletion) |
@@ -122,10 +122,18 @@ Antivirus is a hook, not a bundled scanner: `ANTIVIRUS_COMMAND` (empty = not con
 `ANTIVIRUS_REQUIRED` (default `false`), `ANTIVIRUS_TIMEOUT_SECONDS` (default `60`). Exit `0` clean,
 `1` infected, anything else is a scanner failure. Fail closed: a missing, timed-out, crashing or
 unexpected-status scanner refuses the upload with `503`, and `ANTIVIRUS_REQUIRED=true` with no command
-refuses every upload. Policy is that scanning is required for `ENVIRONMENT=test`,
-`ENVIRONMENT=production` and any local stack reachable from another host, **but the code does not
-derive it from `ENVIRONMENT`**: the operator has to set `ANTIVIRUS_COMMAND` and
-`ANTIVIRUS_REQUIRED=true`. A deployment that forgets them stores unscanned files without a warning.
+refuses every upload.
+
+Production enforces the policy at startup: with `ENVIRONMENT=production`, `config.py`
+(`Settings.require_antivirus_in_production`) raises before the app is built when
+`ANTIVIRUS_REQUIRED` is not true or `ANTIVIRUS_COMMAND` is empty, so the API does not come up and
+store unscanned documents. The error names the missing variable and never the command, which may
+contain a token. `development` and `test` keep the optional hook, so a single-developer stack still
+starts without a scanner; the upload-time `503` remains the runtime backstop in every environment.
+Because every production process imports `config.py`, the API, the Alembic job and the bootstrap job
+all need both variables in their environment; `docker-compose.prod.yml` pins `ANTIVIRUS_REQUIRED=true`
+and interpolates a required `ANTIVIRUS_COMMAND` into all three services, so the stack refuses to come
+up without a scanner.
 
 ## 4. KYC documents
 
@@ -176,7 +184,7 @@ this change and should be retired or migrated with the client that consumes them
 ```bash
 cd apitokenStellar
 uv run pytest tests/test_request_logging.py tests/test_html_sanitizer.py tests/test_cms_sanitization.py
-uv run pytest tests/test_uploads.py tests/test_antivirus.py tests/test_kyc_documents.py
+uv run pytest tests/test_uploads.py tests/test_antivirus.py tests/test_config_startup.py tests/test_kyc_documents.py
 uv run pytest tests/test_document_storage.py
 uv run python -m api.v1.services.document_migration all --dry-run
 cd ../superWebAdminStellar && yarn test   # csp, cmsSanitization

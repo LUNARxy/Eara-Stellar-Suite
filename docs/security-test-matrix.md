@@ -456,7 +456,7 @@ Each row cites at least one scenario ID above, so a decision cannot be orphaned 
 
 ## Decision checks without a spec scenario
 
-Three checks require a direct test that no scenario names explicitly. They are tracked here so they
+Four checks require a direct test that no scenario names explicitly. They are tracked here so they
 are not lost:
 
 | Check | Verification | Kind | Status | Task |
@@ -464,6 +464,7 @@ are not lost:
 | Missing invest returns 404, not a side-effect status | `apitokenStellar/tests/test_invest_phases_status.py::test_update_missing_invest_returns_404` | pytest | exists | 12.7 |
 | Invalid dates return 400, not 404 | `apitokenStellar/tests/test_invest_phases_status.py::test_update_inverted_dates_returns_400`, `::test_create_inverted_dates_returns_400` | pytest | exists | 12.7 |
 | Root `.dockerignore` excludes secrets, logs and uploads | `apitokenStellar/tests/test_image_hygiene.py::test_dockerignore_excludes_secrets_logs_uploads` | pytest | exists | 7.4 |
+| Production startup requires a configured, mandatory antivirus (D-04) | `apitokenStellar/tests/test_config_startup.py::test_production_requires_the_antivirus_flag`, `::test_production_requires_an_antivirus_command`, `::test_production_starts_with_a_configured_scanner`, `::test_test_environment_keeps_the_optional_hook` | pytest | exists | 11.6 |
 
 ## Coverage verification
 
@@ -526,5 +527,11 @@ so decision 22 is `implemented`. CR-17 was added as a fourth non-scenario check 
 scenarios, 51 decisions). Contracts regression on this tree: 253 tests — 56 `compliant-id`, 186
 `lunarxy-token`, 11 `simple-token`. The backend and frontend suites were not re-run for this
 contract-only change.
+
+Updated 2026-12-03 after D-04 resolved: production startup now refuses `ANTIVIRUS_REQUIRED` false or an
+empty `ANTIVIRUS_COMMAND`, so decision 16 is `implemented`. The four startup tests were added to
+`tests/test_config_startup.py` and recorded in "Decision checks without a spec scenario". No ID row and
+no scenario were added, so the totals above still hold. Backend regression on this tree: 496 passed /
+1 skipped.
 
 The full per-decision review is `docs/security-traceability.md`.

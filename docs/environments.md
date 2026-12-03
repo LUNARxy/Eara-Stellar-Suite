@@ -31,6 +31,8 @@ configuration.
 - `SQLALCHEMY_DATABASE_URL` must not contain `eara-app-dev`, `eara-migrate-dev`, `:root@` or
   `password`.
 - `HVAC_TOKEN` must not be set to a value containing `dev`.
+- `ANTIVIRUS_REQUIRED` must be `true` and `ANTIVIRUS_COMMAND` must be non-empty; without a scanner the
+  upload path would store files unscanned (D-04).
 - Unknown `ENVIRONMENT` values (anything other than `development`, `test`, `production`) are rejected
   in every environment.
 
@@ -100,6 +102,9 @@ Defaults are taken from `config.py` (pydantic-settings) or from the compose file
 | `STELLAR_RPC_URL` | unset | **Legacy override.** Same rule as above for the Soroban RPC endpoint. |
 | `STELLAR_NETWORK_PASSPHRASE` | unset | **Legacy override.** Same rule as above for the passphrase. |
 | `COMPLIANT_ID_CONTRACT_ID` | unset | **Legacy override.** Same rule as above for the global registry. Empty on networks with no registry. |
+| `ANTIVIRUS_COMMAND` | empty | External scanner command line (split with `shlex`; the file path is appended). Required in production. |
+| `ANTIVIRUS_REQUIRED` | `false` | Refuse an upload when no scanner is configured. Must be `true` in production. |
+| `ANTIVIRUS_TIMEOUT_SECONDS` | `60` | Wall clock per scanned file. |
 | `LOCK_FILE` | empty | Lock path for one API process; set by compose to `/tmp/api.lock`. |
 | `LOCK_FILE_KYC` | empty | Lock path for the KYC worker; set by compose to `/tmp/api_kyc.lock`. |
 | `AWS_ENDPOINT_URL` | `http://localhost:4566` | S3-compatible endpoint for document storage. The development default is a localstack address; override it for any real object store. |
@@ -246,3 +251,9 @@ For any non-development deployment:
    password from the environment.
 7. Run the migration job before the API; the API refuses to start on a stale Alembic revision.
 8. Complete the pre-mainnet key rotation ([checklist](pre-mainnet-key-rotation.md), task 15.4) before pointing anything at mainnet.
+
+Every process that imports `config.py` with `ENVIRONMENT=production` — the API, `api-migrate` and
+`api-init` — also needs `ANTIVIRUS_COMMAND` and `ANTIVIRUS_REQUIRED=true`, or it exits at startup.
+`docker-compose.prod.yml` pins `ANTIVIRUS_REQUIRED=true` and interpolates
+`${ANTIVIRUS_COMMAND:?ANTIVIRUS_COMMAND is required}` into all three services, so export a scanner
+command (for example `clamdscan --no-summary --infected`) before `docker compose up`.

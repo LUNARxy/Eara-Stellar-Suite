@@ -206,7 +206,14 @@ creates a production root token.
 | `CORS_ALLOWED_ORIGINS` | `api` (a JSON array; `*` is rejected) |
 | `VAULT_ADDR` | `api` |
 | `VAULT_API_TOKEN_FILE` | Compose, to resolve the secret file |
+| `ANTIVIRUS_COMMAND` | `api`, `api-migrate`, `api-init` (the scanner command line; startup fails without it, D-04) |
 | `ADMIN_USER`, `ADMIN_PASSWORD` | `api-init` only; remove after the first successful run |
+
+Every service that imports `config.py` with `ENVIRONMENT=production` needs a scanner: `config.py`
+refuses to start when `ANTIVIRUS_REQUIRED` is not true or `ANTIVIRUS_COMMAND` is empty (D-04). The
+compose file pins `ANTIVIRUS_REQUIRED=true` through one anchor and interpolates a required
+`ANTIVIRUS_COMMAND` into the `api`, `api-migrate` and `api-init` environments, so the stack cannot
+come up unscanned.
 
 The stack does not include the frontends or Vault. The frontends are built and served by their own
 pipelines; Vault is external by design.

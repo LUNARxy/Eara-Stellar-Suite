@@ -19,7 +19,11 @@
 #   JWT_SECRET_KEY, MYSQL_ROOT_PASSWORD, MYSQL_APP_PASSWORD,
 #   MYSQL_MIGRATE_PASSWORD, STELLAR_NETWORK, CORS_ALLOWED_ORIGINS (JSON array),
 #   VAULT_ADDR, VAULT_API_TOKEN_FILE (path to a file holding the token issued by
-#   `eara-api` policy), ADMIN_USER, ADMIN_PASSWORD (bootstrap only).
+#   `eara-api` policy), ANTIVIRUS_COMMAND (scanner command line, D-04),
+#   ADMIN_USER, ADMIN_PASSWORD (bootstrap only).
+#
+# ANTIVIRUS_REQUIRED is pinned to true here rather than left to the operator,
+# because config.py refuses to start a production process without it.
 #
 # The bootstrap job needs ADMIN_* only for its one run; remove them afterwards.
 # Frontends are built and served by their own pipelines (see AGENTS.md) and are
@@ -61,6 +65,14 @@ x-hardening: &hardening
 # rights (see docker/mysql/init/01-database-users.sh).
 x-app-database-url: &app-database-url
   SQLALCHEMY_DATABASE_URL: mysql+pymysql://${MYSQL_APP_USER:-eara_app}:${MYSQL_APP_PASSWORD:?MYSQL_APP_PASSWORD is required}@mysql:3306/${MYSQL_DATABASE:-apitoken}
+
+# Scanning is mandatory in production (D-04): config.py refuses to start when
+# either value is missing, including the two one-shot jobs, which import config
+# through Alembic and the bootstrap script. One anchor keeps the three services
+# from drifting apart.
+x-antivirus-env: &antivirus-env
+  ANTIVIRUS_REQUIRED: "true"
+  ANTIVIRUS_COMMAND: ${ANTIVIRUS_COMMAND:?ANTIVIRUS_COMMAND is required}
 
 configs:
   mysql_init_users:
@@ -133,6 +145,7 @@ services:
     mem_limit: 512m
     cpus: 1.0
     environment:
+      <<: *antivirus-env
       ENVIRONMENT: production
       IS_DEVELOPMENT_ENVIROMENT: "false"
       # The ONLY process with DDL rights.
@@ -156,7 +169,7 @@ services:
     mem_limit: 512m
     cpus: 1.0
     environment:
-      <<: *app-database-url
+      <<: [*app-database-url, *antivirus-env]
       ENVIRONMENT: production
       IS_DEVELOPMENT_ENVIROMENT: "false"
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
@@ -186,7 +199,7 @@ services:
     mem_reservation: 384m
     cpus: 1.0
     environment:
-      <<: *app-database-url
+      <<: [*app-database-url, *antivirus-env]
       ENVIRONMENT: production
       IS_DEVELOPMENT_ENVIROMENT: "false"
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}

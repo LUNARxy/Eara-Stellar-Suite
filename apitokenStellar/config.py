@@ -74,7 +74,12 @@ def _native_sac_contract_id(passphrase: str) -> str:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        # A startup validation error would otherwise echo the whole environment,
+        # including JWT_SECRET_KEY and any credential inside ANTIVIRUS_COMMAND.
+        hide_input_in_errors=True,
     )
 
     ENVIRONMENT: str = "development"
@@ -169,10 +174,11 @@ class Settings(BaseSettings):
     UPLOAD_PDF_QUEUE_TIMEOUT_SECONDS: float = 5.0
 
     # --- Antivirus hook (task 11.6) ------------------------------------------
-    # Empty means "no scanner configured". `ANTIVIRUS_REQUIRED` turns a missing
-    # or broken scanner into a refused upload instead of an unscanned one; set
-    # both in every environment beyond a single-developer local stack. See
-    # docs/uploads.md for when scanning is mandatory.
+    # Empty command means "no scanner configured". `ANTIVIRUS_REQUIRED` turns a
+    # missing or broken scanner into a refused upload instead of an unscanned
+    # one. In production both are mandatory: `require_antivirus_in_production`
+    # below refuses to start when the flag is false or the command is empty.
+    # Development and test keep the optional hook. See docs/uploads.md.
     ANTIVIRUS_COMMAND: str = ""
     ANTIVIRUS_REQUIRED: bool = False
     ANTIVIRUS_TIMEOUT_SECONDS: float = 60.0
@@ -305,6 +311,31 @@ class Settings(BaseSettings):
 
         if self.HVAC_TOKEN and "dev" in self.HVAC_TOKEN.lower():
             raise ValueError("HVAC_TOKEN looks like a development token")
+        return self
+
+    @model_validator(mode="after")
+    def require_antivirus_in_production(self):
+        """Scanning is mandatory in production, not an operator policy (D-04).
+
+        The hook in `services/antivirus.py` fails closed only when
+        `ANTIVIRUS_REQUIRED` is true, so a production deployment that never set
+        it silently stored unscanned uploads. Startup now refuses that
+        configuration instead of accepting it. Development and test keep the
+        optional hook for a single-developer stack.
+
+        The messages name the variable only: a scanner command line can carry
+        credentials and must never be echoed by a startup error.
+        """
+        if self.ENVIRONMENT != "production":
+            return self
+        if not bool(self.ANTIVIRUS_REQUIRED):
+            raise ValueError(
+                "ANTIVIRUS_REQUIRED must be true when ENVIRONMENT=production"
+            )
+        if not str(self.ANTIVIRUS_COMMAND or "").strip():
+            raise ValueError(
+                "ANTIVIRUS_COMMAND must be set when ENVIRONMENT=production"
+            )
         return self
 
     @field_validator("CORS_ALLOWED_ORIGINS", mode="before")

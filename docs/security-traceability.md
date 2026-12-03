@@ -2,8 +2,8 @@
 
 OpenSpec change: `security-hardening` (task 15.5)
 Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
-`make verify` (15.2) was re-run on 2026-12-03 after the four investor-side fixes and the D-05 closure,
-and passed (see "Verification gates").
+`make verify` (15.2) was re-run on 2026-12-03 after the four investor-side fixes, the D-05 closure and
+the D-04 closure, and passed (see "Verification gates").
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -51,7 +51,7 @@ run; D-07 records it.
 | 13 | Governance display-versus-signing TOCTOU | governance-console: approvals bind to the reviewed hash; the console re-reads before signing | 10.5, 13.3 | implemented | lunarxy-token `test_golden_proposal_digests`, `test_stale_hash_from_a_replaced_upgrade_proposal_is_rejected`; `superWebAdminStellar/tests/governanceGuard.test.ts`; GC-01...GC-04, TG-06, TG-07 | — |
 | 14 | CMS and KYC sanitization plus CSP | data-protection: CMS content allowlisted and sanitized; CSP excludes inline script and bounds inline style | 11.3 | implemented | `tests/test_html_sanitizer.py`, `tests/test_cms_sanitization.py`, `superWeb*/tests/cmsSanitization.test.ts`, `superWeb*/tests/csp.test.ts`; DP-04...DP-07, DP-21, DP-22 | D-03 |
 | 15 | Structured allowlisted logs | data-protection: logs record only allowlisted fields; client-api-contract: no sensitive console output | 7.3, 12.6 | partially_implemented | `tests/test_request_logging.py` (3), `superWeb*/tests/logging.test.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`; `docker-compose.yml` and `docker-compose.prod.yml` (`json-file` rotation on every service), `docs/log-retention.md`; DP-08...DP-10, CAC-11, CAC-12 | D-06 |
-| 16 | Upload and PDF limits | data-protection: uploads and PDF processing are bounded | 11.4, 11.6 | partially_implemented | `tests/test_uploads.py` (20), `tests/test_antivirus.py` (13); DP-11...DP-14, DP-19, DP-20 | D-04 |
+| 16 | Upload and PDF limits | data-protection: uploads and PDF processing are bounded | 11.4, 11.6 | implemented | `tests/test_uploads.py` (20), `tests/test_antivirus.py` (13), `tests/test_config_startup.py::test_production_requires_the_antivirus_flag`, `::test_production_requires_an_antivirus_command`; DP-11...DP-14, DP-19, DP-20 | — (D-04 resolved) |
 | 17 | Deploy is single-flight | deployment-security: contract deployment is single-flight and recoverable; invest-contract-registry: read-only projection | 10.1-10.4 | implemented | `tests/test_deployment.py` (13); DS-07...DS-10, ICR-01...ICR-05 | — |
 | 18 | Payments go to treasury; residue only through M-of-N sweep | signed-mint-quote: payments settle in the treasury; token-governance: sweep is a governed recovery | 3.5, 3.6, 13.9 | implemented | lunarxy-token `test_payment_routed_to_treasury`, `test_treasury_balance_delta_exact`, `test_sweep_residue_executes_with_threshold_and_event`; SMQ-12...SMQ-16 | D-10 |
 | 19 | Compliant-ID governance | compliance-registry: the registry is governed by M-of-N administrators | 14.1 | implemented | compliant-id `test_single_admin_cannot_change_registry`, `test_admin_change_timelocked_and_emitted`, `test_lost_administrator_recovery`; CR-04...CR-06 | D-12 |
@@ -88,9 +88,9 @@ run; D-07 records it.
 | 50 | Safe query and path encoding | client-api-contract: API calls encode identifiers and parameters safely | 12.4 | implemented | `superWeb*/src/services/apiPath.ts` plus `tests/apiClient.test.ts` in both apps; CAC-04...CAC-06 | — |
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
-**Counts:** 51 decisions — 47 `implemented`, 4 `partially_implemented` (15, 16, 27, 35),
-0 `deferred`, 0 `blocked`. Nine deviations remain open (D-02…D-04, D-06…D-10, D-12); D-01, D-05, D-11
-and D-13 are kept below as resolved history and are not counted. D-06 is mitigated in the compose
+**Counts:** 51 decisions — 48 `implemented`, 3 `partially_implemented` (15, 27, 35),
+0 `deferred`, 0 `blocked`. Eight deviations remain open (D-02, D-03, D-06…D-10, D-12); D-01, D-04, D-05,
+D-11 and D-13 are kept below as resolved history and are not counted. D-06 is mitigated in the compose
 configuration and documented, but it is still counted because at-rest encryption remains a
 host/collector requirement rather than a repository control. No decision is marked `blocked` because
 none of the 51 depends on the 15.3 rehearsal for its implementation: every one has contract, unit or
@@ -100,9 +100,9 @@ is recorded as D-07.
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Nine are open
-(D-02…D-04, D-06…D-10, D-12); D-01, D-05, D-11 and D-13 are retained below as resolved history and
-are excluded from that count. D-06 has been reduced to its host-side remainder but stays open until
+planned follow-up. Line numbers are from the files at the time of this appendix. Eight are open
+(D-02, D-03, D-06…D-10, D-12); D-01, D-04, D-05, D-11 and D-13 are retained below as resolved history
+and are excluded from that count. D-06 has been reduced to its host-side remainder but stays open until
 that remainder is a verified deployment control, not a checklist item.
 
 ### D-01 — Custodial delivery to the investor wallet is not implemented
@@ -145,15 +145,31 @@ that remainder is a verified deployment control, not a checklist item.
 - **Impact:** CSS-only injection (exfiltration and layout spoofing); no script execution. Removing the
   allowance requires moving inline styles to classes, which is a separate change.
 
-### D-04 — A mandatory antivirus is policy, not code enforcement
+### D-04 — (resolved 2026-12-03) A mandatory antivirus was policy, not code enforcement
 
-- **Decision:** 16. **Status:** partially implemented.
-- **Evidence:** `config.py:172-178` defaults to `ANTIVIRUS_COMMAND=""` and
-  `ANTIVIRUS_REQUIRED=False`; `api/v1/services/antivirus.py:11-36` describes a pluggable hook and
-  fails closed only when `ANTIVIRUS_REQUIRED=true`; `docs/data-handling.md:114`.
-- **Impact:** a deployment that never sets the flag accepts unscanned uploads. The fail-closed behaviour
-  exists and is tested (`tests/test_antivirus.py::test_required_without_scanner_blocks_the_file`), but
-  "scanning is mandatory" is an operator policy the code cannot enforce by default.
+- **Decision:** 16. **Status:** resolved. This entry is not counted among the eight open deviations.
+- **Was:** `config.py` defaulted to `ANTIVIRUS_COMMAND=""` and `ANTIVIRUS_REQUIRED=False`, and
+  `api/v1/services/antivirus.py` failed closed only when the flag was already true. A production
+  deployment that never set either value started normally and accepted unscanned uploads; "scanning
+  is mandatory" lived only in `docs/uploads.md` and `docs/data-handling.md`.
+- **Now:** `Settings.require_antivirus_in_production` (`apitokenStellar/config.py`) runs at import
+  time, before the app is built. With `ENVIRONMENT=production` it raises when `ANTIVIRUS_REQUIRED` is
+  not true, and then when `ANTIVIRUS_COMMAND` is empty or whitespace. The message names the missing
+  variable and never echoes the command, which may carry a token. Development and test still accept
+  an unconfigured hook, so a single-developer stack keeps starting without a scanner. The upload path
+  is unchanged: a configured but missing, broken or timed-out scanner still refuses the file with
+  `503`, and `ANTIVIRUS_REQUIRED=true` with no command still refuses it in non-production.
+- **Evidence:** `tests/test_config_startup.py::test_production_requires_the_antivirus_flag`,
+  `::test_production_requires_an_antivirus_command`,
+  `::test_production_starts_with_a_configured_scanner`,
+  `::test_test_environment_keeps_the_optional_hook`, and the pre-existing
+  `tests/test_antivirus.py::test_required_without_scanner_blocks_the_file` for the runtime half.
+  `Settings` now sets `hide_input_in_errors=True`, so a startup validation failure no longer prints
+  the whole environment (including `JWT_SECRET_KEY`) in the traceback.
+- **Residual:** the code enforces that a scanner is *configured*, not that the configured binary is
+  reachable at boot; availability is checked per upload, which fails closed with `503`.
+  `docker-compose.prod.yml` pins `ANTIVIRUS_REQUIRED=true` and requires `ANTIVIRUS_COMMAND` for the
+  `api`, `api-migrate` and `api-init` services, so that stack cannot start unscanned.
 
 ### D-05 — (resolved 2026-12-03) Payment proofs and `users_documents_others` were plaintext
 
@@ -325,7 +341,7 @@ a green suite for proof.
 
 | Gate | State | Consequence |
 |---|---|---|
-| 15.2 full regression (`make verify`) | passed 2026-12-03 after the investor-side fixes and the D-05 closure: contracts 244 (56 `compliant-id` + 177 `lunarxy-token` + 11 `simple-token`), backend 464 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
+| 15.2 full regression (`make verify`) | passed 2026-12-03 after the investor-side fixes and the D-05 and D-04 closures: contracts 253 (56 `compliant-id` + 186 `lunarxy-token` + 11 `simple-token`), backend 496 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
 | 15.3 testnet rehearsal | blocked (D-07) | The end-to-end path has never run against a real network; system-level acceptance is pending. |
 | 15.4 pre-mainnet key rotation | complete, not executed by design | `docs/pre-mainnet-key-rotation.md` inventories every exposed credential and no rotation was performed; mainnet launch is gated on running it. |
 

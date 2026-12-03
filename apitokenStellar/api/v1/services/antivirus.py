@@ -32,8 +32,10 @@ boundary of the operator's own workstation — that is, every deployment with
 or reachable from another host. There the deployment must set both
 `ANTIVIRUS_COMMAND` and `ANTIVIRUS_REQUIRED=true`; with `ANTIVIRUS_REQUIRED=true`
 and no command the API refuses uploads instead of silently accepting them.
-Local single-developer work may leave both empty, because a missing scanner
-still fails closed when it is declared required. See `docs/uploads.md`.
+Production additionally refuses to start without both (see
+`config.Settings.require_antivirus_in_production`). Local single-developer work
+may leave both empty, because a missing scanner still fails closed when it is
+declared required. See `docs/uploads.md`.
 """
 
 from __future__ import annotations

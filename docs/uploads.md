@@ -124,12 +124,15 @@ unexpected status is a failure, not a pass: the upload is refused with `503`.
 |---|---|
 | Local, single developer, not reachable from another host | Optional. Leave both empty. |
 | Local stack shared with anyone, or reachable over the LAN | Required: set `ANTIVIRUS_COMMAND` and `ANTIVIRUS_REQUIRED=true`. |
-| `ENVIRONMENT=test` | Required. |
-| `ENVIRONMENT=production` | Required. |
+| `ENVIRONMENT=test` | Required by policy; the code keeps the optional hook so test stacks without a scanner still start. |
+| `ENVIRONMENT=production` | Enforced: startup fails unless `ANTIVIRUS_REQUIRED=true` and `ANTIVIRUS_COMMAND` is non-empty. |
 
 The rule behind the table: scanning is mandatory as soon as an uploaded file
 leaves the trust boundary of the operator's own workstation, which includes
-every stored document that staff will open later.
+every stored document that staff will open later. In production that rule is a
+startup check (`Settings.require_antivirus_in_production` in `config.py`), not
+only an operator instruction; the upload-time `503` in `scan_upload` remains the
+runtime backstop.
 
 ## Tests
 
