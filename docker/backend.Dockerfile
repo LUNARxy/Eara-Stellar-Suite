@@ -72,7 +72,31 @@ WORKDIR /app
 COPY apitokenStellar/pyproject.toml apitokenStellar/uv.lock ./
 RUN uv sync --frozen --no-dev
 
-COPY apitokenStellar/ ./
+# Explicit allowlist, not `COPY apitokenStellar/ ./`. The build context also
+# holds .env, log.txt, uploaded documents, the virtualenv and the Vault files;
+# copying the directory wholesale shipped all of them into the image. Every path
+# the runtime needs is listed here, and the root .dockerignore keeps the rest out
+# of the context in the first place. Adding a runtime module means adding it
+# here: apitokenStellar/tests/test_image_hygiene.py fails otherwise.
+#
+# `alembic/` and alembic.ini are here because the `api-migrate` job runs
+# `python -m alembic upgrade head` from this same image. `docker/*.py` is the
+# seed/bootstrap package, not the Dockerfiles next to it.
+COPY apitokenStellar/alembic.ini ./
+COPY apitokenStellar/alembic ./alembic
+COPY apitokenStellar/api ./api
+COPY apitokenStellar/blockchain ./blockchain
+COPY apitokenStellar/process ./process
+COPY apitokenStellar/vault ./vault
+COPY apitokenStellar/config.py apitokenStellar/main.py ./
+COPY apitokenStellar/gunicorn.conf.py ./
+COPY apitokenStellar/docker/*.py ./docker/
+
+# Upload directories are runtime storage, not build output: create them empty so
+# the app's relative `public/...` and `private/...` writes work, and let the
+# operator mount a volume (or the dev bind mount) over them. No uploaded file or
+# index stub is baked in.
+RUN mkdir -p public private
 
 # The deploy service looks for the wasm next to the code (see
 # blockchain/stellar/stellar_deploy.py). Compiling it in the image means a
@@ -81,9 +105,10 @@ COPY --from=contract-build /contracts/target/wasm32v1-none/release/lunarxy_token
 
 EXPOSE 8000
 
-# The app reads its configuration from .env through pydantic-settings, but
-# environment variables win (see config.py), so the stack is driven from
-# docker-compose.yml.
+# The image carries no .env: pydantic-settings reads the environment here (an
+# .env file would still be honoured outside the image, see config.py), so every
+# value is supplied by docker-compose.yml or the orchestrator. See
+# docs/environments.md for the full variable list.
 CMD ["uvicorn", "main:app", \
      "--host", "0.0.0.0", \
      "--port", "8000", \

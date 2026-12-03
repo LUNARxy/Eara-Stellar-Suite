@@ -1,0 +1,290 @@
+# Security traceability appendix
+
+OpenSpec change: `security-hardening` (task 15.5)
+Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
+`make verify` (15.2) was re-run on 2026-12-03 after the four investor-side fixes and passed (see
+"Verification gates").
+
+This document is the final cross-check of the change. It takes the 51 decisions that were agreed
+before the change started, and for each one records the requirement it implements, the OpenSpec task
+that delivered it, its current state, the concrete evidence in the tree, and any deviation. It exists
+so that no decision can be declared done on the strength of a task checkbox alone.
+
+## How to read this appendix
+
+**Status** has four values.
+
+| Status | Means |
+|---|---|
+| `implemented` | The behaviour exists in code and at least one named automated test or script in this repository exercises it. The post-fix regression run recorded under "Verification gates" executed the suites against this tree; the rows marked manual are still manual. |
+| `partially_implemented` | The main path exists, but a named part is missing, policy-only, or has no executable evidence. The deviation column names the gap. |
+| `deferred` | Deliberately postponed, with a recorded trigger. |
+| `blocked` | Cannot be accepted until the testnet rehearsal (15.3) runs. |
+
+**Evidence** is a file path, a test node, or a command. Paths are relative to the repository root;
+`tests/` means `apitokenStellar/tests/` unless the path starts with an app name. The scenario IDs
+(PL-xx, SMQ-xx, TG-xx, ...) refer to `docs/security-test-matrix.md`, which maps every spec scenario to
+a test.
+
+**Deviation** points at the D-xx entries in the last section, or names a scenario-level gap that has no
+D entry (for example, `SMQ-18`). `—` means none.
+
+No decision is marked `implemented` on the strength of the 15.3 rehearsal. That rehearsal has not
+run; D-07 records it.
+
+## Traceability
+
+| # | Decision | Requirement | Tasks | Status | Evidence | Deviation |
+|---|---|---|---|---|---|---|
+| 1 | Hybrid custodial and self-service purchase | purchase-lifecycle: fiat follows a custodial state machine; crypto settles without a custodial position | 4.1-4.3, 4.8 | partially_implemented | `tests/test_orders.py` (11 tests), `tests/test_reconciliation.py` (11), PL-01...PL-06 | D-01 |
+| 2 | Persisted quote with an exact integer total | signed-mint-quote: every mint is backed by a server-issued quote; the quoted total is computed exactly | 3.3, 3.6, 5.1 | implemented | `tests/test_quotes.py` (14), `tests/test_money.py`; SMQ-01...SMQ-06 | — |
+| 3 | Versioned preimage over the whole authorization context | signed-mint-quote: the signed preimage binds the authorization context | 3.1, 3.4 | implemented | `tests/test_signing.py` (21); lunarxy-token `test_v2_rejects_*` (7); SMQ-07...SMQ-11 | — |
+| 4 | Canonical order and receipt, single-use hashes | purchase-lifecycle: order and receipt fields are canonically verified; hashes and orders are single-use | 4.4, 4.5 | implemented | `tests/test_receipts.py` (23), `tests/test_schema_constraints.py` (20); PL-08...PL-12 | — |
+| 5 | No administrator mint; governed signer key | token-governance: no administrator bypass; signer changes are timelocked M-of-N | 3.2, 13.1, 13.2 | implemented | lunarxy-token `test_admin_mint_unavailable`, `test_supply_cap_enforced_on_signed_mint`, `test_signer_rotation_single_admin_refused`, `test_signer_key_rotated_event_contents`; TG-01...TG-05 | D-09 |
+| 6 | KYC approval does not grant issuer authority | compliance-registry: KYC approval does not grant issuer authority | 6.1-6.3 | implemented | `tests/test_kyc_compliance.py` (3), `tests/test_compliance_issuer_grants.py` (4); CR-01...CR-03 | — |
+| 7 | Signed wallet binding | wallet-identity: binding requires a signed challenge; one active wallet per account | 6.4-6.6 | implemented | `tests/test_wallet_binding.py` (9), `tests/test_compliance.py::test_stale_wallet_is_not_used`; WI-01...WI-08 | — |
+| 8 | Atomic integer ledger | financial-ledger: integer minor units; atomic non-negative mutations; idempotency keys | 5.1-5.3 | implemented | `tests/test_money.py`, `tests/test_wallet_ledger.py`, `tests/test_idempotency.py`; FL-01...FL-07 | — |
+| 9 | Secrets hardening without rotating now | deployment-security: no usable production default; Vault least privilege; rotation before mainnet | 7.1, 7.2, 7.4, 12.1, 15.4 | implemented | `tests/test_config_startup.py`, `tests/test_admin_bootstrap.py`, `tests/test_image_hygiene.py`, `docker/tests/verify_vault_policies.sh`, `docker/vault/policies/*.hcl`, `docs/pre-mainnet-key-rotation.md` | rotation deferred by design (15.4 checklist complete, not executed) |
+| 10 | Stored XSS from investor data reaches the admin console | data-protection: investor profile data is rendered as text | 11.1-11.3 | implemented | `superWebAdminStellar/tests/investorDataRendering.test.ts`, `tests/csv.test.ts`, `tests/test_html_sanitizer.py`; DP-01...DP-03 | — |
+| 11 | Refresh in a cookie, access token in memory | session-security: tokens outside script-readable storage; refresh rotates | 8.1, 8.2, 8.4 | implemented | `tests/test_session_security.py` (21, cookie flags/rotation/family revocation), both `src/store.ts`; SS-01...SS-07 | SS-01/SS-02 are manual and unexecuted (D-07) |
+| 12 | JWT reflects current account state | session-security: JWT authorization reflects current account state | 8.3, 6.5 | implemented | `tests/test_session_security.py::test_token_version_change_invalidates_older_tokens`, `::test_refresh_reads_current_kyc_instead_of_the_old_claim`, `::test_deactivated_account_token_stops_working`; SS-08...SS-11 | — |
+| 13 | Governance display-versus-signing TOCTOU | governance-console: approvals bind to the reviewed hash; the console re-reads before signing | 10.5, 13.3 | implemented | lunarxy-token `test_golden_proposal_digests`, `test_stale_hash_from_a_replaced_upgrade_proposal_is_rejected`; `superWebAdminStellar/tests/governanceGuard.test.ts`; GC-01...GC-04, TG-06, TG-07 | — |
+| 14 | CMS and KYC sanitization plus CSP | data-protection: CMS content allowlisted and sanitized; CSP excludes inline script and bounds inline style | 11.3 | implemented | `tests/test_html_sanitizer.py`, `tests/test_cms_sanitization.py`, `superWeb*/tests/cmsSanitization.test.ts`, `superWeb*/tests/csp.test.ts`; DP-04...DP-07, DP-21, DP-22 | D-03 |
+| 15 | Structured allowlisted logs | data-protection: logs record only allowlisted fields; client-api-contract: no sensitive console output | 7.3, 12.6 | partially_implemented | `tests/test_request_logging.py` (3), `superWeb*/tests/logging.test.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`; DP-08...DP-10, CAC-11, CAC-12 | D-06 |
+| 16 | Upload and PDF limits | data-protection: uploads and PDF processing are bounded | 11.4, 11.6 | partially_implemented | `tests/test_uploads.py` (20), `tests/test_antivirus.py` (13); DP-11...DP-14, DP-19, DP-20 | D-04 |
+| 17 | Deploy is single-flight | deployment-security: contract deployment is single-flight and recoverable; invest-contract-registry: read-only projection | 10.1-10.4 | implemented | `tests/test_deployment.py` (13); DS-07...DS-10, ICR-01...ICR-05 | — |
+| 18 | Payments go to treasury; residue only through M-of-N sweep | signed-mint-quote: payments settle in the treasury; token-governance: sweep is a governed recovery | 3.5, 3.6, 13.9 | implemented | lunarxy-token `test_payment_routed_to_treasury`, `test_treasury_balance_delta_exact`, `test_sweep_residue_executes_with_threshold_and_event`; SMQ-12...SMQ-16 | D-10 |
+| 19 | Compliant-ID governance | compliance-registry: the registry is governed by M-of-N administrators | 14.1 | implemented | compliant-id `test_single_admin_cannot_change_registry`, `test_admin_change_timelocked_and_emitted`, `test_lost_administrator_recovery`; CR-04...CR-06 | D-12 |
+| 20 | Issuer- and epoch-scoped certificates | compliance-registry: certificates are scoped to issuer and epoch | 14.2, 14.3 | implemented | compliant-id `test_removed_issuer_certificate_ignored`, `test_epoch_advance_invalidates_certificates`; CR-07, CR-08 | — |
+| 21 | On-chain compliance is authoritative | compliance-registry: on-chain compliance is authoritative and fails closed; country participates | 3.7, 6.6, 14.4 | implemented | `tests/test_compliance.py` (6), `tests/test_signing.py::test_compliance_lookup_failure_returns_503`, lunarxy-token `test_registry_unreachable_denies_movement`; CR-09...CR-12, SMQ-21, SMQ-22 | D-08 |
+| 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | partially_implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`; CR-13...CR-16 | D-10, D-11 |
+| 23 | Financial idempotency | financial-ledger: every financial command carries an idempotency key; quota is reserved conditionally | 4.5, 5.3-5.5 | implemented | `tests/test_idempotency.py` (8), `tests/test_quota.py` (5), `tests/test_distributions.py` (5); FL-07...FL-13, PL-11 | — |
+| 24 | Alembic repaired with a baseline | deployment-security: schema changes run as versioned migrations before the API starts | 2.1-2.5 | implemented | `apitokenStellar/alembic/env.py`, `alembic/versions/` (11 revisions, baseline `64669b809089`), `api/v1/db_revision.py`, `main.py:59`, `docker/mysql/init/01-database-users.sh`; DS-11...DS-14 | — |
+| 25 | One network selector | stellar-network-config: one selector derives every network-dependent value | 12.3, 3.6 | implemented | `apitokenStellar/config.py:32-56`, `tests/test_network_config.py` (5); SNC-01...SNC-04 | D-08 |
+| 26 | Scoped project administrators | access-control: administrative authority is global or explicitly scoped | 9.1, 9.2 | implemented | `tests/test_access_control.py` (17); AC-01...AC-06 | — |
+| 27 | Client quote-binding validation | signed-mint-quote: the client validates the quote before signing; governance-console: re-read before signing | 10.5, 12.4 | partially_implemented | `superWebStellar/src/services/stellar/purchaseAuthorization.ts` (`assertSignatureMatchesOrder`, called from `PaymentView.vue:565-571`) and `superWebStellar/tests/purchaseAuthorization.test.ts` (SMQ-17); `superWebAdminStellar/tests/governanceGuard.test.ts` (console re-read and hash binding); backend refuses a substituted treasury or token (`tests/test_signing.py:623,643`) | SMQ-18 typed confirmation (D-13 resolved) |
+| 28 | Await on-chain confirmation | purchase-lifecycle: confirmation requires both on-chain and backend evidence | 4.6, 4.7 | implemented | `tests/test_receipts.py::test_successful_confirmation_credits_once`, `::test_success_without_a_consumed_quote_stays_uncredited`, `::test_on_chain_failure_marks_the_order_failed`; PL-15...PL-17 | test gap for PL-14 (manual) |
+| 29 | Upgrade timelock | token-governance: upgrades are timelocked, expiring and auditable | 13.5 | implemented | lunarxy-token `test_upgrade_before_window_rejected`, `test_expired_upgrade_rejected`, `test_emergency_pause_independent_of_upgrade`; TG-11...TG-13 | — |
+| 30 | Global pause coverage | token-governance: global pause covers every value-moving entry point | 13.6 | implemented | lunarxy-token `test_user_mint_blocked_when_paused`, `test_governance_still_available_while_paused`, `test_recovery_burn_while_paused`; TG-14...TG-16 | D-10 |
+| 31 | Execution-time invariant revalidation | token-governance: execution revalidates invariants against current state | 13.4 | implemented | lunarxy-token `test_threshold_change_invalidates_open_approvals`, `test_execution_rechecks_preconditions`, `test_concurrent_governance_changes_serialized`; TG-08...TG-10 | — |
+| 32 | Payment-token allowlist and balance delta | signed-mint-quote: only allowlisted payment tokens are accepted | 3.5 | implemented | lunarxy-token `test_non_allowlisted_token_rejected`, `test_fee_on_transfer_shortfall_rejected`, `test_treasury_balance_delta_exact`; SMQ-14...SMQ-16 | — |
+| 33 | Portfolio IDOR | access-control: investor portfolio access is bound to the authenticated investor | 9.3 | implemented | `tests/test_access_control.py::test_investor_portfolio_ignores_foreign_user_filter`, `::test_invest_filter_does_not_widen_portfolio`, `::test_admin_portfolio_endpoint_requires_scope`; AC-07...AC-09 | — |
+| 34 | CORS allowlist | session-security: CORS allows only explicitly listed origins | 8.4 | implemented | `tests/test_transport_hardening.py` (12); SS-12...SS-14 | — |
+| 35 | Rate limiting and password reset | session-security: authentication attempts are rate limited and uniformly answered | 8.5 | partially_implemented | `tests/test_rate_limit.py` (14), `docs/rate-limits.md`; SS-15...SS-18 | D-02 |
+| 36 | KYC document encryption | data-protection: KYC documents are encrypted and access-controlled | 11.5 | partially_implemented | `tests/test_kyc_documents.py` (12), `api/v1/services/kyc_storage.py`, `vault/transit.py`; DP-15...DP-18 | D-05 |
+| 37 | Asynchronous confirmation | purchase-lifecycle: transaction confirmation is asynchronous and bounded | 4.6 | implemented | `tests/test_receipts.py::test_successful_confirmation_credits_once` (202 plus bounded timeout), `::test_malformed_hash_is_rejected_synchronously`, `::test_repeated_polls_do_not_duplicate_work`; PL-17...PL-19 | — |
+| 38 | Deployment script hygiene | deployment-security: deployment scripts do not expose secrets | 12.8 | implemented | `tests/test_deploy_scripts.py` (10), `stellar_contracts/scripts/lib/secret-safety.sh`; DS-15...DS-17 | — |
+| 39 | Container hardening | deployment-security: production containers are minimal and constrained | 12.2, 7.4 | implemented | `docker/backend.prod.Dockerfile`, `docker/tests/verify_prod_image.sh`, `tests/test_image_hygiene.py`; DS-18...DS-21 | — |
+| 40 | Integer money model | financial-ledger: monetary values are integers in minor units | 5.1, 3.3 | implemented | `tests/test_money.py` (4), `tests/test_quotes.py::test_rounding_half_up_reproducible`, `tests/test_migrations_money_backfill.py`; FL-01, FL-02 | — |
+| 41 | `signer_key_rotated` event | token-governance: signer rotation emits an auditable event | 13.2 | implemented | lunarxy-token `test_signer_key_rotated_event_contents`; TG-04 | — |
+| 42 | Unified TTL policy | token-governance: TTLs are extended on write and cover quote lifetimes | 13.7 | implemented | lunarxy-token `test_nonce_ttl_covers_quote_validity_and_operational_window`, `test_archived_and_restored_nonce_cannot_replay`, `test_instance_ttl_started_in_constructor`; TG-17, TG-18 | — |
+| 43 | Fail-closed nonce | signed-mint-quote: nonce verification fails closed | 3.4 | implemented | `tests/test_signing.py::test_nonce_rpc_failure_returns_503_and_no_signature`, `::test_unparseable_nonce_returns_503_and_logs`, `::test_nonce_read_retries_are_bounded`; SMQ-19, SMQ-20 | — |
+| 44 | Remove sensitive console output | client-api-contract: sensitive values are never written to the console | 12.6 | implemented | `superWeb*/src/services/logger.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`, `superWeb*/tests/logging.test.ts`; CAC-11, CAC-12 | — |
+| 45 | Administrator set bounds | token-governance: administrator set changes are bounded | 13.8 | implemented | lunarxy-token `test_eleventh_admin_proposal_rejected`, `test_admin_execution_rechecks_the_bound`, `test_admin_set_at_maximum_is_accepted`; TG-19, TG-20 | — |
+| 46 | Child resource ownership | access-control: child resources verify their parent | 9.4 | implemented | `tests/test_access_control.py::test_child_under_foreign_parent_returns_404`, `::test_cross_parent_mutation_refused`, `::test_orphan_child_create_refused`; AC-10...AC-12 | — |
+| 47 | `simple-token` is test-only | token-governance: simple-token is not a production token | 13.10 | implemented | `stellar_contracts/scripts/production-contracts.txt`, `scripts/lib/production-contracts.sh`, simple-token `test_not_listed_as_a_production_contract`; TG-21, TG-22 | — |
+| 48 | Generic traceable errors | client-api-contract: error responses are generic and traceable; HTTP status reflects the outcome | 12.5, 12.7 | implemented | `tests/test_error_envelope.py` (5), `tests/test_invest_phases_status.py` (3); CAC-01...CAC-03, CAC-13, CAC-14 | — |
+| 49 | `status_de` typo | client-api-contract: HTTP status codes reflect the outcome | 12.7 | implemented | `tests/test_invest_phases_status.py`; CAC-13, CAC-14 | — |
+| 50 | Safe query and path encoding | client-api-contract: API calls encode identifiers and parameters safely | 12.4 | implemented | `superWeb*/src/services/apiPath.ts` plus `tests/apiClient.test.ts` in both apps; CAC-04...CAC-06 | — |
+| 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
+
+**Counts:** 51 decisions — 44 `implemented`, 7 `partially_implemented` (1, 15, 16, 22, 27, 35, 36),
+0 `deferred`, 0 `blocked`. Twelve deviations remain open (D-01…D-12); D-13 is kept below as resolved
+history and is not counted. No decision is marked `blocked` because none of the 51 depends on the 15.3
+rehearsal for its implementation: every one has contract, unit or integration evidence in the tree.
+The rehearsal is the system-level acceptance gate, and its absence is recorded as D-07.
+
+## Deviations
+
+Every entry below is a real gap found by reading the code and the docs in this repository, not a
+planned follow-up. Line numbers are from the files at the time of this appendix. Twelve are open
+(D-01…D-12); D-13 is retained at the end as resolved history and is excluded from that count.
+
+### D-01 — Custodial delivery to the investor wallet is not implemented
+
+- **Decision:** 1. **Status:** partially implemented.
+- **Evidence:** `apitokenStellar/api/v1/services/fiat_issuance.py:273` creates the custodial position
+  with `delivered_amount=0`. There is no service or endpoint that performs the treasury `transfer`
+  and the matching ledger reduction; a repository search for a delivery path returns only model fields
+  and the comment in `api/v1/models/models_security.py:192-193`.
+- **Recorded as:** `docs/security-test-matrix.md` PL-07 is `manual` and says "no delivery endpoint
+  exists yet".
+- **Impact:** an investor's custodial entitlement exists only in the ledger. Delivering the tokens is
+  an operator-run transfer outside the backend, so the "separate transfer" scenario is unverified and
+  unenforced.
+
+### D-02 — Rate limiting is per process; there is no shared store
+
+- **Decision:** 35. **Status:** partially implemented.
+- **Evidence:** `api/v1/services/rate_limit.py:3-10` ("This stack has no Redis, so the backend is
+  in-process"), `config.py:133`, `docs/rate-limits.md:9-17`.
+- **Impact:** with N uvicorn workers the effective budget is about N times the documented table, and
+  counters reset on restart. The proxy layer (`docker/proxy/nginx.conf`, SS-18) is the second layer
+  and is not optional. A multi-worker production deployment that relies on the application limiter
+  alone would be outside the design.
+
+### D-03 — CSP retains `style-src-attr 'unsafe-inline'`
+
+- **Decisions:** 10, 14. **Status:** accepted residual risk, documented.
+- **Evidence:** `docs/content-sanitization.md:140-172` (the accepted decision, the option table and
+  the exit plan); `superWeb*/tests/csp.test.ts:63` pins the allowance to the attribute slot and keeps
+  `script-src 'self'`. The consumed inventory is 445 static `style="..."` attributes, 20 `:style`
+  bindings, 48 imperative writes and Materialize's CSSOM writes.
+- **Impact:** CSS-only injection (exfiltration and layout spoofing); no script execution. Removing the
+  allowance requires moving inline styles to classes, which is a separate change.
+
+### D-04 — A mandatory antivirus is policy, not code enforcement
+
+- **Decision:** 16. **Status:** partially implemented.
+- **Evidence:** `config.py:172-178` defaults to `ANTIVIRUS_COMMAND=""` and
+  `ANTIVIRUS_REQUIRED=False`; `api/v1/services/antivirus.py:11-36` describes a pluggable hook and
+  fails closed only when `ANTIVIRUS_REQUIRED=true`; `docs/data-handling.md:114`.
+- **Impact:** a deployment that never sets the flag accepts unscanned uploads. The fail-closed behaviour
+  exists and is tested (`tests/test_antivirus.py::test_required_without_scanner_blocks_the_file`), but
+  "scanning is mandatory" is an operator policy the code cannot enforce by default.
+
+### D-05 — Payment proofs and `users_documents_others` remain plaintext
+
+- **Decision:** 36. **Status:** partially implemented.
+- **Evidence:** `docs/data-handling.md:138-143`. Payment proofs
+  (`private/upload_files/earastellar/payment_proofs/<order_id>/`, written by `services/orders.py`)
+  and supporting documents (`users_documents_others`, served base64 by
+  `GET /v1/private/users/documents_others/{user_id}`) pass the same upload validation but are not
+  Transit-encrypted. Only KYC documents are (`services/kyc_storage.py`).
+- **Impact:** anyone with the `private/` volume reads them. They must stay out of images and
+  unencrypted backups, and no static route may be added. This is stated in the doc, not enforced.
+
+### D-06 — Log retention, access control and encryption are not implemented
+
+- **Decision:** 15. **Status:** partially implemented.
+- **Evidence:** `docs/data-handling.md:56-68`. `docker-compose.yml` sets no `logging:` driver
+  options, so the local stack keeps container logs with the json-file defaults and no size cap.
+  Retention, collector-side access control and at-rest encryption are deployment responsibilities.
+- **Impact:** the spec sentence "retention, access and encryption SHALL be configured" is satisfied
+  only by operator configuration; the application guarantees the seven allowlisted fields and nothing
+  more. Treating container defaults as a retention policy is explicitly called out as wrong in the doc.
+
+### D-07 — Task 15.3 (testnet rehearsal) is blocked
+
+- **Decisions:** none directly; it is the system-level gate. **Status:** blocked.
+- **Evidence:** `docs/testnet-rehearsal.md:3-6` — "Status: BLOCKED — not executed", with the step
+  script, evidence requirements and the blocker list; `openspec/changes/security-hardening/tasks.md`
+  leaves 15.3 unchecked.
+- **Impact:** no decision is `blocked` by it because each has contract or integration evidence, but the
+  whole stack has never been exercised against a real network in one run. Any claim about end-to-end
+  behaviour (deploy, bind, KYC, fiat and crypto purchase, governance, pause) is currently backed by
+  unit and integration tests only.
+
+### D-08 — Mainnet uses a community RPC and has no Compliant-ID registry
+
+- **Decisions:** 21, 22, 25. **Status:** recorded limitation.
+- **Evidence:** `apitokenStellar/config.py:41-49`: `rpc_url` is `https://mainnet.sorobanrpc.com`
+  ("SDF does not run a public Soroban RPC for mainnet") and `compliant_id_contract_id` is `None`.
+  `docs/stellar-network.md` states the same.
+- **Impact:** selecting mainnet today yields a network with no registry in the table, so every
+  operation that needs compliance fails closed. Mainnet is not a supported deployment target yet; a
+  production rollout needs its own registry deployment and a reviewed RPC choice.
+
+### D-09 — Full signer-key curve validation is backend-only
+
+- **Decision:** 5. **Status:** partially implemented.
+- **Evidence:** `stellar_contracts/contracts/lunarxy-token/src/signer.rs:33-41`: the on-chain check
+  rejects only the all-zero key and says "Full curve validation is the backend's responsibility before
+  it calls this." The rotation proposal stores what the committee approves.
+- **Impact:** the committee can register a non-canonical or small-order key that the host may accept
+  for verification. The backend validates before proposing, but the contract does not, so the guarantee
+  depends on the operator tooling and on the committee reading the key it approves.
+
+### D-10 — Recovery has no timelock or expiry; the token's registry change auto-executes
+
+- **Decisions:** 18, 22, 30. **Status:** recorded design limitation.
+- **Evidence:** `recovery.rs:73-81` — `RecoveryProposal` carries no `execute_after` or
+  `expires_at`; approval at threshold executes. `compliance.rs:174` and `:205` call
+  `maybe_execute_registry_proposal`, and `:233-242` applies the change as soon as the approval count
+  reaches the snapshot. `docs/compliance-model.md:301-305` states it and notes that with
+  `threshold = 1` a single administrator can change the registry.
+- **Impact:** the pause-independent recovery path is fast by design but has no review window, and a
+  registry change has no timelock at all. Deploying with a threshold above 1 is the only mitigation.
+
+### D-11 — `burn` and `burn_from` do not consult the compliance registry
+
+- **Decision:** 22. **Status:** partially implemented.
+- **Evidence:** `contract.rs:258-284` — both burn entry points check pause, non-negative amount and
+  freeze, then spend the balance; there is no `compliance::require_compliant` call.
+  `compliance.rs:1-9` lists the gated paths as transfer, transfer_from and the two mint entry points.
+- **Impact:** a holder whose compliance record is revoked can still destroy their own tokens, and a
+  frozen/unverified account can reduce total supply. This is not value creation, but it is a movement
+  outside the stated "compliance before any holder position moves" rule.
+
+### D-12 — Compliant-ID issuer management remains single-administrator
+
+- **Decision:** 19. **Status:** partially implemented.
+- **Evidence:** `docs/compliance-model.md:315,336` — `add_trusted_issuer` is a single-admin call,
+  and issuer and restricted-country management are listed as single-administrator. The 3-5 admin M-of-N
+  governance (14.1) covers admin set, pause, upgrade and rotation, not issuer grants.
+- **Impact:** one compromised registry administrator can mint compliance records for arbitrary wallets
+  by adding an issuer key, which is the authority 14.2/14.3 then scope. The admin-set threshold does
+  not protect this path.
+
+### D-13 — (resolved 2026-12-03) The investor client validates the quote; typed confirmation is still missing
+
+- **Decision:** 27. **Status:** resolved for the quote-binding half; the typed-confirmation half is an
+  open gap tracked by SMQ-18. This entry is not counted among the twelve open deviations.
+- **Was:** `PaymentView.vue` passed `sigResponse.data` straight into `stellarService.mintWithToken` with
+  no comparison of `amount`, `total_payment`, `treasury` or `payment_token` against the values the page
+  displayed, and `StellarService.ts` rejected only a response whose contract addresses were missing.
+- **Now:** `superWebStellar/src/services/stellar/purchaseAuthorization.ts:129-168` builds the nine
+  `user_mint_with_token` arguments in contract order, and `:179-240` (`assertSignatureMatchesOrder`)
+  compares order id, contract, caller, amount, total, treasury, network, payment token and expiry against
+  the freshly read order (`GET /buy_tokens/{order_id}`) and the displayed form, throwing before Freighter
+  is asked to sign. `PaymentView.vue:565-571` aborts the flow on any mismatch.
+  `superWebStellar/tests/purchaseAuthorization.test.ts` pins each refusal (substituted contract, amount,
+  total, wallet, treasury, network, order, payment token, expiry).
+- **Still open:** typed confirmation (SMQ-18). `PaymentView.vue:471` keeps the click-through modal
+  ("Estas seguro de que quieres comprar..."), so the investor never types the amount or total. This is an
+  informed-consent gap, not a substitution gap: the client now refuses a quote that differs from the order
+  it displayed, and the contract still enforces the signed values.
+- **Why the deviation closes:** the deviation was "the client cannot notice that the quote it is about to
+  sign is not the one it showed the user". It can now, and the tests pin it. What remains is the separate
+  confirmation step, which `docs/security-test-matrix.md` records as SMQ-18 `manual`/not implemented.
+
+## Coverage gaps that are not deviations
+
+These have no automated test, but the code path exists; they are listed so a reviewer does not mistake
+a green suite for proof.
+
+| Item | Why it is manual | Where |
+|---|---|---|
+| PL-14 — a `failed` receipt is never promoted to `paid` silently | `confirmations.reconcile_by_hash` only resumes a recorded receipt through an explicit call and a fresh chain read; no test drives a failed-to-paid promotion | `docs/security-test-matrix.md` PL-14 |
+| SS-01, SS-02 — no token in script-readable storage | browser inspection; the code is `src/store.ts` in both apps, which persists only non-credential state | `docs/security-test-matrix.md` SS-01, SS-02 |
+| DP-07 (browser half) — inline script is refused by the browser | CSP is asserted statically in `csp.test.ts`; the injection check needs a browser | `docs/security-test-matrix.md` DP-07 |
+| TG-22 — simple-token status documented | reading `contracts/simple-token/README.md` | `docs/security-test-matrix.md` TG-22 |
+| GC-05, GC-06 — timelock and expiry on the console | exercised with proposal fixtures; only upgrade and signer-rotation proposals carry `execute_after`/`expires_at` on-chain (`storage_types.rs:145-152,196-201`) | `docs/security-test-matrix.md` GC-05, GC-06 |
+
+## Verification gates
+
+| Gate | State | Consequence |
+|---|---|---|
+| 15.2 full regression (`make verify`) | passed 2026-12-03 after the investor-side fixes: contracts 244 (56 `compliant-id` + 177 `lunarxy-token` + 11 `simple-token`), backend 416 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
+| 15.3 testnet rehearsal | blocked (D-07) | The end-to-end path has never run against a real network; system-level acceptance is pending. |
+| 15.4 pre-mainnet key rotation | complete, not executed by design | `docs/pre-mainnet-key-rotation.md` inventories every exposed credential and no rotation was performed; mainnet launch is gated on running it. |
+
+## Method
+
+The appendix was built by reading, not by trusting the task list: `proposal.md`, `design.md`,
+`tasks.md` and the eleven spec files of the change; `.context/audits/security-audit-2026-11-30.md`
+and `.context/audits/security-triage-2026-12-03.md`; `docs/security-test-matrix.md`; the contract
+sources under `stellar_contracts/contracts/*/src`; the backend under `apitokenStellar/`; and both
+frontends' `src/services` and `tests`. Test names were matched against the files that contain them.
+Where a doc and the code disagreed, the code won and the doc was corrected in the same change
+(`AGENTS.md`, `docs/deployment-lifecycle.md`, `stellar_contracts/docs/TEST_COVERAGE.md` and the matrix
+rows corrected in this appendix). D-13 was re-checked against the shipped client code on 2026-12-03 and
+closed; the appendix and the triage were updated together.
+
+## Related documents
+
+- `docs/security-test-matrix.md` — every spec scenario and decision mapped to a named test or a
+  manual check.
+- `docs/testnet-rehearsal.md` — the blocked 15.3 procedure and its evidence requirements.
+- `docs/pre-mainnet-key-rotation.md` — the 15.4 checklist.
+- `docs/compliance-model.md` — the compliance surface referenced by decisions 19-22.

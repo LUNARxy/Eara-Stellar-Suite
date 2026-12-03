@@ -261,6 +261,7 @@ eara-stellar-suite/
 │           └── [10 snapshot JSON files]
 │
 ├── scripts/
+│   ├── lib/secret-safety.sh          # shared no-secret-in-argv/logs conventions
 │   ├── deploy-compliant-id.sh
 │   ├── deploy.sh
 │   ├── mint.sh
@@ -311,6 +312,29 @@ eara-stellar-suite/
 - Python 3.10+ and [uv](https://docs.astral.sh/uv/)
 - A funded Stellar Testnet account ([Friendbot](https://friendbot.stellar.org/))
 
+### Environment configuration
+
+Configuration is not optional and has no hidden defaults: the backend refuses to start without
+`SQLALCHEMY_DATABASE_URL` and `JWT_SECRET_KEY`, and the compose stack refuses to start without the
+variables it marks mandatory. Signing keys live in Vault, never in `.env`. The full list of required
+and optional variables, the development/production differences and the forbidden defaults are in
+[`docs/environments.md`](docs/environments.md).
+
+### Security and operations documentation
+
+| Document | Covers |
+|---|---|
+| [`docs/environments.md`](docs/environments.md) | Environment separation, required and optional variables, forbidden defaults, image hygiene. |
+| [`docs/pre-mainnet-key-rotation.md`](docs/pre-mainnet-key-rotation.md) | The pre-mainnet key-rotation checklist: every credential that could have been exposed, its rotation and verification, still unexecuted. |
+| [`docs/stellar-network.md`](docs/stellar-network.md) | The single `STELLAR_NETWORK` selector, the per-network table, legacy overrides, the mainnet caveat. |
+| [`docs/production-containers.md`](docs/production-containers.md) | The production image and compose constraints, writable paths, Vault tokens per workload, required environment. |
+| [`docs/api-client-conventions.md`](docs/api-client-conventions.md) | The shared frontend client, identifier validation, the error envelope and client error kinds, the redacting logger and lint rule. |
+| [`docs/security-test-matrix.md`](docs/security-test-matrix.md) | Every spec scenario and decision mapped to a named test or a manual check. |
+| [`docs/security-traceability.md`](docs/security-traceability.md) | The 51 decisions reviewed against requirements, tasks, status, evidence and recorded deviations (OpenSpec task 15.5). |
+| [`docs/compliance-model.md`](docs/compliance-model.md) | Compliant-ID governance, certificates, issuer and epoch semantics, the entry-point contract, LunarXY fail-closed enforcement and the registry deployment order. |
+| [`docs/deployment-lifecycle.md`](docs/deployment-lifecycle.md) | Contract deployment states, idempotency, reconciliation and the script secret convention. |
+| [`docs/testnet-rehearsal.md`](docs/testnet-rehearsal.md) | The end-to-end testnet rehearsal: prerequisites, step-by-step commands, evidence, acceptance criteria and the current blocker (OpenSpec task 15.3). |
+
 ### Installation
 
 ```bash
@@ -338,7 +362,7 @@ cargo test
 bash scripts/deploy.sh deploy --network testnet --source admin1 --admin-keys "admin1,admin2,admin3" --threshold 2 --name "LUNARXY" --symbol "LUNARXY"
 
 # deploy compliant
-bash scripts/deploy-compliant-id.sh deploy --network testnet --source admin1 --admin admin1
+bash scripts/deploy-compliant-id.sh deploy --network testnet --source admin1 --admin-keys "admin1,admin2,admin3" --threshold 2
 
 ```
 

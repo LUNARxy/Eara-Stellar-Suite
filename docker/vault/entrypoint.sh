@@ -2,10 +2,14 @@
 # Vault entrypoint for local development: initialise on first boot and unseal
 # on every boot, so `docker compose up` is a single command.
 #
-# This is a DEV convenience and is NOT a production pattern: the unseal keys
-# and the root token are written next to the data volume, which defeats the
-# point of sealing. In production an operator unseals by hand (or uses an auto
-# unseal KMS) and the root token is not stored on disk.
+# This is a DEV convenience and is NOT a production pattern: the unseal key and
+# the root token are written to the init file next to the data volume, which
+# defeats the point of sealing. In production an operator unseals by hand (or
+# uses an auto unseal KMS) and the root token is not stored on disk.
+#
+# The root token is used here only for bootstrap (enable engines, write the
+# workload policies, issue one scoped token per workload). Runtime containers
+# receive a scoped token, never root (task 12.1).
 set -eu
 
 export VAULT_ADDR="http://127.0.0.1:8200"
@@ -48,28 +52,76 @@ if vault status 2>/dev/null | grep -q "Sealed *true"; then
     vault operator unseal "$UNSEAL_KEY" >/dev/null
 fi
 
-# Every admin command below needs an authenticated client.
+# Every admin command below needs an authenticated client. This is the one and
+# only use of the root token: bootstrap. It is never written anywhere a runtime
+# container can read it (task 12.1).
 export VAULT_TOKEN="$ROOT_TOKEN"
 
-# The seed job authenticates with this token, so it has to be readable from
-# another container. The file lives on the shared volume.
-printf '%s' "$ROOT_TOKEN" > /vault/data/root-token
-chmod 644 /vault/data/root-token
+# A volume initialised by an older entrypoint still holds a world-readable copy
+# of the root token from that bootstrap. The token itself stays valid (it is the
+# one in .init.json), but the shared file must not survive: nothing reads it any
+# more and it would keep the root token in a runtime-visible location forever.
+rm -f /vault/data/root-token
 
 # Enable the KV v2 mount the client expects, once.
 if ! vault secrets list 2>/dev/null | grep -q '^secret/'; then
     vault secrets enable -path=secret -version=2 kv >/dev/null
 fi
 
-# A token with a fixed id, so `docker compose` can hand the same value to every
-# service through an environment variable instead of sharing the data volume.
-# Root policy is acceptable here because this volume is throwaway local state;
-# a real deployment issues scoped tokens per service.
-if [ -n "${VAULT_DEV_TOKEN:-}" ]; then
-    if ! vault token lookup "$VAULT_DEV_TOKEN" >/dev/null 2>&1; then
-        vault token create -id="$VAULT_DEV_TOKEN" -policy=root -orphan >/dev/null
-    fi
+# Transit: KYC documents are envelope-encrypted per file (task 11.5). The app
+# asks Vault for a data key per document and stores the wrapped copy next to the
+# ciphertext; the wrapping key never leaves Vault. Idempotent: enable once,
+# create the key once, never rotate here (rotation is an explicit operation).
+if ! vault secrets list 2>/dev/null | grep -q '^transit/'; then
+    vault secrets enable -path=transit transit >/dev/null
 fi
+KYC_TRANSIT_KEY_NAME="${KYC_TRANSIT_KEY_NAME:-eara-kyc-documents}"
+if ! vault read "transit/keys/$KYC_TRANSIT_KEY_NAME" >/dev/null 2>&1; then
+    vault write "transit/keys/$KYC_TRANSIT_KEY_NAME" type=aes256-gcm96 >/dev/null
+fi
+
+# ── Per-workload tokens (task 12.1) ────────────────────────────────────────
+# The root token above exists only for this bootstrap block. Each workload gets
+# its own token, with a policy scoped to the paths and capabilities it needs
+# (docker/vault/policies/*.hcl). Compose hands the API the `api` token and the
+# seed job the `seed` token; the `deploy` token is for a split deployment
+# worker. Nothing outside this script sees a root token.
+for policy in api seed deploy; do
+    vault policy write "eara-$policy" "/vault/policies/$policy.hcl" >/dev/null
+done
+
+# Fixed token ids so compose can pass different tokens to different services
+# through environment variables, without sharing the data volume. An existing
+# token is revoked first: a volume initialised by an older entrypoint holds a
+# root-policy token under the same id, and silently keeping it would defeat the
+# whole point of scoping. Policy *content* is live, but a token's policy *set*
+# is fixed at creation, so the token has to be reissued when the set changes.
+# TTL is long on purpose: this is throwaway local state, reissued on boot.
+issue_scoped_token() {
+    token_id="$1"
+    policy_name="eara-$2"
+    if [ -z "$token_id" ]; then
+        echo "vault: no token id supplied for policy $policy_name" >&2
+        exit 1
+    fi
+    if vault token lookup "$token_id" >/dev/null 2>&1; then
+        vault token revoke "$token_id" >/dev/null
+    fi
+    vault token create \
+        -id="$token_id" \
+        -policy="$policy_name" \
+        -orphan \
+        -ttl=8760h \
+        >/dev/null
+}
+
+issue_scoped_token "${VAULT_API_TOKEN:-}" api
+issue_scoped_token "${VAULT_SEED_TOKEN:-}" seed
+issue_scoped_token "${VAULT_DEPLOY_TOKEN:-}" deploy
+
+# Drop the root token from this shell before the foreground server is waited on,
+# so the process that keeps running does not carry it in its environment.
+unset VAULT_TOKEN ROOT_TOKEN UNSEAL_KEY
 
 echo "vault: ready and unsealed"
 

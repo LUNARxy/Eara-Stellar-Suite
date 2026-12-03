@@ -1,0 +1,205 @@
+# Production stack for Eara Stellar Suite (OpenSpec `security-hardening`, 12.2).
+#
+# This file is NOT the development stack. docker-compose.yml stays as it is:
+# source bind mounts, `uvicorn --reload`, sibling frontend dev servers. Nothing
+# here is used by `docker compose up`.
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# What is different from development:
+#   - the image is docker/backend.prod.Dockerfile (digest-pinned bases, no
+#     compilers or reload tooling in the runtime stage, non-root uid 10001);
+#   - no source bind mounts: the container runs exactly what was built;
+#   - read-only root filesystem, tmpfs for /tmp, only the upload volumes writable;
+#   - all capabilities dropped, `no-new-privileges`, CPU/RAM/pids limits;
+#   - Vault is external and the token is a mounted secret file, never an env var;
+#   - MySQL and the migration/bootstrap jobs get the same treatment.
+#
+# Required environment (nothing has a default):
+#   JWT_SECRET_KEY, MYSQL_ROOT_PASSWORD, MYSQL_APP_PASSWORD,
+#   MYSQL_MIGRATE_PASSWORD, STELLAR_NETWORK, CORS_ALLOWED_ORIGINS (JSON array),
+#   VAULT_ADDR, VAULT_API_TOKEN_FILE (path to a file holding the token issued by
+#   `eara-api` policy), ADMIN_USER, ADMIN_PASSWORD (bootstrap only).
+#
+# The bootstrap job needs ADMIN_* only for its one run; remove them afterwards.
+# Frontends are built and served by their own pipelines (see AGENTS.md) and are
+# intentionally not part of this backend stack.
+#
+# Every service is marked with the reason for each relaxation. If you add one,
+# write the reason down here too.
+
+name: eara-stellar-suite-prod
+
+x-hardening: &hardening
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 256
+
+# The application user is DML-only; the migration job is the only one with DDL
+# rights (see docker/mysql/init/01-database-users.sh).
+x-app-database-url: &app-database-url
+  SQLALCHEMY_DATABASE_URL: mysql+pymysql://${MYSQL_APP_USER:-eara_app}:${MYSQL_APP_PASSWORD:?MYSQL_APP_PASSWORD is required}@mysql:3306/${MYSQL_DATABASE:-apitoken}
+
+configs:
+  mysql_init_users:
+    file: ./docker/mysql/init/01-database-users.sh
+
+secrets:
+  # Compose mounts a file-backed secret as a bind mount, so the host file's
+  # owner/mode are what the container sees. Make it readable by the image's
+  # runtime uid only, and never by "other":
+  #   install -m 0400 -o 10001 -g 10001 ./vault-token /etc/eara/vault-token
+  # A 0600 file owned by the deploy user would be unreadable to uid 10001 and
+  # the API would fail closed at the first Vault call.
+  vault_api_token:
+    file: ${VAULT_API_TOKEN_FILE:?VAULT_API_TOKEN_FILE is required}
+
+services:
+  mysql:
+    # Digest, not the mutable 8.0 tag: a silent minor upgrade must not happen
+    # during a redeploy. Re-pin deliberately.
+    image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+    # The MySQL entrypoint drops root to the `mysql` user and rewrites its data
+    # directory, so it needs a writable root filesystem and a few capabilities.
+    # Everything it does not need is still dropped.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: 2.0
+    pids_limit: 512
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-apitoken}
+      MYSQL_APP_USER: ${MYSQL_APP_USER:-eara_app}
+      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:?MYSQL_APP_PASSWORD is required}
+      MYSQL_MIGRATE_USER: ${MYSQL_MIGRATE_USER:-eara_migrate}
+      MYSQL_MIGRATE_PASSWORD: ${MYSQL_MIGRATE_PASSWORD:?MYSQL_MIGRATE_PASSWORD is required}
+    configs:
+      - source: mysql_init_users
+        target: /docker-entrypoint-initdb.d/01-database-users.sh
+        mode: 0444
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  api-migrate:
+    build:
+      context: .
+      dockerfile: docker/backend.prod.Dockerfile
+      target: runtime
+    image: eara-backend:prod
+    <<: *hardening
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      ENVIRONMENT: production
+      IS_DEVELOPMENT_ENVIROMENT: "false"
+      # The ONLY process with DDL rights.
+      SQLALCHEMY_DATABASE_URL: mysql+pymysql://${MYSQL_MIGRATE_USER:-eara_migrate}:${MYSQL_MIGRATE_PASSWORD:?MYSQL_MIGRATE_PASSWORD is required}@mysql:3306/${MYSQL_DATABASE:-apitoken}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      STELLAR_NETWORK: ${STELLAR_NETWORK:?STELLAR_NETWORK is required}
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: "no"
+
+  api-init:
+    build:
+      context: .
+      dockerfile: docker/backend.prod.Dockerfile
+      target: runtime
+    image: eara-backend:prod
+    <<: *hardening
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      <<: *app-database-url
+      ENVIRONMENT: production
+      IS_DEVELOPMENT_ENVIROMENT: "false"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      STELLAR_NETWORK: ${STELLAR_NETWORK:?STELLAR_NETWORK is required}
+      # One-time back-office bootstrap; remove after the first successful run.
+      ADMIN_USER: ${ADMIN_USER:?ADMIN_USER is required}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+    command: ["python", "-m", "docker.seed_admin"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      api-migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/backend.prod.Dockerfile
+      target: runtime
+    image: eara-backend:prod
+    <<: *hardening
+    # CPU/RAM ceilings. The image runs one uvicorn worker on purpose (in-process
+    # schedulers and locks are single-owner); scale with replicas, not workers.
+    mem_limit: 1g
+    mem_reservation: 384m
+    cpus: 1.0
+    environment:
+      <<: *app-database-url
+      ENVIRONMENT: production
+      IS_DEVELOPMENT_ENVIROMENT: "false"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      STELLAR_NETWORK: ${STELLAR_NETWORK:?STELLAR_NETWORK is required}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS is required}
+      # Vault: the address is configuration, the token is a mounted secret file
+      # (never an env var, so it cannot leak through `docker inspect`).
+      VAULT_ADDR: ${VAULT_ADDR:?VAULT_ADDR is required}
+      VAULT_TOKEN_FILE: /run/secrets/vault_api_token
+      KYC_TRANSIT_KEY_NAME: ${KYC_TRANSIT_KEY_NAME:-eara-kyc-documents}
+      KYC_STORAGE_ROOT: /app/private/kyc
+      KYC_SIGNED_URL_TTL_SECONDS: ${KYC_SIGNED_URL_TTL_SECONDS:-300}
+      KYC_RETENTION_DAYS: ${KYC_RETENTION_DAYS:-1825}
+      LOCK_FILE: /tmp/api.lock
+      LOCK_FILE_KYC: /tmp/api_kyc.lock
+    secrets:
+      - vault_api_token
+    ports:
+      - "127.0.0.1:8123:8000"
+    volumes:
+      # The only writable paths besides /tmp. Uploaded documents and KYC
+      # ciphertext; both are named volumes, owned by uid 10001 at first mount.
+      - uploads-public:/app/public
+      - uploads-private:/app/private
+    depends_on:
+      mysql:
+        condition: service_healthy
+      api-migrate:
+        condition: service_completed_successfully
+      api-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  uploads-public:
+  uploads-private:

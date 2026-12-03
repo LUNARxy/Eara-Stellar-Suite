@@ -15,6 +15,45 @@
 
 name: eara-stellar-suite
 
+# Settings shared by every backend job and the API. Declared at the top level
+# so YAML anchors resolve regardless of service order.
+#
+# The database URL here is the DML-only application user (see
+# docker/mysql/init/01-database-users.sh). `api-migrate` overrides it with the
+# DDL user, because it is the only job allowed to change the schema. Root is
+# never used by an application process; it exists for the MySQL container and
+# the one-time user provisioning only.
+x-backend-environment: &backend-env
+  SQLALCHEMY_DATABASE_URL: mysql+pymysql://${MYSQL_APP_USER:-eara_app}:${MYSQL_APP_PASSWORD:?MYSQL_APP_PASSWORD is required}@mysql:3306/${MYSQL_DATABASE:-apitoken}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  IS_DEVELOPMENT_ENVIROMENT: ${IS_DEVELOPMENT_ENVIROMENT:-true}
+  DEV_EMAILS: '["dev@example.com"]'
+  LOCK_FILE: /tmp/api.lock
+  LOCK_FILE_KYC: /tmp/api_kyc.lock
+  STELLAR_HORIZON_URL: ${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
+  STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
+  STELLAR_NETWORK_PASSPHRASE: ${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}
+  # Signing keys are NOT passed through the environment any more: the backend
+  # reads them from Vault. The deploy and compliance keys only reach vault-seed,
+  # which copies them into Vault once.
+  COMPLIANT_ID_CONTRACT_ID: ${COMPLIANT_ID_CONTRACT_ID:-CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC}
+  VAULT_ADDR: http://vault:8200
+  # The Vault token is deliberately NOT part of this anchor: each job gets its
+  # own scoped token below (task 12.1). `api` holds the `eara-api` policy and
+  # `vault-seed` the `eara-seed` policy; neither can read outside its paths and
+  # neither is root. Jobs that never touch Vault get no token at all.
+
+  # KYC documents (task 11.5): ciphertext under its own volume, wrapped by a
+  # Vault Transit key. The volume is separate from the checkout mount so a
+  # `git clean` or a bind-mount sync can never expose or lose it.
+  KYC_STORAGE_ROOT: /app/private/kyc
+  KYC_TRANSIT_KEY_NAME: ${KYC_TRANSIT_KEY_NAME:-eara-kyc-documents}
+  KYC_SIGNED_URL_TTL_SECONDS: ${KYC_SIGNED_URL_TTL_SECONDS:-300}
+  KYC_RETENTION_DAYS: ${KYC_RETENTION_DAYS:-1825}
+  ADMIN_USER: ${ADMIN_USER:?ADMIN_USER is required}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+
 services:
   # Vault: custodies the keys that sign token mints and the contract admin keys.
   # Server mode with file storage, NOT `-dev`, because a restart would otherwise
@@ -25,9 +64,17 @@ services:
     entrypoint: ["/bin/sh", "/vault/scripts/entrypoint.sh"]
     environment:
       VAULT_ADDR: http://127.0.0.1:8200
-      # Fixed id so compose can pass the same token to the seed and the API
-      # through ${VAULT_DEV_TOKEN} instead of sharing the data volume.
-      VAULT_DEV_TOKEN: ${VAULT_DEV_TOKEN:-eara-dev-root-token}
+      # Fixed ids, one per workload, so compose can hand each service its own
+      # token instead of sharing one root token through a file. The entrypoint
+      # creates them with the matching `eara-*` policy (task 12.1).
+      # VAULT_DEV_TOKEN keeps its historical name so existing local setups keep
+      # working; it is the API token and is no longer root.
+      VAULT_API_TOKEN: ${VAULT_DEV_TOKEN:?VAULT_DEV_TOKEN is required}
+      VAULT_SEED_TOKEN: ${VAULT_SEED_TOKEN:-eara-seed-dev-token}
+      VAULT_DEPLOY_TOKEN: ${VAULT_DEPLOY_TOKEN:-eara-deploy-dev-token}
+      # Transit key the KYC documents are wrapped with (task 11.5). The
+      # entrypoint creates it once if it does not exist.
+      KYC_TRANSIT_KEY_NAME: ${KYC_TRANSIT_KEY_NAME:-eara-kyc-documents}
     # Bound to loopback on purpose: only the API and the seed talk to Vault, and
     # they do it over the compose network as http://vault:8200. Publishing on
     # 0.0.0.0 would expose the secrets to every host on the LAN, with a token
@@ -37,6 +84,8 @@ services:
     volumes:
       - ./docker/vault/vault.hcl:/vault/config/vault.hcl:ro
       - ./docker/vault/entrypoint.sh:/vault/scripts/entrypoint.sh:ro
+      # Least-privilege policies, written by the bootstrap on every boot.
+      - ./docker/vault/policies:/vault/policies:ro
       - vault-data:/vault/data
     healthcheck:
       test: ["CMD-SHELL", "vault status >/dev/null 2>&1 || exit 1"]
@@ -52,51 +101,67 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-apitoken}
+      # Least-privilege users, created by the init hook below on the first
+      # boot of an empty data volume. The API and seed jobs get the DML user;
+      # api-migrate gets the DDL user. Changing these after the volume exists
+      # needs a one-time `docker compose down -v` (the hook does not re-run).
+      MYSQL_APP_USER: ${MYSQL_APP_USER:-eara_app}
+      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:?MYSQL_APP_PASSWORD is required}
+      MYSQL_MIGRATE_USER: ${MYSQL_MIGRATE_USER:-eara_migrate}
+      MYSQL_MIGRATE_PASSWORD: ${MYSQL_MIGRATE_PASSWORD:?MYSQL_MIGRATE_PASSWORD is required}
     # Loopback only: the backend reaches it as mysql:3306. This keeps a local
     # client working without handing root/root to the rest of the network.
     ports:
       - "127.0.0.1:3307:3306"
     volumes:
       - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root}"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
       interval: 5s
       timeout: 5s
       retries: 30
       start_period: 30s
 
-  # One-shot: creates the schema and the first back-office admin, because the
-  # API has no admin registration endpoint.
+  # One-shot: brings the schema to the packaged Alembic head before anything
+  # reads or writes tables. The API repeats the revision check at startup
+  # (api/v1/db_revision.py), so a skipped or failed job stops the stack instead
+  # of serving queries against an old schema.
+  api-migrate:
+    build:
+      # Root context: the image also compiles the LunarXY contract wasm from
+      # stellar_contracts/, which lives outside apitokenStellar/.
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment:
+      <<: *backend-env
+      # The migration user is the only one with DDL rights. Everything else in
+      # the stack (api, api-init, api-seed, vault-seed) keeps the DML URL from
+      # *backend-env, so a migration is the only path that alters the schema.
+      SQLALCHEMY_DATABASE_URL: mysql+pymysql://${MYSQL_MIGRATE_USER:-eara_migrate}:${MYSQL_MIGRATE_PASSWORD:?MYSQL_MIGRATE_PASSWORD is required}@mysql:3306/${MYSQL_DATABASE:-apitoken}
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: "no"
+
+  # One-shot: inserts the first back-office admin, because the API has no admin
+  # registration endpoint. The schema it writes to is created by api-migrate.
   api-init:
     build:
       # Root context: the image also compiles the LunarXY contract wasm from
       # stellar_contracts/, which lives outside apitokenStellar/.
       context: .
       dockerfile: docker/backend.Dockerfile
-    environment: &backend-env
-      SQLALCHEMY_DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-root}@mysql:3306/${MYSQL_DATABASE:-apitoken}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
-      IS_DEVELOPMENT_ENVIROMENT: "true"
-      DEV_EMAILS: '["dev@example.com"]'
-      LOCK_FILE: /tmp/api.lock
-      LOCK_FILE_KYC: /tmp/api_kyc.lock
-      STELLAR_HORIZON_URL: ${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
-      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
-      STELLAR_NETWORK_PASSPHRASE: ${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}
-      # Signing keys are NOT passed through the environment any more: the
-      # backend reads them from Vault. The deploy and compliance keys only reach
-      # vault-seed, which copies them into Vault once.
-      COMPLIANT_ID_CONTRACT_ID: ${COMPLIANT_ID_CONTRACT_ID:-CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC}
-      VAULT_ADDR: http://vault:8200
-      VAULT_TOKEN: ${VAULT_DEV_TOKEN:-eara-dev-root-token}
-      ADMIN_USER: ${ADMIN_USER:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+    environment: *backend-env
     command: ["python", "-m", "docker.seed_admin"]
     depends_on:
       mysql:
         condition: service_healthy
+      api-migrate:
+        condition: service_completed_successfully
     restart: "no"
 
   # One-shot: adds the demo invests used to exercise the per-invest governance
@@ -128,6 +193,10 @@ services:
       dockerfile: docker/backend.Dockerfile
     environment:
       <<: *backend-env
+      # The seed workload, not the API, provisions platform keys and per-invest
+      # signer/relayer entries, so it gets the `eara-seed` policy. It cannot use
+      # Transit or change policies (task 12.1).
+      VAULT_TOKEN: ${VAULT_SEED_TOKEN:-eara-seed-dev-token}
       # The compliance admin key is read here and nowhere else: the live
       # Compliant-ID contract was built with that address, so it cannot be
       # generated. Deliberately not part of *backend-env.
@@ -149,19 +218,34 @@ services:
       context: .
       dockerfile: docker/backend.Dockerfile
     container_name: eara-api
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      # Runtime workload: read the invest keys it signs with, the deploy fee
+      # payer and the compliance admin key, plus Transit data keys for KYC
+      # documents. It cannot write platform keys or read outside `eara/`.
+      VAULT_TOKEN: ${VAULT_DEV_TOKEN:?VAULT_DEV_TOKEN is required}
     ports:
       - "8123:8000"
     volumes:
-      # Live code for uvicorn --reload. Uploaded files land in public/ and
-      # private/ on the host because those directories live inside the mount.
+      # Live code for uvicorn --reload. This bind mount masks everything the
+      # image copied into /app, so the dev stack runs the checkout (including
+      # its .env, log.txt and uploads). The image itself is built from an
+      # explicit COPY allowlist and contains none of those; see
+      # docs/environments.md ("Local stack versus the runtime image") before
+      # changing either side.
       - ./apitokenStellar:/app
       # The bind mount above hides the wasm baked into the image, so expose the
       # locally built one when it exists (stellar_deploy.py checks this path).
       - ./stellar_contracts/target/wasm32v1-none/release:/contracts-wasm:ro
+      # KYC ciphertext lives on its own volume, mounted over the bind mount.
+      # The host copy of apitokenStellar/private/kyc therefore stays empty: a
+      # checkout-wide copy or archive cannot exfiltrate the documents.
+      - kyc-documents:/app/private/kyc
     depends_on:
       mysql:
         condition: service_healthy
+      api-migrate:
+        condition: service_completed_successfully
       api-init:
         condition: service_completed_successfully
       api-seed:
@@ -217,5 +301,6 @@ services:
 volumes:
   mysql-data:
   vault-data:
+  kyc-documents:
   admin-node-modules:
   investor-node-modules:

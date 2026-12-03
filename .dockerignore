@@ -1,0 +1,75 @@
+# Build context for docker/backend.Dockerfile.
+#
+# Compose builds that image from the repository root because it compiles the
+# LunarXY wasm out of stellar_contracts/, so without this file every secret and
+# every generated artefact in the checkout would be sent to the daemon and be
+# available to a careless COPY. docker/backend.Dockerfile already copies an
+# explicit allowlist; this file is the second half of the same control: what
+# must never enter the context at all.
+#
+# Keep the two in sync. apitokenStellar/tests/test_image_hygiene.py asserts that
+# the sensitive paths below stay excluded and that the Dockerfile only copies
+# from the allowed source directories.
+#
+# The frontends build from their own contexts (superWebAdminStellar/,
+# superWebStellar/) and use their own .dockerignore files.
+
+# --- Version control, editor and planning state -----------------------------
+.git
+.gitignore
+.github
+.idea
+.vscode
+.atl
+.context
+openspec
+
+# --- Python environments and caches ----------------------------------------
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+
+# --- Node dependencies and build output ------------------------------------
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+
+# --- Local configuration, secrets and key material -------------------------
+# No .env file may enter the context, not even the example: the image takes
+# its configuration from the runtime environment (see docs/environments.md).
+**/.env
+**/.env.*
+**/.secrets
+**/*.pem
+**/*.key
+**/root-token
+
+# Vault server config, unseal material and the init file produced on first boot.
+docker/vault
+
+# Deployment state written by stellar_contracts/scripts/deploy.sh (gitignored
+# on purpose: it holds contract ids and local key material).
+stellar_contracts/deployed
+
+# --- Logs and uploaded documents -------------------------------------------
+# log.txt is written by the API when it runs from the checkout; uploads live in
+# public/ and private/ on the host. Neither belongs in an image.
+**/*.log
+apitokenStellar/log.txt
+apitokenStellar/public
+apitokenStellar/private
+
+# --- Build output and material the image build does not need --------------
+stellar_contracts/target
+stellar_contracts/**/test_snapshots
+superWebAdminStellar
+superWebStellar
+docs
+
+# --- Test code and local fixtures ------------------------------------------
+apitokenStellar/tests
