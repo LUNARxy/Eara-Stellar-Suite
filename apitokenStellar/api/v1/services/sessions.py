@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from starlette import status
 
 import config
+from api.v1 import roles
 from api.v1.models import models_security
 
 # Defaults, kept in sync with `config.Settings`; the runtime value is read from
@@ -310,13 +311,26 @@ def revoke_session(
 
 
 def revoke_user_sessions(
-    db: Session, user_id: int, *, reason: str, commit: bool = True
+    db: Session,
+    user_id: int,
+    *,
+    reason: str,
+    role: str = roles.ROLE_USER,
+    commit: bool = True,
 ) -> int:
-    """Revoke every open session of an account (password change, disable)."""
+    """Revoke every open session of one account, scoped to its principal table.
+
+    `users` and `users_admins` keep separate id sequences, so id 7 exists in
+    both tables and the session row cannot be identified by `user_id` alone.
+    The default is the investor role because that is the only account type that
+    changes a password or gets deactivated here; an administrator revocation
+    has to pass `role=ROLE_ADMIN` explicitly.
+    """
     revoked = (
         db.query(models_security.UserSession)
         .filter(
             models_security.UserSession.user_id == int(user_id),
+            models_security.UserSession.role == role,
             models_security.UserSession.is_revoked.is_(False),
         )
         .update(

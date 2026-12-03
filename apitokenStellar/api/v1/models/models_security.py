@@ -262,7 +262,10 @@ class UserSession(Base):
     )
 
     id = Column(String(36), primary_key=True, nullable=False)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    # No foreign key: the principal is polymorphic, so `user_id` points at
+    # `users` or `users_admins` depending on `role`. A FK to `users.id` would
+    # reject every administrator session; a single FK cannot cover both tables.
+    user_id = Column(Integer, nullable=False, index=True)
     # Which principal table `user_id` belongs to: `users_admins` ids and
     # `users` ids overlap, so the refresh path needs to know where to look.
     role = Column(String(20), nullable=False, default="ROLE_USER", server_default="ROLE_USER")

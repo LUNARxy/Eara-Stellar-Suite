@@ -560,6 +560,7 @@ def update_user_password(
             db,
             db_user.id,
             reason=sessions.PASSWORD_CHANGE,
+            role=roles.ROLE_USER,
             commit=False,
         )
         db.add(db_user)
@@ -603,7 +604,11 @@ async def update_is_active(
         # sessions are revoked, so disabling is immediate (task 8.3).
         db_user.token_version = int(db_user.token_version or 0) + 1
         sessions.revoke_user_sessions(
-            db, db_user.id, reason=sessions.ACCOUNT_DISABLED, commit=False
+            db,
+            db_user.id,
+            reason=sessions.ACCOUNT_DISABLED,
+            role=roles.ROLE_USER,
+            commit=False,
         )
     _update(db, db_obj=db_user, obj_in=obj_in)
 

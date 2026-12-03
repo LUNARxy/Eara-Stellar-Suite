@@ -30,6 +30,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 import config
+from api.v1 import roles
 from api.v1.base.base_login import _get_password_hash
 from api.v1.models import models_security, models_user
 from api.v1.services import sessions
@@ -165,7 +166,11 @@ def confirm(db: Session, *, token: str, new_password: str) -> int:
     # A password change invalidates every token minted before it (task 8.3).
     user.token_version = int(user.token_version or 0) + 1
     sessions.revoke_user_sessions(
-        db, user.id, reason=sessions.PASSWORD_CHANGE, commit=False
+        db,
+        user.id,
+        reason=sessions.PASSWORD_CHANGE,
+        role=roles.ROLE_USER,
+        commit=False,
     )
     db.add(user)
     db.commit()

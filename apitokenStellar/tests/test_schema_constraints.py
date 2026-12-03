@@ -13,11 +13,12 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config as AlembicConfig
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import config as app_config
+from api.v1 import roles
 from api.v1.database import engine
 from api.v1.models import models_invest, models_security, models_user
 
@@ -330,6 +331,48 @@ def test_refresh_token_hash_is_unique(db):
         db.flush()
 
 
+def test_session_principal_is_not_foreign_keyed(db):
+    """`user_session.user_id` is polymorphic: users or users_admins.
+
+    The session table carries both principals and `role` says which table the id
+    belongs to, so a foreign key to `users` is wrong: it rejected every admin
+    session on MySQL (`scope=admin` login answered 503). Foreign keys are forced
+    on here, which is the point — SQLite ignores them otherwise and would hide
+    the regression.
+    """
+    assert db.execute(text("PRAGMA foreign_keys")).scalar() == 1
+    user, admin, _, _ = _seed(db)
+
+    user_ids = {row[0] for row in db.query(models_user.User.id).all()}
+    if admin.id in user_ids:
+        # A second admin is enough: users_admins ids are their own sequence.
+        admin = models_user.UserAdmin(
+            user=f"admin-{uuid.uuid4().hex}",
+            hashed_password="not-a-real-hash",
+            date_created=_now(),
+        )
+        db.add(admin)
+        db.flush()
+    assert admin.id not in user_ids
+
+    db.add(models_security.UserSession(
+        id=str(uuid.uuid4()), user_id=admin.id, role=roles.ROLE_ADMIN,
+        token_family=str(uuid.uuid4()), refresh_token_hash=uuid.uuid4().hex,
+        csrf_token_hash="a" * 64, is_revoked=False, date_created=_now(),
+        expires_at=_now() + timedelta(days=1),
+    ))
+    db.flush()
+
+    # The investor principal keeps working through the same table.
+    db.add(models_security.UserSession(
+        id=str(uuid.uuid4()), user_id=user.id, role=roles.ROLE_USER,
+        token_family=str(uuid.uuid4()), refresh_token_hash=uuid.uuid4().hex,
+        csrf_token_hash="b" * 64, is_revoked=False, date_created=_now(),
+        expires_at=_now() + timedelta(days=1),
+    ))
+    db.flush()
+
+
 def test_distribution_period_is_distributed_once(db):
     _, _, invest, _ = _seed(db)
     db.add(models_security.ProfitDistribution(
@@ -490,6 +533,11 @@ def test_migrations_build_the_schema_from_scratch(tmp_path, monkeypatch):
         assert {"signer_public_key_hex", "wasm_hash", "deploy_claimed_at",
                 "deployed_at", "deploy_failed_reason",
                 "deploy_idempotency_key"}.issubset(invest_columns)
+
+        # The session principal is polymorphic (users or users_admins): a FK to
+        # `users` would reject every admin session, so the migration drops it.
+        session_fks = inspect(fresh_engine).get_foreign_keys("user_session")
+        assert not any("user_id" in fk["constrained_columns"] for fk in session_fks)
 
         # A full round trip proves the downgrade is as complete as the upgrade.
         command.downgrade(alembic_config, "base")

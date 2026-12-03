@@ -576,3 +576,90 @@ def test_unknown_role_claim_is_refused(client, investor):
     response = client.get(PROTECTED, headers={"Authorization": f"Bearer {token}"})
 
     assert response.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Revocation is scoped to the principal table
+# ---------------------------------------------------------------------------
+
+
+def _principal_sessions(principal_id):
+    """An investor and an administrator session that share one id.
+
+    `users` and `users_admins` have independent sequences, so id N of one table
+    is also a valid id of the other and `user_id` alone cannot tell them apart.
+    """
+    session = SessionLocal()
+    rows = {}
+    for role in (roles.ROLE_USER, roles.ROLE_ADMIN):
+        row = models_security.UserSession(
+            id=str(uuid.uuid4()),
+            user_id=principal_id,
+            role=role,
+            token_family=str(uuid.uuid4()),
+            refresh_token_hash=uuid.uuid4().hex,
+            csrf_token_hash="c" * 64,
+            is_revoked=False,
+            date_created=datetime.utcnow(),
+            expires_at=datetime.utcnow() + timedelta(days=1),
+        )
+        session.add(row)
+        rows[role] = row.id
+    session.commit()
+    session.close()
+    return rows
+
+
+def _cleanup_principal_sessions(principal_id):
+    session = SessionLocal()
+    session.query(models_security.UserSession).filter(
+        models_security.UserSession.user_id == principal_id
+    ).delete(synchronize_session=False)
+    session.commit()
+    session.close()
+
+
+def _is_revoked(session_id):
+    session = SessionLocal()
+    try:
+        return session.get(models_security.UserSession, session_id).is_revoked
+    finally:
+        session.close()
+
+
+def test_revoking_an_investor_leaves_the_admin_with_the_same_id(migrated_database):
+    principal_id = 700_000 + int(uuid.uuid4().int % 100_000)
+    rows = _principal_sessions(principal_id)
+    try:
+        session = SessionLocal()
+        revoked = sessions.revoke_user_sessions(
+            session, principal_id, reason=sessions.PASSWORD_CHANGE
+        )
+        session.close()
+
+        assert revoked == 1
+        assert _is_revoked(rows[roles.ROLE_USER]) is True
+        assert _is_revoked(rows[roles.ROLE_ADMIN]) is False
+    finally:
+        _cleanup_principal_sessions(principal_id)
+
+
+def test_revoking_an_admin_leaves_the_investor_with_the_same_id(migrated_database):
+    principal_id = 800_000 + int(uuid.uuid4().int % 100_000)
+    rows = _principal_sessions(principal_id)
+    try:
+        session = SessionLocal()
+        revoked = sessions.revoke_user_sessions(
+            session,
+            principal_id,
+            reason=sessions.ACCOUNT_DISABLED,
+            role=roles.ROLE_ADMIN,
+        )
+        session.close()
+
+        assert revoked == 1
+        assert _is_revoked(rows[roles.ROLE_ADMIN]) is True
+        assert _is_revoked(rows[roles.ROLE_USER]) is False
+    finally:
+        _cleanup_principal_sessions(principal_id)
+
