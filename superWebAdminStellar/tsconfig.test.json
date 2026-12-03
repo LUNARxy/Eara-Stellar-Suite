@@ -15,6 +15,8 @@
     "src/services/safeUrl.ts",
     "src/services/stellar/proposalDigest.ts",
     "src/services/stellar/proposalReview.ts",
+    "src/services/stellar/compliantIdDigest.ts",
+    "src/services/stellar/compliantIdProposal.ts",
     "src/services/stellar/StellarTypes.ts",
     "src/services/stellar/walletNetwork.ts",
     "src/services/stellar/contractFlags.ts",

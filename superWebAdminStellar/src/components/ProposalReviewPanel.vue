@@ -34,11 +34,18 @@
 import { computed } from 'vue'
 import {
   describeProposalWindow,
-  type ProposalReview,
+  type ProposalWindowFields,
+  type ReviewableProposal,
 } from '@/services/stellar/proposalReview'
 
+/**
+ * Structural shape the panel needs. Both the LunarXY review and the
+ * Compliant-ID issuer review satisfy it, so one panel renders both.
+ */
+interface PanelReview extends ReviewableProposal, ProposalWindowFields {}
+
 const props = defineProps<{
-  review: ProposalReview
+  review: PanelReview
   nowSeconds: number
 }>()
 

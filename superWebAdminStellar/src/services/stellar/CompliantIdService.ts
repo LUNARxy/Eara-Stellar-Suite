@@ -17,6 +17,8 @@ import {
 } from '@stellar/stellar-sdk'
 import { stellarConfig } from './StellarConfig'
 import { assertWalletNetwork } from './walletNetwork'
+import { parseIssuerAction, type IssuerChangeProposal } from './compliantIdProposal'
+import type { IssuerChangeAction } from './compliantIdDigest'
 import store from '../../store'
 import { logger } from '../logger'
 import type {
@@ -27,7 +29,7 @@ import type {
   ComplianceStatus,
 } from './StellarTypes'
 
-// ─── Internal helper ──────────────────────────────────────────────────────────
+// ─── Internal helpers ─────────────────────────────────────────────────────────
 
 function makeContractCall(
   contractId: string,
@@ -44,6 +46,49 @@ function makeContractCall(
     ),
     auth: [],
   })
+}
+
+/**
+ * Encode a proposal digest as the `BytesN<32>` argument the contract expects.
+ * Rejects anything that is not 32 bytes so a malformed digest never reaches the
+ * wallet for signature.
+ */
+function proposalHashScVal(hex: string): xdr.ScVal {
+  const clean = (hex ?? '').replace(/^0x/, '')
+  if (!/^[0-9a-fA-F]{64}$/.test(clean)) {
+    throw new Error('Proposal hash must be a 32-byte value (64 hex characters)')
+  }
+  const bytes = new Uint8Array(clean.match(/.{2}/g)!.map(b => parseInt(b, 16)))
+  return nativeToScVal(bytes, { type: 'bytes' })
+}
+
+/** `BytesN<32>` read from the contract as lower-case hex, or null. */
+function toHexBytes32(value: unknown): string | null {
+  if (!value) return null
+  const bytes = value instanceof Uint8Array ? value : new Uint8Array(value as ArrayLike<number>)
+  if (bytes.length !== 32) return null
+  return Array.from(bytes)
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/** A `u64` timestamp decoded to seconds, or null when the field is absent. */
+function toUnixSeconds(value: unknown): number | null {
+  if (value === undefined || value === null) return null
+  const seconds = Number(value)
+  return Number.isFinite(seconds) ? seconds : null
+}
+
+/** A `u32` count (threshold snapshot, committee epoch) or undefined. */
+function toCount(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined
+  const count = Number(value)
+  return Number.isFinite(count) ? count : undefined
+}
+
+/** Unit enum variant for `IssuerAction` (Add | Remove). */
+function issuerActionScVal(action: IssuerChangeAction): xdr.ScVal {
+  return xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(action === 'add' ? 'Add' : 'Remove')])
 }
 
 // ─── Service ──────────────────────────────────────────────────────────────────
@@ -201,11 +246,17 @@ class CompliantIdService {
 
   /**
    * Read-only simulation — gets the return value without signing/submitting.
+   *
+   * `ok` distinguishes "the call succeeded and the return value may be
+   * `None`" from "the call itself failed (unknown entry point, RPC problem)".
+   * That distinction is what makes ABI detection fail closed: a registry that
+   * has no `get_issuer_proposal_hash` must not be treated like one with no
+   * active proposal.
    */
-  private async readContract(
+  private async tryReadContract(
     functionName: string,
     args: xdr.ScVal[],
-  ): Promise<xdr.ScVal | null> {
+  ): Promise<{ ok: boolean; retval: xdr.ScVal | null }> {
     const rpc = this.getRpc()
     const contractId = this.getContractId()
 
@@ -225,31 +276,114 @@ class CompliantIdService {
     const simResult = await rpc.simulateTransaction(tx)
     if (StellarRpc.Api.isSimulationError(simResult)) {
       logger.debug('stellar.read.simulation_failed', { function_name: functionName, reason: simResult.error })
-      return null
+      return { ok: false, retval: null }
     }
 
     const successSim = simResult as StellarRpc.Api.SimulateTransactionSuccessResponse
-    if (!successSim.result?.retval) return null
-
-    return successSim.result.retval
+    return { ok: true, retval: successSim.result?.retval ?? null }
   }
 
-  // ─── Admin operations: Trusted Issuer Management ────────────────────────────
-
-  async addTrustedIssuer(adminAddress: string, issuerAddress: string): Promise<StellarTxResult> {
-    const args: xdr.ScVal[] = [
-      new Address(adminAddress).toScVal(),
-      new Address(issuerAddress).toScVal(),
-    ]
-    return this.callContract('add_trusted_issuer', args, adminAddress)
+  /**
+   * Read-only simulation — gets the return value without signing/submitting.
+   * A failed read is reported as `null`; callers that must tell "absent" from
+   * "unreadable" use `tryReadContract` instead.
+   */
+  private async readContract(
+    functionName: string,
+    args: xdr.ScVal[],
+  ): Promise<xdr.ScVal | null> {
+    return (await this.tryReadContract(functionName, args)).retval
   }
 
-  async removeTrustedIssuer(adminAddress: string, issuerAddress: string): Promise<StellarTxResult> {
+  // ─── Admin operations: Trusted Issuer governance (D-12) ─────────────────────
+  //
+  // Adding or removing a trusted issuer is an M-of-N, timelocked decision. The
+  // former single-administrator `add_trusted_issuer` / `remove_trusted_issuer`
+  // entry points no longer exist; both actions share one proposal slot.
+
+  /** propose_issuer_change(proposer, action, issuer) — both actions share a slot. */
+  async proposeIssuerChange(
+    proposerAddress: string,
+    action: IssuerChangeAction,
+    issuerAddress: string,
+  ): Promise<StellarTxResult> {
     const args: xdr.ScVal[] = [
-      new Address(adminAddress).toScVal(),
+      new Address(proposerAddress).toScVal(),
+      issuerActionScVal(action),
       new Address(issuerAddress).toScVal(),
     ]
-    return this.callContract('remove_trusted_issuer', args, adminAddress)
+    return this.callContract('propose_issuer_change', args, proposerAddress)
+  }
+
+  /** approve_issuer_change(approver, proposal_hash) — bound to the reviewed digest. */
+  async approveIssuerChange(
+    approverAddress: string,
+    proposalHashHex: string,
+  ): Promise<StellarTxResult> {
+    const args: xdr.ScVal[] = [
+      new Address(approverAddress).toScVal(),
+      proposalHashScVal(proposalHashHex),
+    ]
+    return this.callContract('approve_issuer_change', args, approverAddress)
+  }
+
+  /** execute_issuer_change(caller, proposal_hash) — only inside the timelock window. */
+  async executeIssuerChange(
+    callerAddress: string,
+    proposalHashHex: string,
+  ): Promise<StellarTxResult> {
+    const args: xdr.ScVal[] = [
+      new Address(callerAddress).toScVal(),
+      proposalHashScVal(proposalHashHex),
+    ]
+    return this.callContract('execute_issuer_change', args, callerAddress)
+  }
+
+  /** cancel_issuer_change(caller) — only the proposer may cancel. */
+  async cancelIssuerChange(callerAddress: string): Promise<StellarTxResult> {
+    const args: xdr.ScVal[] = [new Address(callerAddress).toScVal()]
+    return this.callContract('cancel_issuer_change', args, callerAddress)
+  }
+
+  /**
+   * get_issuer_proposal() + get_issuer_proposal_hash().
+   *
+   * The proposal is read first and the digest second, so a proposal replaced
+   * between the two reads produces a locally computed digest that no longer
+   * matches the on-chain one; the console guard treats that as a fail-closed
+   * stop instead of approving content nobody reviewed.
+   *
+   * Returns null when there is no proposal, the read failed, or the action
+   * cannot be decoded — an undecodable action is never guessed as "add".
+   */
+  async getIssuerProposal(): Promise<IssuerChangeProposal | null> {
+    try {
+      const proposalScVal = await this.readContract('get_issuer_proposal', [])
+      if (!proposalScVal) return null
+
+      const native = scValToNative(proposalScVal) as Record<string, any> | null
+      if (!native) return null
+
+      const action = parseIssuerAction(native.action)
+      if (!action) return null
+
+      const digestScVal = await this.readContract('get_issuer_proposal_hash', []).catch(() => null)
+      const digest = digestScVal ? toHexBytes32(scValToNative(digestScVal)) : null
+
+      return {
+        action,
+        issuer: String(native.issuer ?? ''),
+        proposer: String(native.proposer ?? ''),
+        approvals: Array.isArray(native.approvals) ? native.approvals.map(String) : [],
+        executeAfter: toUnixSeconds(native.execute_after),
+        expiresAt: toUnixSeconds(native.expires_at),
+        digest,
+        thresholdSnapshot: toCount(native.threshold_snapshot),
+        committeeEpoch: toCount(native.committee_epoch),
+      }
+    } catch {
+      return null
+    }
   }
 
   // ─── Admin operations: Country Restriction Management ───────────────────────
@@ -321,13 +455,54 @@ class CompliantIdService {
 
   // ─── Query operations (read-only) ──────────────────────────────────────────
 
-  async getAdmin(): Promise<string> {
+  /** get_admins(): the full administrator committee. */
+  async getAdmins(): Promise<string[]> {
     try {
-      const retval = await this.readContract('get_admin', [])
-      if (!retval) return ''
-      return scValToNative(retval) as string
+      const retval = await this.readContract('get_admins', [])
+      if (!retval) return []
+      return scValToNative(retval) as string[]
     } catch {
-      return ''
+      return []
+    }
+  }
+
+  /** get_threshold(): approvals required for a proposal to execute. */
+  async getThreshold(): Promise<number> {
+    try {
+      const retval = await this.readContract('get_threshold', [])
+      if (!retval) return 0
+      return Number(scValToNative(retval))
+    } catch {
+      return 0
+    }
+  }
+
+  /** get_governance_timelock(): seconds before an issuer change can execute. */
+  async getGovernanceTimelock(): Promise<number | null> {
+    try {
+      const retval = await this.readContract('get_governance_timelock', [])
+      if (!retval) return null
+      return toCount(scValToNative(retval)) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Whether the deployed registry implements the issuer-proposal entry points.
+   *
+   * Probes `get_issuer_proposal_hash` and treats a simulation failure (unknown
+   * entry point) as "unsupported". The return value being `None` is a *success*:
+   * it means the getter exists and there is no open proposal. The UI uses this
+   * to fail closed against a registry that still has the single-admin issuer
+   * surface, instead of offering buttons whose calls would only fail later.
+   */
+  async hasIssuerGovernanceAbi(): Promise<boolean> {
+    try {
+      const read = await this.tryReadContract('get_issuer_proposal_hash', [])
+      return read.ok
+    } catch {
+      return false
     }
   }
 
@@ -428,16 +603,35 @@ class CompliantIdService {
   // ─── Aggregate state read ───────────────────────────────────────────────────
 
   async getContractState(): Promise<CompliantIdContractState> {
-    const [admin, trustedIssuers, restrictedCountries] = await Promise.allSettled([
-      this.getAdmin(),
+    const [
+      admins,
+      threshold,
+      governanceTimelock,
+      issuerGovernanceSupported,
+      issuerProposal,
+      trustedIssuers,
+      restrictedCountries,
+    ] = await Promise.allSettled([
+      this.getAdmins(),
+      this.getThreshold(),
+      this.getGovernanceTimelock(),
+      this.hasIssuerGovernanceAbi(),
+      this.getIssuerProposal(),
       this.getTrustedIssuers(),
       this.getRestrictedCountries(),
     ])
 
     return {
-      admin: admin.status === 'fulfilled' ? admin.value : '',
+      admins: admins.status === 'fulfilled' ? admins.value : [],
+      threshold: threshold.status === 'fulfilled' ? threshold.value : 0,
+      governanceTimelock:
+        governanceTimelock.status === 'fulfilled' ? governanceTimelock.value : null,
+      issuerGovernanceSupported:
+        issuerGovernanceSupported.status === 'fulfilled' ? issuerGovernanceSupported.value : false,
+      issuerProposal: issuerProposal.status === 'fulfilled' ? issuerProposal.value : null,
       trustedIssuers: trustedIssuers.status === 'fulfilled' ? trustedIssuers.value : [],
-      restrictedCountries: restrictedCountries.status === 'fulfilled' ? restrictedCountries.value : [],
+      restrictedCountries:
+        restrictedCountries.status === 'fulfilled' ? restrictedCountries.value : [],
     }
   }
 

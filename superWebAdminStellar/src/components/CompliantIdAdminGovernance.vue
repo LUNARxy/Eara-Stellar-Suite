@@ -54,11 +54,24 @@
         <div v-if="isLoadingState" class="loading-inline">Loading state...</div>
         <div v-else class="state-grid">
           <div class="state-item full-width">
-            <span class="state-label">Admin</span>
-            <span class="state-value monospace">
-              {{ contractState.admin || '(not loaded)' }}
-              <em v-if="contractState.admin === connectedAddress" class="address-me"> (you)</em>
-            </span>
+            <span class="state-label">Administrators ({{ contractState.admins.length }})</span>
+            <ul v-if="contractState.admins.length" class="address-list">
+              <li v-for="admin in contractState.admins" :key="admin" class="address-item">
+                <span :class="admin === connectedAddress ? 'address-me' : ''">
+                  {{ admin }}
+                  <em v-if="admin === connectedAddress"> (you)</em>
+                </span>
+              </li>
+            </ul>
+            <span v-else class="state-value">(not available)</span>
+          </div>
+          <div class="state-item">
+            <span class="state-label">Approval threshold</span>
+            <span class="state-value">{{ contractState.threshold || '(not available)' }}</span>
+          </div>
+          <div class="state-item">
+            <span class="state-label">Governance timelock</span>
+            <span class="state-value">{{ timelockLabel }}</span>
           </div>
           <div class="state-item full-width">
             <span class="state-label">Trusted Issuers ({{ contractState.trustedIssuers.length }})</span>
@@ -86,47 +99,197 @@
         </div>
       </div>
 
-      <!-- ─── ADMIN: Trusted Issuer Management ─────────────────────────────── -->
+      <!-- ─── ADMIN: Trusted Issuer Governance (M-of-N, D-12) ──────────────── -->
       <div class="section-card">
-        <h2>Trusted Issuer Management</h2>
+        <h2>Trusted Issuer Governance</h2>
         <p class="description">
-          Add or remove trusted issuers who can create and manage user compliance records.
-          Only the contract admin can perform these operations.
+          Adding or removing a trusted issuer is a committee decision. An administrator proposes,
+          {{ contractState.threshold || 'the configured number of' }} approval(s) are required, and
+          after the {{ timelockLabel }} timelock an administrator executes the change. There is no
+          single-administrator write for the trusted set.
         </p>
 
-        <div class="tab-bar">
-          <button
-            :class="issuerTab === 'add' ? 'tab-active' : 'tab'"
-            @click="issuerTab = 'add'"
-          >Add Issuer</button>
-          <button
-            :class="issuerTab === 'remove' ? 'tab-active' : 'tab'"
-            @click="issuerTab = 'remove'"
-          >Remove Issuer</button>
+        <div v-if="!stateLoaded" class="loading-inline">Loading governance state...</div>
+        <div v-else-if="!governanceAbiReady" class="message error">
+          This registry does not expose — or could not be read for — the issuer-proposal governance
+          ABI (<code>get_issuer_proposal_hash</code>, <code>propose_issuer_change</code>). If it is
+          an older Compliant-ID deployment, the console fails closed on purpose: issuer changes
+          cannot be proposed, approved or executed from here. Deploy the new registry and rebuild
+          the console against its address, or drive the flow with
+          <code>stellar_contracts/scripts/set-issuer.sh</code>. If the read merely failed, reconnect
+          the wallet and refresh.
         </div>
 
-        <form @submit.prevent="issuerTab === 'add' ? handleAddTrustedIssuer() : handleRemoveTrustedIssuer()" class="operation-form">
-          <div class="form-group">
-            <label>{{ issuerTab === 'add' ? 'New Issuer Address' : 'Issuer Address to Remove' }}</label>
-            <input
-              v-model="issuerTargetAddress"
-              type="text"
-              placeholder="GABC..."
-              class="input-field"
-              :disabled="isSubmitting"
-              required
-            />
+        <template v-else>
+          <!-- Active proposal -->
+          <div v-if="currentIssuerReview" class="proposal-box">
+            <h3>Active Issuer Proposal</h3>
+            <p><strong>Action:</strong> {{ ISSUER_ACTION_LABEL[currentIssuerReview.action] }}</p>
+            <p><strong>Issuer:</strong> <code>{{ currentIssuerReview.issuer }}</code></p>
+            <p><strong>Proposer:</strong> {{ currentIssuerReview.proposer }}</p>
+            <p>
+              <strong>Approvals:</strong>
+              {{ currentIssuerReview.approvals.length }} / {{ currentIssuerReview.threshold }}
+            </p>
+            <ul v-if="currentIssuerReview.approvals.length" class="address-list">
+              <li v-for="a in currentIssuerReview.approvals" :key="a">{{ a }}</li>
+            </ul>
+            <p>
+              <strong>Execute after:</strong>
+              {{ issuerTimestamp(currentIssuerReview.executeAfter) }}
+            </p>
+            <p>
+              <strong>Expires at:</strong>
+              {{ issuerTimestamp(currentIssuerReview.expiresAt) }}
+            </p>
+            <p>
+              <strong>Status:</strong>
+              <span class="badge" :class="'badge-' + issuerStatusBadge(issuerStatus?.state)">
+                {{ issuerStatus?.label }}
+              </span>
+            </p>
+
+            <ProposalReviewPanel :review="currentIssuerReview" :now-seconds="nowSeconds" />
+
+            <div class="proposal-actions">
+              <button
+                v-if="!hasApprovedIssuerProposal"
+                @click="handleApproveIssuerChange"
+                class="btn-primary"
+                :disabled="isSubmitting || issuerWindowExpired"
+              >
+                Approve Issuer Change
+              </button>
+              <span v-else class="already-approved">You have already approved</span>
+
+              <button
+                @click="handleExecuteIssuerChange"
+                class="btn-danger"
+                :disabled="isSubmitting || !canExecuteIssuer"
+              >
+                Execute Issuer Change
+              </button>
+
+              <button
+                v-if="isIssuerProposer"
+                @click="handleCancelIssuerChange"
+                class="btn-secondary"
+                :disabled="isSubmitting"
+              >
+                Cancel Proposal
+              </button>
+            </div>
+            <p class="execution-readiness">{{ issuerStatus?.label }}</p>
+            <p class="hint">
+              Execution stays disabled before <code>execute_after</code> and after
+              <code>expires_at</code>; the contract rejects both. This console re-reads the proposal
+              and compares its digest with what you reviewed before signing anything.
+            </p>
           </div>
-          <button
-            type="submit"
-            class="btn-primary"
-            :disabled="isSubmitting || !isValidStellarAddress(issuerTargetAddress)"
-          >
-            <span v-if="isSubmitting">Processing...</span>
-            <span v-else-if="issuerTab === 'add'">Add Trusted Issuer</span>
-            <span v-else>Remove Trusted Issuer</span>
-          </button>
-        </form>
+
+          <!-- Propose a change -->
+          <div v-else>
+            <div class="tab-bar">
+              <button
+                :class="issuerFormAction === 'add' ? 'tab-active' : 'tab'"
+                :disabled="isSubmitting"
+                @click="setIssuerFormAction('add')"
+              >Add Issuer</button>
+              <button
+                :class="issuerFormAction === 'remove' ? 'tab-active' : 'tab'"
+                :disabled="isSubmitting"
+                @click="setIssuerFormAction('remove')"
+              >Remove Issuer</button>
+            </div>
+
+            <div class="form-group">
+              <label>Issuer Address (Stellar G...)</label>
+              <input
+                v-model="issuerFormAddress"
+                type="text"
+                placeholder="GABC..."
+                class="input-field"
+                :disabled="isSubmitting"
+              />
+              <small class="hint">
+                {{ issuerFormAction === 'add'
+                  ? 'The address that will be allowed to write compliance certificates.'
+                  : 'The address that will stop being allowed to write compliance certificates.' }}
+              </small>
+            </div>
+
+            <!-- Review step: the operator must read the exact content and digest first. -->
+            <div v-if="issuerFormReviewed && issuerFormDigest" class="key-review">
+              <h4>Review before proposing</h4>
+              <dl class="key-review-meta">
+                <dt>Action</dt>
+                <dd>{{ ISSUER_ACTION_LABEL[issuerFormAction] }}</dd>
+                <dt>Issuer</dt>
+                <dd>{{ issuerFormAddress.trim() }}</dd>
+                <dt>Approvals required</dt>
+                <dd>{{ contractState.threshold }} of {{ contractState.admins.length }}</dd>
+                <dt>Execution</dt>
+                <dd>
+                  Not immediate: {{ timelockLabel }} after opening, then an administrator must
+                  execute inside the proposal's window before it expires.
+                </dd>
+              </dl>
+              <p class="review-hash">
+                <span class="review-label">Proposal hash (bound to every approval):</span>
+                <code>{{ issuerFormDigest }}</code>
+              </p>
+            </div>
+
+            <div v-if="issuerFormReviewed && issuerFormDigest" class="form-group">
+              <label>Type the issuer address to confirm</label>
+              <input
+                v-model="issuerFormConfirmation"
+                type="text"
+                placeholder="Paste the same address again"
+                class="input-field"
+                :disabled="isSubmitting"
+                autocomplete="off"
+              />
+              <small class="hint" :class="issuerFormConfirmed ? '' : 'hint-error'">
+                {{
+                  issuerFormConfirmed
+                    ? 'Address matches.'
+                    : 'The typed address must match the issuer address exactly.'
+                }}
+              </small>
+            </div>
+
+            <div class="proposal-actions">
+              <button
+                v-if="!issuerFormReviewed"
+                type="button"
+                class="btn-secondary"
+                :disabled="isSubmitting || !isValidStellarAddress(issuerFormAddress.trim())"
+                @click="issuerFormReviewed = true"
+              >
+                Review Proposal
+              </button>
+              <template v-else>
+                <button
+                  type="button"
+                  class="btn-primary"
+                  :disabled="isSubmitting || !issuerFormConfirmed"
+                  @click="handleProposeIssuerChange"
+                >
+                  Propose {{ issuerFormAction === 'add' ? 'Addition' : 'Removal' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  :disabled="isSubmitting"
+                  @click="resetIssuerForm"
+                >
+                  Edit
+                </button>
+              </template>
+            </div>
+          </div>
+        </template>
       </div>
 
       <!-- ─── ADMIN: Country Restriction Management ────────────────────────── -->
@@ -484,9 +647,24 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { logger } from '@/services/logger'
 import { compliantIdService } from '@/services/stellar/CompliantIdService'
+import ProposalReviewPanel from '@/components/ProposalReviewPanel.vue'
+import {
+  computeIssuerChangeDigest,
+  type IssuerChangeAction,
+} from '@/services/stellar/compliantIdDigest'
+import {
+  ISSUER_ACTION_LABEL,
+  buildIssuerChangeReview,
+  canExecuteIssuerChange,
+  describeIssuerChangeReview,
+  describeIssuerProposalStatus,
+  verifyIssuerChangeReview,
+  type IssuerProposalState,
+} from '@/services/stellar/compliantIdProposal'
+import { formatDuration, formatTimestamp as formatUnixTimestamp } from '@/services/stellar/proposalReview'
 import type { CompliantIdContractState, UserComplianceRecord, ComplianceStatus } from '@/services/stellar/StellarTypes'
 
 // ─── Reactive state ────────────────────────────────────────────────────────────
@@ -496,14 +674,19 @@ const isConnecting    = ref(false)
 const isSubmitting    = ref(false)
 const isLoadingState  = ref(false)
 const isProcessingTx  = ref(false)
+const stateLoaded     = ref(false)
 const processingMessage = ref('')
 const successMessage  = ref('')
 const errorMessage    = ref('')
 const connectedAddress = ref('')
+const nowSeconds = ref(Math.floor(Date.now() / 1000))
+let clock: ReturnType<typeof setInterval> | null = null
 
-// Form fields — Trusted Issuer Management
-const issuerTab          = ref<'add' | 'remove'>('add')
-const issuerTargetAddress = ref('')
+// Form fields — Trusted Issuer governance
+const issuerFormAction = ref<IssuerChangeAction>('add')
+const issuerFormAddress = ref('')
+const issuerFormReviewed = ref(false)
+const issuerFormConfirmation = ref('')
 
 // Form fields — Country Restriction Management
 const countryTab      = ref<'add' | 'remove'>('add')
@@ -541,15 +724,73 @@ const countryCheckResult = ref<boolean | null>(null)
 
 // Contract state
 const contractState = reactive<CompliantIdContractState>({
-  admin: '',
+  admins: [],
+  threshold: 0,
+  governanceTimelock: null,
+  issuerGovernanceSupported: false,
+  issuerProposal: null,
   trustedIssuers: [],
   restrictedCountries: [],
+})
+
+// ─── Issuer governance derived state ──────────────────────────────────────────
+
+const currentIssuerReview = computed(() =>
+  buildIssuerChangeReview(contractState.issuerProposal, contractState.threshold),
+)
+const issuerStatus = computed(() =>
+  currentIssuerReview.value
+    ? describeIssuerProposalStatus(currentIssuerReview.value, nowSeconds.value)
+    : null,
+)
+const canExecuteIssuer = computed(
+  () =>
+    !!currentIssuerReview.value &&
+    canExecuteIssuerChange(currentIssuerReview.value, nowSeconds.value),
+)
+const issuerWindowExpired = computed(() => issuerStatus.value?.state === 'expired')
+const hasApprovedIssuerProposal = computed(
+  () => !!currentIssuerReview.value?.approvals.includes(connectedAddress.value),
+)
+const isIssuerProposer = computed(
+  () => contractState.issuerProposal?.proposer === connectedAddress.value,
+)
+/** Old registries do not expose the issuer-proposal entry points; refuse to act. */
+const governanceAbiReady = computed(
+  () => contractState.issuerGovernanceSupported && contractState.admins.length > 0 && contractState.threshold > 0,
+)
+const timelockLabel = computed(() =>
+  contractState.governanceTimelock === null
+    ? 'governance timelock'
+    : formatDuration(contractState.governanceTimelock),
+)
+const issuerFormDigest = computed(() => {
+  if (!isValidStellarAddress(issuerFormAddress.value.trim())) return ''
+  try {
+    return computeIssuerChangeDigest({
+      action: issuerFormAction.value,
+      issuer: issuerFormAddress.value.trim(),
+    })
+  } catch {
+    return ''
+  }
+})
+const issuerFormConfirmed = computed(
+  () => issuerFormConfirmation.value.trim() === issuerFormAddress.value.trim(),
+)
+
+watch([issuerFormAction, issuerFormAddress], () => {
+  issuerFormReviewed.value = false
+  issuerFormConfirmation.value = ''
 })
 
 // ─── Mount ─────────────────────────────────────────────────────────────────────
 
 onMounted(async () => {
   compliantIdService.initialize()
+  clock = setInterval(() => {
+    nowSeconds.value = Math.floor(Date.now() / 1000)
+  }, 1000)
   try {
     const connection = await compliantIdService.checkWalletConnection()
     if (connection) {
@@ -560,6 +801,11 @@ onMounted(async () => {
   } catch (err) {
     logger.debug('wallet.connection.absent', err)
   }
+})
+
+onUnmounted(() => {
+  if (clock) clearInterval(clock)
+  clock = null
 })
 
 // ─── Wallet ────────────────────────────────────────────────────────────────────
@@ -598,6 +844,7 @@ const loadContractState = async () => {
     errorMessage.value = 'Failed to load contract state: ' + (err.message ?? err)
   } finally {
     isLoadingState.value = false
+    stateLoaded.value = true
   }
 }
 
@@ -630,6 +877,22 @@ const formatTimestamp = (ts: number): string => {
   }
 }
 
+/** A proposal timestamp may be absent; say so instead of rendering "1970". */
+const issuerTimestamp = (ts: number | null): string => {
+  if (ts === null) return 'not set'
+  return `${formatUnixTimestamp(ts)} (${new Date(ts * 1000).toLocaleString()})`
+}
+
+const issuerStatusBadge = (state: IssuerProposalState | undefined): string => {
+  switch (state) {
+    case 'executable': return 'success'
+    case 'expired': return 'danger'
+    case 'awaiting-approvals':
+    case 'timelocked': return 'warning'
+    default: return 'secondary'
+  }
+}
+
 const handleSuccess = async (message: string) => {
   isSubmitting.value = false
   isProcessingTx.value = false
@@ -645,35 +908,195 @@ const handleError = (err: any) => {
   logger.error('governance.action.failed', err)
 }
 
-// ─── Admin: Trusted Issuer Management ──────────────────────────────────────────
+// ─── Admin: Trusted Issuer governance ──────────────────────────────────────────
 
-const handleAddTrustedIssuer = async () => {
+const resetIssuerForm = () => {
+  issuerFormAddress.value = ''
+  issuerFormConfirmation.value = ''
+  issuerFormReviewed.value = false
+}
+
+const setIssuerFormAction = (action: IssuerChangeAction) => {
+  issuerFormAction.value = action
+  resetIssuerForm()
+}
+
+/** Multi-line failure notice for a blocked approval/execution. */
+const formatGuardFailure = (verdict: {
+  message?: string
+  differences: Array<{ label: string; reviewed: string; fresh: string }>
+}): string => {
+  const lines = [verdict.message ?? 'Approval blocked.']
+  if (verdict.differences.length > 0) {
+    lines.push('Differences from what was displayed:')
+    for (const diff of verdict.differences) {
+      lines.push(`· ${diff.label}: displayed "${diff.reviewed}" — now "${diff.fresh}"`)
+    }
+    lines.push('Review the values shown now and approve again if they are correct.')
+  }
+  return lines.join('\n')
+}
+
+const resetBusy = () => {
+  isSubmitting.value = false
+  isProcessingTx.value = false
+  processingMessage.value = ''
+}
+
+const handleProposeIssuerChange = async () => {
+  if (!issuerFormConfirmed.value || !issuerFormDigest.value) return
+  const action = issuerFormAction.value
+  const issuer = issuerFormAddress.value.trim()
+  const label = ISSUER_ACTION_LABEL[action]
+
+  const confirmed = confirm(
+    `Propose "${label}"?\n\n` +
+      `Issuer: ${issuer}\n` +
+      `Proposal hash: ${issuerFormDigest.value}\n\n` +
+      `It needs ${contractState.threshold} approval(s) and cannot execute until the ` +
+      `${timelockLabel.value} timelock has elapsed.`,
+  )
+  if (!confirmed) return
+
   errorMessage.value = ''
   successMessage.value = ''
   isSubmitting.value = true
   isProcessingTx.value = true
-  processingMessage.value = 'Adding trusted issuer — please confirm in Freighter...'
+  processingMessage.value = 'Proposing issuer change — please confirm in Freighter...'
   try {
-    const result = await compliantIdService.addTrustedIssuer(connectedAddress.value, issuerTargetAddress.value)
+    const result = await compliantIdService.proposeIssuerChange(
+      connectedAddress.value,
+      action,
+      issuer,
+    )
     if (!result.success) throw new Error(result.errorMessage)
-    issuerTargetAddress.value = ''
-    await handleSuccess(`Trusted issuer added. TX: ${result.txHash}`)
+    resetIssuerForm()
+    await handleSuccess(
+      `${label} proposed. It needs ${contractState.threshold} approval(s), the ` +
+        `timelock, and an explicit execution. TX: ${result.txHash}`,
+    )
   } catch (err) {
     handleError(err)
   }
 }
 
-const handleRemoveTrustedIssuer = async () => {
+/**
+ * Approve the active issuer proposal, fail-closed.
+ *
+ * 1. Re-read the proposal and its digest from the contract right now.
+ * 2. Compare that fresh review with the one on screen; abort on any difference,
+ *    on an expired proposal, or when the contract returns no digest.
+ * 3. Ask for an explicit confirmation listing the exact values and the hash.
+ * 4. Sign, passing that hash, so the contract rejects a substituted proposal.
+ */
+const handleApproveIssuerChange = async () => {
+  const reviewed = currentIssuerReview.value
   errorMessage.value = ''
   successMessage.value = ''
   isSubmitting.value = true
   isProcessingTx.value = true
-  processingMessage.value = 'Removing trusted issuer — please confirm in Freighter...'
+  processingMessage.value = 'Re-reading the issuer proposal from the contract...'
+
   try {
-    const result = await compliantIdService.removeTrustedIssuer(connectedAddress.value, issuerTargetAddress.value)
+    const freshState = await compliantIdService.getContractState()
+    const fresh = buildIssuerChangeReview(freshState.issuerProposal, freshState.threshold)
+    const verdict = verifyIssuerChangeReview({
+      reviewed,
+      fresh,
+      nowSeconds: Math.floor(Date.now() / 1000),
+    })
+
+    if (!verdict.ok || !fresh) {
+      Object.assign(contractState, freshState)
+      throw new Error(formatGuardFailure(verdict))
+    }
+
+    const confirmed = confirm(
+      `Approve this issuer change?\n\n` +
+        `${describeIssuerChangeReview(fresh)}\n\n` +
+        'Your approval is cryptographically bound to the proposal hash above.',
+    )
+    if (!confirmed) {
+      resetBusy()
+      return
+    }
+
+    Object.assign(contractState, freshState)
+    processingMessage.value = 'Approving issuer change — please confirm in Freighter...'
+    const result = await compliantIdService.approveIssuerChange(
+      connectedAddress.value,
+      fresh.digest,
+    )
     if (!result.success) throw new Error(result.errorMessage)
-    issuerTargetAddress.value = ''
-    await handleSuccess(`Trusted issuer removed. TX: ${result.txHash}`)
+    await handleSuccess(`Issuer change approved. TX: ${result.txHash}`)
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+/** Execute an approved issuer change inside its window, fail-closed. */
+const handleExecuteIssuerChange = async () => {
+  const reviewed = currentIssuerReview.value
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = 'Re-reading the issuer proposal from the contract...'
+
+  try {
+    const freshState = await compliantIdService.getContractState()
+    const fresh = buildIssuerChangeReview(freshState.issuerProposal, freshState.threshold)
+    const now = Math.floor(Date.now() / 1000)
+    const verdict = verifyIssuerChangeReview({ reviewed, fresh, nowSeconds: now })
+
+    if (!verdict.ok || !fresh) {
+      Object.assign(contractState, freshState)
+      throw new Error(formatGuardFailure(verdict))
+    }
+
+    const status = describeIssuerProposalStatus(fresh, now)
+    if (status.state !== 'executable') {
+      Object.assign(contractState, freshState)
+      throw new Error(`Execution is not available yet. ${status.label}`)
+    }
+
+    const confirmed = confirm(
+      `Execute this issuer change now? It takes effect on-chain immediately.\n\n` +
+        `${describeIssuerChangeReview(fresh)}\n\n` +
+        `${status.label}\n\n` +
+        'Your execution is bound to the proposal hash above.',
+    )
+    if (!confirmed) {
+      resetBusy()
+      return
+    }
+
+    Object.assign(contractState, freshState)
+    processingMessage.value = 'Executing issuer change — please confirm in Freighter...'
+    const result = await compliantIdService.executeIssuerChange(
+      connectedAddress.value,
+      fresh.digest,
+    )
+    if (!result.success) throw new Error(result.errorMessage)
+    await handleSuccess(`Issuer change executed. TX: ${result.txHash}`)
+  } catch (err) {
+    handleError(err)
+  }
+}
+
+const handleCancelIssuerChange = async () => {
+  if (!isIssuerProposer.value) return
+  if (!confirm('Cancel this issuer proposal? Only the proposer can cancel it.')) return
+
+  errorMessage.value = ''
+  successMessage.value = ''
+  isSubmitting.value = true
+  isProcessingTx.value = true
+  processingMessage.value = 'Cancelling issuer proposal — please confirm in Freighter...'
+  try {
+    const result = await compliantIdService.cancelIssuerChange(connectedAddress.value)
+    if (!result.success) throw new Error(result.errorMessage)
+    await handleSuccess(`Issuer proposal cancelled. TX: ${result.txHash}`)
   } catch (err) {
     handleError(err)
   }
@@ -1029,6 +1452,57 @@ const handleCheckCountryRestricted = async () => {
   word-break: break-all;
 }
 .address-me { color: #1565c0; font-weight: 600; }
+
+/* ─── Proposal box ────────────────────────────────────────────────────────────── */
+.proposal-box {
+  background: #fffde7;
+  border: 1px solid #fff176;
+  border-radius: 8px;
+  padding: 1rem;
+}
+.proposal-box h3 { font-size: 1rem; margin-bottom: 0.5rem; }
+.proposal-box p { font-size: 0.88rem; margin: 0.2rem 0; }
+.proposal-actions {
+  display: flex;
+  gap: 0.75rem;
+  margin-top: 1rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.already-approved { font-size: 0.85rem; color: #888; font-style: italic; }
+.execution-readiness {
+  font-size: 0.82rem;
+  color: #555;
+  margin-top: 0.5rem;
+}
+
+/* ─── Review before proposing ─────────────────────────────────────────────────── */
+.key-review {
+  background: #fafafa;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  padding: 0.9rem 1rem;
+  margin: 0.75rem 0;
+}
+.key-review h4 {
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #666;
+  margin-bottom: 0.5rem;
+}
+.key-review-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.5rem;
+}
+.key-review-meta dt { color: #666; font-size: 0.82rem; }
+.key-review-meta dd { font-size: 0.82rem; margin: 0; word-break: break-all; }
+.review-label { color: #666; font-size: 0.85rem; }
+.review-hash { margin-top: 0.35rem; }
+.review-hash code { font-size: 0.8rem; word-break: break-all; }
+.hint-error { color: #c62828; }
 
 /* ─── Tabs ────────────────────────────────────────────────────────────────────── */
 .tab-bar {

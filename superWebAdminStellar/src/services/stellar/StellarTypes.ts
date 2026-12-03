@@ -1,5 +1,7 @@
 // ─── Wallet ───────────────────────────────────────────────────────────────────
 
+import type { IssuerChangeProposal } from './compliantIdProposal'
+
 export interface StellarWalletConnection {
   address: string
   network: string
@@ -181,7 +183,20 @@ export interface UserComplianceRecord {
 }
 
 export interface CompliantIdContractState {
-  admin: string
+  /** Full administrator set (`get_admins`), not the legacy single-admin getter. */
+  admins: string[]
+  /** M-of-N threshold (`get_threshold`); 0 means the ABI could not be read. */
+  threshold: number
+  /** `get_governance_timelock`; null when the ABI could not be read. */
+  governanceTimelock: number | null
+  /**
+   * True when the registry answers `get_issuer_proposal_hash`. False means an
+   * older deployment without the issuer-proposal entry points, so the console
+   * must refuse to change the trusted set.
+   */
+  issuerGovernanceSupported: boolean
+  /** Open add/remove trusted-issuer proposal, with its on-chain digest. */
+  issuerProposal: IssuerChangeProposal | null
   trustedIssuers: string[]
   restrictedCountries: string[]
 }

@@ -333,11 +333,27 @@ function diffFields(
   return differences
 }
 
+/**
+ * The parts of a review the guard needs. Both the LunarXY review and the
+ * Compliant-ID issuer review satisfy it, so the same fail-closed comparison is
+ * used for both digest families instead of a second, subtly different copy.
+ */
+export interface ReviewableProposal {
+  /** Locally recomputed digest: exactly what is displayed and signed. */
+  digest: string
+  /** Digest returned by the matching `get_*_proposal_hash`, when the read succeeded. */
+  onChainDigest: string | null
+  /** Exact values the administrator reviews, in display order. */
+  fields: ProposalReviewField[]
+  /** Unix seconds; null when the contract version has no expiry. */
+  expiresAt: number | null
+}
+
 export interface VerifyProposalReviewArgs {
   /** The review the administrator was shown when they clicked. */
-  reviewed: ProposalReview | null
+  reviewed: ReviewableProposal | null
   /** The review built from a read performed right now. */
-  fresh: ProposalReview | null
+  fresh: ReviewableProposal | null
   /** Unix seconds. */
   nowSeconds: number
 }
@@ -419,9 +435,22 @@ export function verifyProposalReview({
   return { ok: true, differences: [] }
 }
 
+/** Window fields shared by every proposal review, whatever its digest family. */
+export interface ProposalWindowFields {
+  /** Unix seconds; null when the contract version has no timelock. */
+  executeAfter: number | null
+  /** Unix seconds; null when the contract version has no expiry. */
+  expiresAt: number | null
+  /**
+   * True when reaching the threshold applies the change on-chain, so there is no
+   * separate execute step.
+   */
+  executesAtThreshold?: boolean
+}
+
 /** Human-readable window state for a proposal. */
 export function describeProposalWindow(
-  review: ProposalReview,
+  review: ProposalWindowFields,
   nowSeconds: number,
 ): { state: ExecutionWindowState; label: string } {
   if (review.expiresAt !== null && nowSeconds >= review.expiresAt) {
@@ -460,6 +489,11 @@ export interface ExecutionReadiness {
   message: string
 }
 
+/** The fields execution readiness needs: the window plus the judged threshold. */
+export interface ExecutionReviewContext extends ProposalWindowFields {
+  threshold: number
+}
+
 /**
  * Whether an approved proposal may be executed right now.
  *
@@ -469,7 +503,7 @@ export interface ExecutionReadiness {
  * advisory copy for the button; the contract revalidates all of it.
  */
 export function describeExecutionReadiness(
-  review: ProposalReview,
+  review: ExecutionReviewContext,
   approvals: number,
   nowSeconds: number,
 ): ExecutionReadiness {
