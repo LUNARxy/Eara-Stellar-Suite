@@ -374,14 +374,11 @@ subcmd_deploy() {
   echo "  # Verify deployment:" >&2
   echo "  ./scripts/deploy-compliant-id.sh info --network ${network}" >&2
   echo >&2
-  echo "  # Add a trusted issuer:" >&2
-  echo "  stellar contract invoke \\" >&2
-  echo "    --id ${contract_id} \\" >&2
-  echo "    --source ${source} \\" >&2
-  echo "    --network ${network} \\" >&2
-  echo "    -- add_trusted_issuer \\" >&2
-  echo "    --admin <ANY_ADMIN_G_ADDRESS> \\" >&2
-  echo "    --issuer <ISSUER_G_ADDRESS>" >&2
+  echo "  # Add a trusted issuer through the M-of-N governance:" >&2
+  echo "  ./scripts/set-issuer.sh propose --network ${network} --source ${source} \\" >&2
+  echo "    --action add --issuer <ISSUER_G_ADDRESS>" >&2
+  echo "  ./scripts/set-issuer.sh approve --network ${network} --source <OTHER_ADMIN_PROFILE>" >&2
+  echo "  ./scripts/set-issuer.sh execute --network ${network} --source ${source}" >&2
   echo >&2
   echo "  # Set compliance for a user (as a trusted issuer):" >&2
   echo "  stellar contract invoke \\" >&2

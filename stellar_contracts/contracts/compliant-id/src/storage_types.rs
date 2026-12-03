@@ -116,6 +116,14 @@ pub enum PauseAction {
     Unpause,
 }
 
+/// Add or remove one trusted issuer. Both variants share one proposal slot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub enum IssuerAction {
+    Add,
+    Remove,
+}
+
 /// Add or remove one administrator. Timelocked; explicit execution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
@@ -153,6 +161,24 @@ pub struct PauseProposal {
     pub action: PauseAction,
     pub proposer: Address,
     pub approvals: Vec<Address>,
+    pub expires_at: u64,
+    pub threshold_snapshot: u32,
+    pub committee_epoch: u32,
+}
+
+/// Add or remove one trusted issuer. Timelocked; explicit execution.
+///
+/// This is the only path that may change the trusted set: the former
+/// single-administrator `add_trusted_issuer` / `remove_trusted_issuer` entry
+/// points no longer exist.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct IssuerProposal {
+    pub action: IssuerAction,
+    pub issuer: Address,
+    pub proposer: Address,
+    pub approvals: Vec<Address>,
+    pub execute_after: u64,
     pub expires_at: u64,
     pub threshold_snapshot: u32,
     pub committee_epoch: u32,
@@ -199,4 +225,6 @@ pub enum DataKey {
     SubjectEpoch(Address),
     /// WASM hash recorded by the most recent successful upgrade.
     LastExecutedWasmHash,
+    /// Open add/remove trusted-issuer proposal.
+    IssuerProposal,
 }

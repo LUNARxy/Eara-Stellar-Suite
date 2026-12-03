@@ -3,10 +3,13 @@ use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, Symbol, Vec};
 use crate::admin;
 use crate::event;
 use crate::governance;
+use crate::issuer::{
+    is_trusted_issuer, read_trusted_issuers, require_trusted_issuer, write_trusted_issuers,
+};
 use crate::storage_types::{
-    AdminProposal, ComplianceStatus, CompliantIdError, DataKey, PauseProposal, RotationProposal,
-    UpgradeProposal, UserComplianceRecord, COMPLIANCE_BUMP_AMOUNT, COMPLIANCE_LIFETIME_THRESHOLD,
-    MAX_ADMINS, MIN_ADMINS,
+    AdminProposal, ComplianceStatus, CompliantIdError, DataKey, IssuerAction, IssuerProposal,
+    PauseProposal, RotationProposal, UpgradeProposal, UserComplianceRecord, COMPLIANCE_BUMP_AMOUNT,
+    COMPLIANCE_LIFETIME_THRESHOLD, MAX_ADMINS, MIN_ADMINS,
 };
 use crate::upgrade;
 
@@ -21,27 +24,6 @@ fn extend_compliance_ttl(env: &Env, key: &DataKey) {
         COMPLIANCE_LIFETIME_THRESHOLD,
         COMPLIANCE_BUMP_AMOUNT,
     );
-}
-
-fn read_trusted_issuers(env: &Env) -> Vec<Address> {
-    env.storage()
-        .instance()
-        .get(&DataKey::TrustedIssuers)
-        .unwrap_or(Vec::new(env))
-}
-
-fn write_trusted_issuers(env: &Env, issuers: &Vec<Address>) {
-    env.storage()
-        .instance()
-        .set(&DataKey::TrustedIssuers, issuers);
-}
-
-fn require_trusted_issuer(env: &Env, addr: &Address) -> Result<(), CompliantIdError> {
-    let issuers = read_trusted_issuers(env);
-    if issuers.contains(addr) {
-        return Ok(());
-    }
-    Err(CompliantIdError::NotTrustedIssuer)
 }
 
 fn read_restricted_countries(env: &Env) -> Vec<Symbol> {
@@ -376,70 +358,57 @@ impl CompliantId {
     }
 
     // ============================================================
-    // Admin — Trusted Issuer Management
+    // Governance — Trusted Issuer Management
     // ============================================================
 
-    /// Add a trusted issuer. Any current administrator can call this.
-    pub fn add_trusted_issuer(
+    /// Propose adding or removing a trusted issuer. Timelocked and expiring;
+    /// execution is explicit. This replaces the former single-administrator
+    /// `add_trusted_issuer` / `remove_trusted_issuer` entry points.
+    pub fn propose_issuer_change(
         env: Env,
-        admin: Address,
+        proposer: Address,
+        action: IssuerAction,
         issuer: Address,
     ) -> Result<(), CompliantIdError> {
-        admin.require_auth();
-        admin::extend_instance_ttl(&env);
-        admin::require_admin(&env, &admin)?;
-
-        let mut issuers = read_trusted_issuers(&env);
-        if issuers.contains(&issuer) {
-            return Err(CompliantIdError::AlreadyTrustedIssuer);
-        }
-
-        issuers.push_back(issuer.clone());
-        write_trusted_issuers(&env, &issuers);
-
-        event::trusted_issuer_added(&env, &issuer);
-        Ok(())
+        crate::issuer::propose_issuer_change(&env, &proposer, action, &issuer)
     }
 
-    /// Remove a trusted issuer. Any current administrator can call this.
-    /// Certificates the issuer already wrote stop satisfying reads immediately,
-    /// because every read re-checks the issuer against this set.
-    pub fn remove_trusted_issuer(
+    pub fn approve_issuer_change(
         env: Env,
-        admin: Address,
-        issuer: Address,
+        approver: Address,
+        proposal_hash: BytesN<32>,
     ) -> Result<(), CompliantIdError> {
-        admin.require_auth();
-        admin::extend_instance_ttl(&env);
-        admin::require_admin(&env, &admin)?;
+        crate::issuer::approve_issuer_change(&env, &approver, &proposal_hash)
+    }
 
-        let issuers = read_trusted_issuers(&env);
-        let mut found = false;
-        let mut new_issuers: Vec<Address> = Vec::new(&env);
-        for i in 0..issuers.len() {
-            let existing = issuers.get(i).unwrap();
-            if existing == issuer {
-                found = true;
-            } else {
-                new_issuers.push_back(existing);
-            }
-        }
+    /// Apply an approved issuer change inside its timelock window. Re-validates
+    /// the committee, the digest and the current trusted set.
+    pub fn execute_issuer_change(
+        env: Env,
+        caller: Address,
+        proposal_hash: BytesN<32>,
+    ) -> Result<(), CompliantIdError> {
+        crate::issuer::execute_issuer_change(&env, &caller, &proposal_hash)
+    }
 
-        if !found {
-            return Err(CompliantIdError::IssuerNotFound);
-        }
+    pub fn cancel_issuer_change(env: Env, caller: Address) -> Result<(), CompliantIdError> {
+        crate::issuer::cancel_issuer_change(&env, &caller)
+    }
 
-        write_trusted_issuers(&env, &new_issuers);
+    pub fn get_issuer_proposal(env: Env) -> Option<IssuerProposal> {
+        crate::issuer::get_issuer_proposal(&env)
+    }
 
-        event::trusted_issuer_removed(&env, &issuer);
-        Ok(())
+    pub fn get_issuer_proposal_hash(env: Env) -> Option<BytesN<32>> {
+        crate::issuer::get_issuer_proposal(&env)
+            .map(|p| governance::issuer_proposal_hash(&env, &p.action, &p.issuer))
     }
 
     /// Check if an address is an authorized issuer. Configuration read; it is
     /// not gated by the pause state.
     pub fn is_trusted_issuer(env: Env, issuer: Address) -> bool {
         admin::extend_instance_ttl(&env);
-        require_trusted_issuer(&env, &issuer).is_ok()
+        is_trusted_issuer(&env, &issuer)
     }
 
     // ============================================================

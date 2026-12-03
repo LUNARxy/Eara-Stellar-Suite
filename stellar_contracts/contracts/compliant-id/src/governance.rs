@@ -17,6 +17,7 @@
 //! | pause    | 2 | action `u32` (1 pause, 2 unpause)                |
 //! | upgrade  | 3 | wasm_hash `BytesN<32>`                           |
 //! | rotation | 4 | old_admin `Address`, new_admin `Address`         |
+//! | issuer   | 5 | action `u32` (1 add, 2 remove), issuer `Address` |
 //!
 //! Proposer, approvals, `execute_after` and `expires_at` are deliberately
 //! excluded: approvals are appended as the proposal advances and the windows
@@ -31,7 +32,7 @@
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{Address, Bytes, BytesN, Env, IntoVal, Val};
 
-use crate::storage_types::{AdminAction, CompliantIdError, PauseAction};
+use crate::storage_types::{AdminAction, CompliantIdError, IssuerAction, PauseAction};
 
 const DOMAIN: &[u8] = b"CID-GOV";
 
@@ -42,6 +43,7 @@ pub const KIND_ADMIN: u8 = 1;
 pub const KIND_PAUSE: u8 = 2;
 pub const KIND_UPGRADE: u8 = 3;
 pub const KIND_ROTATION: u8 = 4;
+pub const KIND_ISSUER: u8 = 5;
 
 const ACTION_ADD: u32 = 1;
 const ACTION_REMOVE: u32 = 2;
@@ -77,6 +79,13 @@ fn pause_tag(action: &PauseAction) -> u32 {
     }
 }
 
+fn issuer_tag(action: &IssuerAction) -> u32 {
+    match action {
+        IssuerAction::Add => ACTION_ADD,
+        IssuerAction::Remove => ACTION_REMOVE,
+    }
+}
+
 // ============================================================
 // Body builders
 // ============================================================
@@ -107,6 +116,13 @@ pub fn rotation_hash(e: &Env, old_admin: &Address, new_admin: &Address) -> Bytes
     finish(e, &buf)
 }
 
+pub fn issuer_hash(e: &Env, action: &IssuerAction, issuer: &Address) -> BytesN<32> {
+    let mut buf = buffer(e, KIND_ISSUER);
+    push(e, &mut buf, issuer_tag(action));
+    push(e, &mut buf, issuer.clone());
+    finish(e, &buf)
+}
+
 // ============================================================
 // Digest of a stored proposal
 // ============================================================
@@ -125,6 +141,10 @@ pub fn upgrade_proposal_hash(e: &Env, wasm_hash: &BytesN<32>) -> BytesN<32> {
 
 pub fn rotation_proposal_hash(e: &Env, old_admin: &Address, new_admin: &Address) -> BytesN<32> {
     rotation_hash(e, old_admin, new_admin)
+}
+
+pub fn issuer_proposal_hash(e: &Env, action: &IssuerAction, issuer: &Address) -> BytesN<32> {
+    issuer_hash(e, action, issuer)
 }
 
 /// Fail closed when the approver signed a digest that no longer describes the

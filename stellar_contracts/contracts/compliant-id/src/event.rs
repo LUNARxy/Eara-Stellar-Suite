@@ -30,6 +30,36 @@ pub struct TrustedIssuerRemoved {
     pub issuer: Address,
 }
 
+// --- Trusted Issuer Governance Events ---
+
+#[contractevent]
+pub struct IssuerProposalCreated {
+    #[topic]
+    pub proposer: Address,
+    #[topic]
+    pub issuer: Address,
+    pub action: String,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct IssuerProposalApproved {
+    #[topic]
+    pub approver: Address,
+    pub approval_count: u32,
+}
+
+#[contractevent]
+pub struct IssuerChangeExecuted {
+    pub issuer: Address,
+    pub action: String,
+    pub approvals: Vec<Address>,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct IssuerProposalCancelled {
+    pub cancelled_by: Address,
+}
+
 // --- Country Restriction Events ---
 
 #[contractevent(data_format = "single-value")]
@@ -202,6 +232,39 @@ pub fn trusted_issuer_added(e: &Env, issuer: &Address) {
 pub fn trusted_issuer_removed(e: &Env, issuer: &Address) {
     TrustedIssuerRemoved {
         issuer: issuer.clone(),
+    }
+    .publish(e);
+}
+
+pub fn issuer_proposal_created(e: &Env, proposer: &Address, issuer: &Address, action: &str) {
+    IssuerProposalCreated {
+        proposer: proposer.clone(),
+        issuer: issuer.clone(),
+        action: action_label(e, action),
+    }
+    .publish(e);
+}
+
+pub fn issuer_proposal_approved(e: &Env, approver: &Address, approval_count: u32) {
+    IssuerProposalApproved {
+        approver: approver.clone(),
+        approval_count,
+    }
+    .publish(e);
+}
+
+pub fn issuer_change_executed(e: &Env, issuer: &Address, action: &str, approvals: &Vec<Address>) {
+    IssuerChangeExecuted {
+        issuer: issuer.clone(),
+        action: action_label(e, action),
+        approvals: approvals.clone(),
+    }
+    .publish(e);
+}
+
+pub fn issuer_proposal_cancelled(e: &Env, cancelled_by: &Address) {
+    IssuerProposalCancelled {
+        cancelled_by: cancelled_by.clone(),
     }
     .publish(e);
 }

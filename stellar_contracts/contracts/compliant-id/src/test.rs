@@ -4,9 +4,12 @@ use super::*;
 use contract::CompliantIdClient;
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
-    Address, BytesN, Env, Symbol, Vec,
+    Address, BytesN, Env, String, Symbol, Vec,
 };
-use storage_types::{AdminAction, ComplianceStatus, CompliantIdError, DataKey, PauseAction};
+use storage_types::{
+    AdminAction, ComplianceStatus, CompliantIdError, DataKey, IssuerAction, PauseAction,
+    PROPOSAL_VALIDITY,
+};
 
 // ============================================================
 // Test Helpers
@@ -53,9 +56,18 @@ fn setup(env: &Env) -> Fixture<'_> {
 fn setup_with_issuer<'a>(env: &'a Env) -> (CompliantIdClient<'a>, Vec<Address>, Address) {
     let fixture = setup(env);
     let issuer = Address::generate(env);
+    fixture.client.propose_issuer_change(
+        &fixture.admins.get(0).unwrap(),
+        &IssuerAction::Add,
+        &issuer,
+    );
+    let hash = issuer_hash(&fixture.client);
     fixture
         .client
-        .add_trusted_issuer(&fixture.admins.get(0).unwrap(), &issuer);
+        .approve_issuer_change(&fixture.admins.get(1).unwrap(), &hash);
+    fixture
+        .client
+        .execute_issuer_change(&fixture.admins.get(0).unwrap(), &hash);
     (fixture.client, fixture.admins, issuer)
 }
 
@@ -77,6 +89,10 @@ fn pause_hash(client: &CompliantIdClient) -> BytesN<32> {
 
 fn upgrade_hash(client: &CompliantIdClient) -> BytesN<32> {
     client.get_upgrade_proposal_hash().unwrap()
+}
+
+fn issuer_hash(client: &CompliantIdClient) -> BytesN<32> {
+    client.get_issuer_proposal_hash().unwrap()
 }
 
 // ============================================================
@@ -150,69 +166,323 @@ fn test_constructor_rejects_duplicate_admins() {
 }
 
 // ============================================================
-// Trusted Issuer Management Tests
+// Trusted Issuer Management Tests (M-of-N governance)
 // ============================================================
 
 #[test]
-fn test_add_trusted_issuer() {
+fn test_issuer_change_adds_after_threshold_and_emits() {
     let env = Env::default();
     env.mock_all_auths();
     let fixture = setup(&env);
+    let issuer = Address::generate(&env);
+
+    fixture.client.propose_issuer_change(
+        &fixture.admins.get(0).unwrap(),
+        &IssuerAction::Add,
+        &issuer,
+    );
+    assert_eq!(
+        fixture.client.get_issuer_proposal().unwrap().action,
+        IssuerAction::Add
+    );
+
+    let hash = issuer_hash(&fixture.client);
+    let events_before = env.events().all().events().len();
+    fixture
+        .client
+        .approve_issuer_change(&fixture.admins.get(1).unwrap(), &hash);
+    fixture
+        .client
+        .execute_issuer_change(&fixture.admins.get(0).unwrap(), &hash);
+
+    // Read the event buffer before any other view call resets it.
+    assert!(env.events().all().events().len() > events_before);
+    assert!(fixture.client.is_trusted_issuer(&issuer));
+    // The slot is cleared after execution.
+    assert!(fixture.client.get_issuer_proposal().is_none());
+}
+
+#[test]
+fn test_issuer_change_requires_threshold() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let issuer = Address::generate(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &issuer);
+    let hash = issuer_hash(&fixture.client);
+
+    // One approval (the proposer's) is below the threshold of two.
+    let result = fixture.client.try_execute_issuer_change(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::InsufficientApprovals)));
+    assert!(!fixture.client.is_trusted_issuer(&issuer));
+}
+
+#[test]
+fn test_issuer_change_timelocked() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    set_timelock(&env, &fixture.contract_id, 100);
+    env.ledger().set_timestamp(1_000);
+
+    let proposer = fixture.admins.get(0).unwrap();
+    let approver = fixture.admins.get(1).unwrap();
     let issuer = Address::generate(&env);
 
     fixture
         .client
-        .add_trusted_issuer(&fixture.admins.get(0).unwrap(), &issuer);
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &issuer);
+    let hash = issuer_hash(&fixture.client);
+    fixture.client.approve_issuer_change(&approver, &hash);
+
+    let result = fixture.client.try_execute_issuer_change(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::TimelockNotElapsed)));
+
+    env.ledger().set_timestamp(1_100);
+    fixture.client.execute_issuer_change(&proposer, &hash);
     assert!(fixture.client.is_trusted_issuer(&issuer));
 }
 
 #[test]
-fn test_add_trusted_issuer_duplicate() {
+fn test_issuer_change_expires() {
     let env = Env::default();
     env.mock_all_auths();
     let fixture = setup(&env);
-    let admin = fixture.admins.get(0).unwrap();
+
+    let proposer = fixture.admins.get(0).unwrap();
+    let approver = fixture.admins.get(1).unwrap();
     let issuer = Address::generate(&env);
 
-    fixture.client.add_trusted_issuer(&admin, &issuer);
-    let result = fixture.client.try_add_trusted_issuer(&admin, &issuer);
-    assert_eq!(result, Err(Ok(CompliantIdError::AlreadyTrustedIssuer)));
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &issuer);
+    let hash = issuer_hash(&fixture.client);
+    fixture.client.approve_issuer_change(&approver, &hash);
+
+    env.ledger().set_timestamp(PROPOSAL_VALIDITY + 1);
+    let result = fixture.client.try_execute_issuer_change(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::ProposalExpired)));
+    assert!(!fixture.client.is_trusted_issuer(&issuer));
 }
 
 #[test]
-fn test_add_trusted_issuer_not_admin() {
+fn test_issuer_change_stale_committee_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+    let approver = fixture.admins.get(1).unwrap();
+
+    let issuer = Address::generate(&env);
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &issuer);
+    let issuer_change_hash = issuer_hash(&fixture.client);
+
+    // A rotation executes with timelock 0 and bumps the governance epoch.
+    let replacement = Address::generate(&env);
+    fixture
+        .client
+        .propose_rotation(&proposer, &fixture.admins.get(2).unwrap(), &replacement);
+    let rotation_hash = rotation_hash(&fixture.client);
+    fixture
+        .client
+        .approve_rotation_proposal(&approver, &rotation_hash);
+    fixture
+        .client
+        .execute_rotation_proposal(&proposer, &rotation_hash);
+
+    let result = fixture
+        .client
+        .try_approve_issuer_change(&approver, &issuer_change_hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::GovernanceChanged)));
+    assert!(!fixture.client.is_trusted_issuer(&issuer));
+}
+
+#[test]
+fn test_issuer_change_hash_mismatch_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &Address::generate(&env));
+    let wrong_hash = BytesN::from_array(&env, &[7u8; 32]);
+
+    let result = fixture
+        .client
+        .try_approve_issuer_change(&fixture.admins.get(1).unwrap(), &wrong_hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::ProposalHashMismatch)));
+}
+
+#[test]
+fn test_issuer_change_duplicate_approval_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &Address::generate(&env));
+    let hash = issuer_hash(&fixture.client);
+
+    let result = fixture.client.try_approve_issuer_change(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::AlreadyApproved)));
+}
+
+#[test]
+fn test_issuer_change_proposal_slot_is_single() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &Address::generate(&env));
+    let result = fixture.client.try_propose_issuer_change(
+        &proposer,
+        &IssuerAction::Add,
+        &Address::generate(&env),
+    );
+    assert_eq!(result, Err(Ok(CompliantIdError::ProposalActive)));
+}
+
+#[test]
+fn test_propose_issuer_change_not_admin() {
     let env = Env::default();
     env.mock_all_auths();
     let fixture = setup(&env);
     let not_admin = Address::generate(&env);
     let issuer = Address::generate(&env);
 
-    let result = fixture.client.try_add_trusted_issuer(&not_admin, &issuer);
+    let result = fixture
+        .client
+        .try_propose_issuer_change(&not_admin, &IssuerAction::Add, &issuer);
     assert_eq!(result, Err(Ok(CompliantIdError::NotAdmin)));
 }
 
 #[test]
-fn test_remove_trusted_issuer() {
+fn test_propose_add_existing_issuer_refused() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, admins, issuer) = setup_with_issuer(&env);
 
-    assert!(client.is_trusted_issuer(&issuer));
-    client.remove_trusted_issuer(&admins.get(0).unwrap(), &issuer);
-    assert!(!client.is_trusted_issuer(&issuer));
+    let result =
+        client.try_propose_issuer_change(&admins.get(0).unwrap(), &IssuerAction::Add, &issuer);
+    assert_eq!(result, Err(Ok(CompliantIdError::AlreadyTrustedIssuer)));
 }
 
 #[test]
-fn test_remove_trusted_issuer_not_found() {
+fn test_propose_remove_missing_issuer_refused() {
     let env = Env::default();
     env.mock_all_auths();
     let fixture = setup(&env);
     let issuer = Address::generate(&env);
 
+    let result = fixture.client.try_propose_issuer_change(
+        &fixture.admins.get(0).unwrap(),
+        &IssuerAction::Remove,
+        &issuer,
+    );
+    assert_eq!(result, Err(Ok(CompliantIdError::IssuerNotFound)));
+}
+
+#[test]
+fn test_issuer_change_revalidated_at_execution() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+    let approver = fixture.admins.get(1).unwrap();
+    let issuer = Address::generate(&env);
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &issuer);
+    let hash = issuer_hash(&fixture.client);
+    fixture.client.approve_issuer_change(&approver, &hash);
+
+    // The issuer is trusted by the time the proposal executes (as if another
+    // path had added it): the stale add must be refused, not applied twice.
+    env.as_contract(&fixture.contract_id, || {
+        let mut issuers: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::TrustedIssuers)
+            .unwrap_or(Vec::new(&env));
+        issuers.push_back(issuer.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::TrustedIssuers, &issuers);
+    });
+
+    let result = fixture.client.try_execute_issuer_change(&proposer, &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::AlreadyTrustedIssuer)));
+}
+
+#[test]
+fn test_remove_issuer_change_revalidated_at_execution() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, issuer) = setup_with_issuer(&env);
+
+    client.propose_issuer_change(&admins.get(0).unwrap(), &IssuerAction::Remove, &issuer);
+    let hash = issuer_hash(&client);
+    client.approve_issuer_change(&admins.get(1).unwrap(), &hash);
+
+    // The issuer is already gone at execution time.
+    env.as_contract(&client.address, || {
+        let issuers: Vec<Address> = Vec::new(&env);
+        env.storage()
+            .instance()
+            .set(&DataKey::TrustedIssuers, &issuers);
+    });
+
+    let result = client.try_execute_issuer_change(&admins.get(0).unwrap(), &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::IssuerNotFound)));
+}
+
+#[test]
+fn test_cancel_issuer_change_only_by_proposer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &Address::generate(&env));
+
     let result = fixture
         .client
-        .try_remove_trusted_issuer(&fixture.admins.get(0).unwrap(), &issuer);
-    assert_eq!(result, Err(Ok(CompliantIdError::IssuerNotFound)));
+        .try_cancel_issuer_change(&fixture.admins.get(1).unwrap());
+    assert_eq!(result, Err(Ok(CompliantIdError::NotAdmin)));
+
+    fixture.client.cancel_issuer_change(&proposer);
+    assert!(fixture.client.get_issuer_proposal().is_none());
+}
+
+#[test]
+fn test_remove_issuer_through_governance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins, issuer) = setup_with_issuer(&env);
+
+    assert!(client.is_trusted_issuer(&issuer));
+    client.propose_issuer_change(&admins.get(0).unwrap(), &IssuerAction::Remove, &issuer);
+    let hash = issuer_hash(&client);
+    client.approve_issuer_change(&admins.get(1).unwrap(), &hash);
+    client.execute_issuer_change(&admins.get(0).unwrap(), &hash);
+
+    assert!(!client.is_trusted_issuer(&issuer));
 }
 
 #[test]
@@ -713,8 +983,16 @@ fn test_multiple_issuers() {
     let issuer_a = Address::generate(&env);
     let issuer_b = Address::generate(&env);
 
-    fixture.client.add_trusted_issuer(&admin, &issuer_a);
-    fixture.client.add_trusted_issuer(&admin, &issuer_b);
+    for issuer in [issuer_a.clone(), issuer_b.clone()] {
+        fixture
+            .client
+            .propose_issuer_change(&admin, &IssuerAction::Add, &issuer);
+        let hash = issuer_hash(&fixture.client);
+        fixture
+            .client
+            .approve_issuer_change(&fixture.admins.get(1).unwrap(), &hash);
+        fixture.client.execute_issuer_change(&admin, &hash);
+    }
 
     assert!(fixture.client.is_trusted_issuer(&issuer_a));
     assert!(fixture.client.is_trusted_issuer(&issuer_b));
@@ -927,9 +1205,17 @@ fn test_lost_administrator_recovery() {
     assert!(!admins.contains(&lost));
     assert_eq!(admins.len(), 3);
 
-    // The replacement is a fully functional administrator.
+    // The replacement is a fully functional administrator: it can open an
+    // issuer change, which then runs through the same M-of-N machine.
     let issuer = Address::generate(&env);
-    fixture.client.add_trusted_issuer(&replacement, &issuer);
+    fixture
+        .client
+        .propose_issuer_change(&replacement, &IssuerAction::Add, &issuer);
+    let hash = issuer_hash(&fixture.client);
+    fixture.client.approve_issuer_change(&survivor_a, &hash);
+    // This fixture uses a 100 s timelock; the proposal opened at t=1100.
+    env.ledger().set_timestamp(1_200);
+    fixture.client.execute_issuer_change(&replacement, &hash);
     assert!(fixture.client.is_trusted_issuer(&issuer));
 }
 
@@ -1125,8 +1411,11 @@ fn test_removed_issuer_certificate_ignored() {
     assert!(client.check_compliance_with_country(&user, &1u32));
 
     // The certificate is still stored, but reads fail closed once the issuer
-    // loses authority.
-    client.remove_trusted_issuer(&admins.get(0).unwrap(), &issuer);
+    // loses authority. Removal is a governed change: propose, approve, execute.
+    client.propose_issuer_change(&admins.get(0).unwrap(), &IssuerAction::Remove, &issuer);
+    let hash = issuer_hash(&client);
+    client.approve_issuer_change(&admins.get(1).unwrap(), &hash);
+    client.execute_issuer_change(&admins.get(0).unwrap(), &hash);
 
     let record = client.get_compliance(&user);
     assert_eq!(record.status, ComplianceStatus::Verified);
@@ -1260,8 +1549,16 @@ fn test_get_trusted_issuers() {
     let issuer_a = Address::generate(&env);
     let issuer_b = Address::generate(&env);
 
-    fixture.client.add_trusted_issuer(&admin, &issuer_a);
-    fixture.client.add_trusted_issuer(&admin, &issuer_b);
+    for issuer in [issuer_a.clone(), issuer_b.clone()] {
+        fixture
+            .client
+            .propose_issuer_change(&admin, &IssuerAction::Add, &issuer);
+        let hash = issuer_hash(&fixture.client);
+        fixture
+            .client
+            .approve_issuer_change(&fixture.admins.get(1).unwrap(), &hash);
+        fixture.client.execute_issuer_change(&admin, &hash);
+    }
 
     let issuers = fixture.client.get_trusted_issuers();
     assert_eq!(issuers.len(), 2);
@@ -1295,6 +1592,85 @@ fn test_get_restricted_countries() {
     assert_eq!(countries.len(), 2);
     assert_eq!(countries.get(0).unwrap(), kp);
     assert_eq!(countries.get(1).unwrap(), ir);
+}
+
+// ============================================================
+// Governance digest parity with the admin console
+// ============================================================
+
+// Golden vectors shared with
+// `superWebAdminStellar/tests/compliantIdGovernance.test.ts`. They pin the
+// `CID-GOV` kind 5 preimage:
+//
+//     sha256("CID-GOV" | layout_version:u8 | kind:u8 |
+//            action:u32 (SCVal) | issuer:Address (SCVal))
+//
+// The admin console rebuilds that digest off-chain before an approval or an
+// execution is signed. If the contract layout changes, these four hashes stop
+// matching and this test fails, which is the point: a console built for the
+// old layout would otherwise fail closed only at signing time.
+const ISSUER_ADD_A: [u8; 32] = [
+    0xa8, 0xc2, 0xa0, 0xf7, 0x66, 0x08, 0x36, 0x65, 0x7d, 0x3d, 0x1c, 0x28, 0x46, 0xa9, 0x07, 0xc7,
+    0x32, 0xd7, 0x43, 0x32, 0x48, 0xc1, 0x92, 0x55, 0xf7, 0xbe, 0x21, 0x31, 0xee, 0x35, 0x2a, 0xfb,
+];
+const ISSUER_ADD_B: [u8; 32] = [
+    0x58, 0xba, 0xdf, 0x60, 0x17, 0xcc, 0x49, 0x47, 0xfd, 0x78, 0x16, 0xd8, 0x45, 0xdb, 0xab, 0x97,
+    0x8a, 0x9b, 0x2d, 0x48, 0xf2, 0x0c, 0xc1, 0x5f, 0x35, 0x59, 0x53, 0x6f, 0x4d, 0x18, 0x7d, 0xf0,
+];
+const ISSUER_REMOVE_A: [u8; 32] = [
+    0x6f, 0x14, 0x31, 0x31, 0xeb, 0xed, 0x89, 0x2d, 0xb3, 0x0b, 0xd3, 0x4a, 0x23, 0x16, 0xb0, 0x5a,
+    0x95, 0xb5, 0x3e, 0x13, 0x18, 0x1e, 0xef, 0x6e, 0x63, 0xd3, 0xfa, 0x8e, 0x23, 0x50, 0x75, 0x79,
+];
+const ISSUER_REMOVE_B: [u8; 32] = [
+    0xbc, 0xe1, 0x8f, 0x05, 0x7d, 0x67, 0x01, 0x6f, 0x0b, 0x17, 0xfd, 0xf2, 0x73, 0x3f, 0xab, 0xb5,
+    0x80, 0x3e, 0x06, 0x21, 0x54, 0xb6, 0xd5, 0xb4, 0x13, 0x19, 0x63, 0x6b, 0x95, 0x29, 0xeb, 0xfe,
+];
+
+fn account(env: &Env, strkey: &str) -> Address {
+    Address::from_string(&String::from_str(env, strkey))
+}
+
+#[test]
+fn test_issuer_digest_matches_the_console_golden_vectors() {
+    // Pin the framing bytes the console also asserts. A version or kind change
+    // is a digest change even when the body layout is untouched.
+    assert_eq!(governance::LAYOUT_VERSION, 1);
+    assert_eq!(governance::KIND_ISSUER, 5);
+
+    let env = Env::default();
+    // ACCOUNT_A decodes to 32 zero bytes; ACCOUNT_B is the account used by the
+    // LunarXY kind-10 golden vector.
+    let account_a = account(
+        &env,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    );
+    let account_b = account(
+        &env,
+        "GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGSNFHEYVXM3XOJMDS674JZ",
+    );
+
+    let vectors = [
+        (IssuerAction::Add, account_a.clone(), ISSUER_ADD_A),
+        (IssuerAction::Add, account_b.clone(), ISSUER_ADD_B),
+        (IssuerAction::Remove, account_a.clone(), ISSUER_REMOVE_A),
+        (IssuerAction::Remove, account_b.clone(), ISSUER_REMOVE_B),
+    ];
+
+    for (action, issuer, expected) in vectors {
+        let digest = governance::issuer_hash(&env, &action, &issuer);
+        assert_eq!(digest, BytesN::from_array(&env, &expected));
+    }
+
+    // The action and the issuer are both bound: add and remove of the same
+    // address, and two different addresses under the same action, must differ.
+    assert_ne!(
+        governance::issuer_hash(&env, &IssuerAction::Add, &account_a),
+        governance::issuer_hash(&env, &IssuerAction::Remove, &account_a),
+    );
+    assert_ne!(
+        governance::issuer_hash(&env, &IssuerAction::Add, &account_a),
+        governance::issuer_hash(&env, &IssuerAction::Add, &account_b),
+    );
 }
 
 // Keep a reference to the enums used by the digest documentation so the
