@@ -15,6 +15,18 @@
 //! threshold are snapshotted at proposal time and re-checked at approval and at
 //! execution, and the approver restates the proposal digest they reviewed.
 //!
+//! ## Deliberate compliance exemption
+//!
+//! Recovery does **not** call `compliance::require_compliant`. It is the
+//! emergency route: the most likely reason to burn during a pause is a
+//! compromised or suspended holder, which is exactly when the registry may be
+//! paused or unreachable too. Requiring the registry here would let an external
+//! contract's outage block a committee-approved recovery. The existing controls
+//! stay: only an administrator proposes, the configured threshold approves, the
+//! digest binds the reviewed target and amount, and execution revalidates the
+//! balance and the committee generation. The ordinary `burn` / `burn_from`
+//! paths remain registry-gated.
+//!
 //! Execution sets `DataKey::RecoveryLock` before it moves value and clears it
 //! afterwards. Today both actions are pure ledger writes with no external call,
 //! so there is no callee that could re-enter; the guard is defence in depth for

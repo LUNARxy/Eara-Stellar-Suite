@@ -57,7 +57,7 @@ run; D-07 records it.
 | 19 | Compliant-ID governance | compliance-registry: the registry is governed by M-of-N administrators | 14.1 | implemented | compliant-id `test_single_admin_cannot_change_registry`, `test_admin_change_timelocked_and_emitted`, `test_lost_administrator_recovery`; CR-04...CR-06 | D-12 |
 | 20 | Issuer- and epoch-scoped certificates | compliance-registry: certificates are scoped to issuer and epoch | 14.2, 14.3 | implemented | compliant-id `test_removed_issuer_certificate_ignored`, `test_epoch_advance_invalidates_certificates`; CR-07, CR-08 | — |
 | 21 | On-chain compliance is authoritative | compliance-registry: on-chain compliance is authoritative and fails closed; country participates | 3.7, 6.6, 14.4 | implemented | `tests/test_compliance.py` (6), `tests/test_signing.py::test_compliance_lookup_failure_returns_503`, lunarxy-token `test_registry_unreachable_denies_movement`; CR-09...CR-12, SMQ-21, SMQ-22 | D-08 |
-| 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | partially_implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`; CR-13...CR-16 | D-10, D-11 |
+| 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`, `test_burn_by_non_compliant_holder_refused`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`; CR-13...CR-17 | D-10 |
 | 23 | Financial idempotency | financial-ledger: every financial command carries an idempotency key; quota is reserved conditionally | 4.5, 5.3-5.5 | implemented | `tests/test_idempotency.py` (8), `tests/test_quota.py` (5), `tests/test_distributions.py` (5); FL-07...FL-13, PL-11 | — |
 | 24 | Alembic repaired with a baseline | deployment-security: schema changes run as versioned migrations before the API starts | 2.1-2.5 | implemented | `apitokenStellar/alembic/env.py`, `alembic/versions/` (14 revisions, baseline `64669b809089`), `api/v1/db_revision.py`, `main.py:59`, `docker/mysql/init/01-database-users.sh`; DS-11...DS-14 | — |
 | 25 | One network selector | stellar-network-config: one selector derives every network-dependent value | 12.3, 3.6 | implemented | `apitokenStellar/config.py:32-56`, `tests/test_network_config.py` (5); SNC-01...SNC-04 | D-08 |
@@ -88,22 +88,22 @@ run; D-07 records it.
 | 50 | Safe query and path encoding | client-api-contract: API calls encode identifiers and parameters safely | 12.4 | implemented | `superWeb*/src/services/apiPath.ts` plus `tests/apiClient.test.ts` in both apps; CAC-04...CAC-06 | — |
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
-**Counts:** 51 decisions — 46 `implemented`, 5 `partially_implemented` (15, 16, 22, 27, 35),
-0 `deferred`, 0 `blocked`. Ten deviations remain open (D-02…D-04, D-06…D-12); D-01, D-05 and D-13 are
-kept below as resolved history and are not counted. D-06 is mitigated in the compose configuration
-and documented, but it is still counted because at-rest encryption remains a host/collector
-requirement rather than a repository control. No decision is marked `blocked` because none of the 51
-depends on the 15.3 rehearsal for its implementation: every one has contract, unit or integration
-evidence in the tree. The rehearsal is the system-level acceptance gate, and its absence is recorded
-as D-07.
+**Counts:** 51 decisions — 47 `implemented`, 4 `partially_implemented` (15, 16, 27, 35),
+0 `deferred`, 0 `blocked`. Nine deviations remain open (D-02…D-04, D-06…D-10, D-12); D-01, D-05, D-11
+and D-13 are kept below as resolved history and are not counted. D-06 is mitigated in the compose
+configuration and documented, but it is still counted because at-rest encryption remains a
+host/collector requirement rather than a repository control. No decision is marked `blocked` because
+none of the 51 depends on the 15.3 rehearsal for its implementation: every one has contract, unit or
+integration evidence in the tree. The rehearsal is the system-level acceptance gate, and its absence
+is recorded as D-07.
 
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Ten are open
-(D-02…D-04, D-06…D-12); D-01, D-05 and D-13 are retained below as resolved history and are excluded
-from that count. D-06 has been reduced to its host-side remainder but stays open until that remainder
-is a verified deployment control, not a checklist item.
+planned follow-up. Line numbers are from the files at the time of this appendix. Nine are open
+(D-02…D-04, D-06…D-10, D-12); D-01, D-05, D-11 and D-13 are retained below as resolved history and
+are excluded from that count. D-06 has been reduced to its host-side remainder but stays open until
+that remainder is a verified deployment control, not a checklist item.
 
 ### D-01 — Custodial delivery to the investor wallet is not implemented
 
@@ -250,15 +250,31 @@ is a verified deployment control, not a checklist item.
 - **Impact:** the pause-independent recovery path is fast by design but has no review window, and a
   registry change has no timelock at all. Deploying with a threshold above 1 is the only mitigation.
 
-### D-11 — `burn` and `burn_from` do not consult the compliance registry
+### D-11 — (resolved 2026-12-03) `burn` and `burn_from` did not consult the compliance registry
 
-- **Decision:** 22. **Status:** partially implemented.
-- **Evidence:** `contract.rs:258-284` — both burn entry points check pause, non-negative amount and
-  freeze, then spend the balance; there is no `compliance::require_compliant` call.
-  `compliance.rs:1-9` lists the gated paths as transfer, transfer_from and the two mint entry points.
-- **Impact:** a holder whose compliance record is revoked can still destroy their own tokens, and a
-  frozen/unverified account can reduce total supply. This is not value creation, but it is a movement
-  outside the stated "compliance before any holder position moves" rule.
+- **Decision:** 22. **Status:** resolved. This entry is not counted among the nine open deviations.
+- **Was:** `contract.rs:258-284` — both burn entry points checked pause, non-negative amount and
+  freeze, then spent the balance with no `compliance::require_compliant` call. `compliance.rs:1-9`
+  listed the gated paths as transfer, transfer_from and the two mint entry points.
+- **Now:** `burn` calls `compliance::require_compliant(&env, &from)` after the pause, amount and
+  freeze checks and before `spend_balance` / `decrease_total_supply`. `burn_from` validates `from`
+  (the holder position being destroyed) the same way; its `spender` is only an authorized caller, so
+  it is not a holder and is not checked. The ordering keeps the pre-existing controls first: pause,
+  amount and freeze still deny a compliant holder, and a denial leaves the balance, total supply and
+  allowance untouched. The read fails closed on an unset, paused, unreachable or explicit-false
+  registry, reusing the same helper as `transfer` and the mint paths.
+- **Exception:** the M-of-N `execute_recovery` burn (and sweep) remain ungated by design. Recovery is
+  the emergency path, so an external registry outage or its own pause must not block a
+  committee-approved action; it still requires the administrator threshold and the reviewed proposal
+  digest. The exception is documented in `compliance.rs`, `recovery.rs` and
+  `docs/compliance-model.md`.
+- **Evidence:** lunarxy-token `test_burn_by_compliant_holder_succeeds`,
+  `test_burn_by_non_compliant_holder_refused`, `test_burn_from_by_non_compliant_holder_refused`,
+  `test_burn_from_by_compliant_holder_succeeds`, `test_burn_denied_when_registry_paused`,
+  `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`,
+  `test_token_pause_still_blocks_a_compliant_burn`, `test_recovery_burn_is_exempt_from_compliance`;
+  existing `test_frozen_account_cannot_burn` and `test_burn_blocked_when_paused` still pass.
+  `docs/security-test-matrix.md` CR-17.
 
 ### D-12 — Compliant-ID issuer management remains single-administrator
 

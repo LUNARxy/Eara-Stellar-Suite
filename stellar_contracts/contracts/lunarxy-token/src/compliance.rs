@@ -4,9 +4,18 @@
 //! consulted before any holder position is created or moved:
 //!
 //! * `transfer` / `transfer_from` validate both `from` and `to`;
+//! * `burn` / `burn_from` validate the holder whose balance is destroyed
+//!   (`from`); `burn_from`'s spender is not a holder position and is only
+//!   authorized, not checked;
 //! * `user_mint` / `user_mint_with_token` validate the recipient. Those entry
 //!   points have no recipient parameter: they credit `caller`, so the caller is
 //!   the recipient.
+//!
+//! The M-of-N recovery actions (`execute_recovery` burn and sweep) are
+//! deliberately **not** gated. They are the emergency path: the registry's own
+//! pause must not be able to block a committee-ordered recovery, and they
+//! already require the administrator threshold and a reviewed proposal digest.
+//! See `crate::recovery` for the full rationale.
 //!
 //! ## Interface assumption
 //!

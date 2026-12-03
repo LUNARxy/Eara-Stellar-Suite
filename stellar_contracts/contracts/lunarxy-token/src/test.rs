@@ -4603,6 +4603,186 @@ fn test_min_compliance_level_is_one() {
     assert_eq!(client.get_min_compliance_level(), 1);
 }
 
+#[test]
+fn test_burn_by_compliant_holder_succeeds() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+
+    client.burn(&user, &300);
+
+    assert_eq!(client.balance(&user), 700);
+    assert_eq!(client.total_supply(), 700);
+}
+
+#[test]
+fn test_burn_by_non_compliant_holder_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+    registry.set_compliant(&user, &false);
+
+    let result = client.try_burn(&user, &300);
+    assert!(result.is_err());
+    assert_eq!(client.balance(&user), 1000);
+    assert_eq!(client.total_supply(), 1000);
+}
+
+#[test]
+fn test_burn_from_by_non_compliant_holder_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let user = Address::generate(&env);
+    let spender = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+    client.approve(&user, &spender, &500, &10000);
+    registry.set_compliant(&user, &false);
+
+    let result = client.try_burn_from(&spender, &user, &200);
+    assert!(result.is_err());
+    assert_eq!(client.balance(&user), 1000);
+    assert_eq!(client.total_supply(), 1000);
+    // The allowance is untouched: compliance is checked before spending it.
+    assert_eq!(client.allowance(&user, &spender), 500);
+}
+
+#[test]
+fn test_burn_from_by_compliant_holder_succeeds() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let user = Address::generate(&env);
+    let spender = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+    client.approve(&user, &spender, &500, &10000);
+
+    client.burn_from(&spender, &user, &200);
+
+    assert_eq!(client.balance(&user), 800);
+    assert_eq!(client.total_supply(), 800);
+    assert_eq!(client.allowance(&user, &spender), 300);
+}
+
+#[test]
+fn test_burn_denied_when_registry_paused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let user = Address::generate(&env);
+    let spender = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+    client.approve(&user, &spender, &500, &10000);
+
+    registry.set_paused(&true);
+
+    assert!(client.try_burn(&user, &300).is_err());
+    assert!(client.try_burn_from(&spender, &user, &200).is_err());
+    assert_eq!(client.balance(&user), 1000);
+    assert_eq!(client.total_supply(), 1000);
+    assert_eq!(client.allowance(&user, &spender), 500);
+}
+
+#[test]
+fn test_burn_denied_when_registry_unreachable() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let registry = compliance_registry(&env, &client);
+
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+
+    // A registry whose read reverts must deny the burn.
+    registry.set_unreachable(&true);
+    assert!(client.try_burn(&user, &300).is_err());
+    assert_eq!(client.balance(&user), 1000);
+
+    // Same outcome for an address that is not a deployed contract at all.
+    registry.set_unreachable(&false);
+    set_compliance_registry(&env, &client, &Address::generate(&env));
+    assert!(client.try_burn(&user, &300).is_err());
+    assert_eq!(client.balance(&user), 1000);
+    assert_eq!(client.total_supply(), 1000);
+}
+
+#[test]
+fn test_burn_denied_when_registry_not_configured() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+
+    clear_compliance_registry(&env, &client);
+    assert_eq!(client.get_compliance_registry(), None);
+
+    assert!(client.try_burn(&user, &300).is_err());
+    assert_eq!(client.balance(&user), 1000);
+    assert_eq!(client.total_supply(), 1000);
+}
+
+#[test]
+fn test_token_pause_still_blocks_a_compliant_burn() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &1000);
+    client.pause(&admins[0]);
+
+    // The registry reports the holder compliant, but the token pause wins.
+    assert!(client.try_burn(&user, &300).is_err());
+    assert_eq!(client.balance(&user), 1000);
+
+    client.propose_unpause(&admins[0]);
+    approve_unpause_signed(&client, &admins[1]);
+    approve_unpause_signed(&client, &admins[2]);
+    assert!(!client.is_paused());
+
+    client.burn(&user, &300);
+    assert_eq!(client.balance(&user), 700);
+}
+
+#[test]
+fn test_recovery_burn_is_exempt_from_compliance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+    client.pause(&admins[0]);
+
+    // No registry at all: the ordinary path fails closed, the committee path
+    // still works, because recovery must not depend on an external contract.
+    clear_compliance_registry(&env, &client);
+    assert!(client.try_burn(&user, &200).is_err());
+
+    client.propose_recovery_burn(&admins[0], &user, &200);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+    approve_recovery_signed(&client, &admins[1]);
+    approve_recovery_signed(&client, &admins[2]);
+    client.execute_recovery(&admins[0], &hash);
+
+    assert_eq!(client.balance(&user), 300);
+    assert_eq!(client.total_supply(), 300);
+}
+
 // ============================================================
 // Compliance registry change (security-hardening 14.5)
 //

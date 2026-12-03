@@ -102,6 +102,7 @@ Spec: `specs/compliance-registry/spec.md`
 | CR-14 | Mint to a non-compliant recipient is refused | lunarxy-token:test_mint_to_non_compliant_refused (plus `test_mint_with_token_to_non_compliant_refused`) | cargo test | exists | 14.4 |
 | CR-15 | Registry pause blocks token movement | lunarxy-token:test_registry_pause_blocks_token_movement (plus `test_registry_unreachable_denies_movement`, `test_registry_not_configured_denies_movement`, `test_registry_without_pause_entry_point_still_enforces_compliance`) | cargo test | exists | 14.4 |
 | CR-16 | Registry address change is governed | lunarxy-token:test_registry_address_change_requires_threshold (plus `test_registry_change_approval_binds_to_the_digest`, `test_registry_change_requires_admin`, `test_registry_change_cancel_only_by_proposer`) | cargo test | exists | 14.5 |
+| CR-17 | Burn paths require compliance | lunarxy-token:test_burn_by_non_compliant_holder_refused (plus `test_burn_by_compliant_holder_succeeds`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_from_by_compliant_holder_succeeds`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`, `test_token_pause_still_blocks_a_compliant_burn`, `test_recovery_burn_is_exempt_from_compliance`) | cargo test | exists | 14.4 |
 
 Documentation cross-check for task 14.6 (not a spec scenario, so no matrix ID): re-read
 [`compliance-model.md`](compliance-model.md) against `compliant-id/src/{contract,admin,governance,
@@ -422,7 +423,7 @@ Each row cites at least one scenario ID above, so a decision cannot be orphaned 
 | 19 | Compliant-ID governance | CR-04, CR-05, CR-06 | 14.1 |
 | 20 | Issuer/epoch certificates | CR-07, CR-08 | 14.2, 14.3 |
 | 21 | On-chain authoritative compliance | CR-09, CR-10, SMQ-21, CR-13 | 3.7, 6.6, 14.4 |
-| 22 | LunarXY registry enforcement | CR-13, CR-14, CR-15, CR-16 | 14.4, 14.5 |
+| 22 | LunarXY registry enforcement | CR-13, CR-14, CR-15, CR-16, CR-17 | 14.4, 14.5 |
 | 23 | Financial idempotency | FL-07, FL-08, FL-09, FL-10, FL-11, FL-12, FL-13, PL-11 | 4.5, 5.3, 5.4, 5.5, 5.6 |
 | 24 | Alembic repair and baseline | DS-11, DS-12, DS-13, DS-14 | 2.1, 2.2, 2.3, 2.4, 2.5 |
 | 25 | Single network selector | SNC-01, SNC-02, SNC-03, SNC-04 | 12.3, 3.6 |
@@ -469,8 +470,9 @@ are not lost:
 The matrix is complete when all three checks pass from the repository root:
 
 ```bash
-# 1. One ID row per spec scenario plus the three extra checks (expect 207 today:
-#    204 scenarios, plus DP-19/DP-20 for task 11.6 and FL-13 for task 5.6).
+# 1. One ID row per spec scenario plus the four extra checks (expect 208 today:
+#    204 scenarios, plus DP-19/DP-20 for task 11.6, FL-13 for task 5.6 and CR-17
+#    for the burn compliance gate).
 grep -cE '^\| [A-Z]{2,3}-[0-9]{2} \|' docs/security-test-matrix.md
 
 # 2. One row per decision (expect 51).
@@ -495,8 +497,8 @@ for item in missing:
 PY
 ```
 
-Last verified: 2026-12-03 — 204/204 scenarios mapped, 51/51 decisions mapped (207 ID rows including
-the three extra non-scenario checks). Rows CAC-01…CAC-14, SNC-01…SNC-04 and the deployment-security
+Last verified: 2026-12-03 — 204/204 scenarios mapped, 51/51 decisions mapped (208 ID rows including
+the four extra non-scenario checks). Rows CAC-01…CAC-14, SNC-01…SNC-04 and the deployment-security
 rows now cite the tests and scripts that exist; task 12.9's documentation cross-check is recorded in
 the Deployment security section. The Compliance registry rows CR-01…CR-16 were re-pointed at the tests
 that actually exist (the backend ones moved from `tests/test_compliance.py` placeholders to
@@ -518,5 +520,11 @@ Updated 2026-12-03 after D-01 landed: PL-07 is now an automated row backed by
 `apitokenStellar/tests/test_custodial_delivery.py` (26 tests), and decision 1 is `implemented`. No ID row
 was added or removed, so the totals above still hold. Regression on this tree: contracts 244
 (56/177/11), backend 492 passed / 1 skipped, admin 196, investor 154, `make verify` green.
+
+Updated 2026-12-03 after D-11 resolved: `burn` and `burn_from` now require the holder to be compliant,
+so decision 22 is `implemented`. CR-17 was added as a fourth non-scenario check (208 ID rows, 204
+scenarios, 51 decisions). Contracts regression on this tree: 253 tests — 56 `compliant-id`, 186
+`lunarxy-token`, 11 `simple-token`. The backend and frontend suites were not re-run for this
+contract-only change.
 
 The full per-decision review is `docs/security-traceability.md`.

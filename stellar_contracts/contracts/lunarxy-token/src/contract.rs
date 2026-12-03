@@ -59,11 +59,14 @@ pub struct LunarxyToken;
 // Compliance note (security-hardening 14.4 / 14.5): this revision adds
 // `get_compliance_registry`, `get_min_compliance_level` and the
 // `propose/approve/cancel_compliance_registry` family. `transfer`,
-// `transfer_from`, `user_mint` and `user_mint_with_token` now consult the
-// stored Compliant-ID registry and deny the action when it is unset, paused,
-// unreachable or reports the address as non-compliant. A live contract
-// upgraded to this revision has no registry yet, so every movement fails
-// closed until the committee executes a registry proposal: deploy the new
+// `transfer_from`, `burn`, `burn_from`, `user_mint` and `user_mint_with_token`
+// now consult the stored Compliant-ID registry and deny the action when it is
+// unset, paused, unreachable or reports the address as non-compliant. The two
+// M-of-N recovery actions are deliberately exempt: they are the emergency path
+// that must keep working when the registry itself is paused or unreachable, and
+// they already require the committee threshold. A live contract upgraded to
+// this revision has no registry yet, so every ordinary movement fails closed
+// until the committee executes a registry proposal: deploy the new
 // Compliant-ID, then propose, approve and execute the change before resuming
 // movement.
 
@@ -254,13 +257,17 @@ impl LunarxyToken {
     /// Burn tokens from caller's own balance.
     ///
     /// Blocked by the global pause: a burn while paused has to go through the
-    /// M-of-N `propose_recovery_burn` / `execute_recovery` path instead.
+    /// M-of-N `propose_recovery_burn` / `execute_recovery` path instead. The
+    /// holder must be compliant in the stored registry (security-hardening
+    /// 14.4): a burn removes a holder position like any other movement, so a
+    /// revoked or suspended holder cannot destroy tokens through this path.
     pub fn burn(env: Env, from: Address, amount: i128) {
         from.require_auth();
         check_not_paused(&env);
         check_nonnegative_amount(amount);
         check_not_frozen(&env, &from);
         extend_instance_ttl(&env);
+        compliance::require_compliant(&env, &from);
 
         spend_balance(&env, &from, amount);
         decrease_total_supply(&env, amount);
@@ -269,12 +276,17 @@ impl LunarxyToken {
     }
 
     /// Burn tokens from another account using allowance. Blocked when paused.
+    ///
+    /// The account whose balance is burned (`from`) must be compliant, exactly
+    /// as in `burn`. The spender is only an authorized caller, so it is not a
+    /// holder position and is not validated against the registry.
     pub fn burn_from(env: Env, spender: Address, from: Address, amount: i128) {
         spender.require_auth();
         check_not_paused(&env);
         check_nonnegative_amount(amount);
         check_not_frozen(&env, &from);
         extend_instance_ttl(&env);
+        compliance::require_compliant(&env, &from);
 
         spend_allowance(&env, &from, &spender, amount);
         spend_balance(&env, &from, amount);

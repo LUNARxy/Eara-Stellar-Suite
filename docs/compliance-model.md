@@ -251,18 +251,23 @@ exposes `get_min_compliance_level()` (always `1`). A freshly deployed or newly u
 |---|---|
 | `transfer(from, to, amount)` | `from` and `to` |
 | `transfer_from(spender, from, to, amount)` | `from` and `to` |
+| `burn(from, amount)` | `from` — the holder whose position is destroyed |
+| `burn_from(spender, from, amount)` | `from`; the spender is only an authorized caller, not a holder |
 | `user_mint(caller, ...)` | `caller` — this entry point has no recipient parameter, it credits `caller` |
 | `user_mint_with_token(caller, ...)` | `caller` — same |
 
-Ordering inside `transfer` / `transfer_from`: `require_auth`, token pause, amount check, freeze checks,
-registry reads, then balances. Inside `user_mint` / `user_mint_with_token`: `require_auth`, token
-pause, amount and total checks, freeze check, registry read, supply capacity, then signature
-verification and the nonce write. A denied account therefore consumes no nonce, moves no balance and
-mints nothing.
+Ordering inside `transfer` / `transfer_from` / `burn` / `burn_from`: `require_auth`, token pause,
+amount check, freeze checks, registry reads, then balances. Inside `user_mint` /
+`user_mint_with_token`: `require_auth`, token pause, amount and total checks, freeze check, registry
+read, supply capacity, then signature verification and the nonce write. A denied account therefore
+consumes no nonce, moves no balance, burns nothing and mints nothing.
 
-`burn` and `burn_from` are **not** gated by the registry. They only remove a holder position, are
-already blocked by the token pause, and a burn during a pause has to go through the M-of-N recovery
-path. This is the current surface; do not describe burns as compliance-checked.
+The M-of-N recovery actions (`execute_recovery` burn and sweep) are **not** gated by the registry.
+They are the emergency route: a committee-approved burn must remain possible when the registry is
+paused, unreachable or has already suspended the target, which is often why the recovery is needed.
+They already require the administrator threshold, the committee epoch and the reviewed proposal
+digest, and the ordinary `burn` / `burn_from` paths stay closed. Do not extend the compliance check
+into recovery without revisiting that tradeoff.
 
 ### 5.3 Fail-closed matrix
 
@@ -281,6 +286,9 @@ The pause probe tolerates a failed `is_paused` call so a registry predating the 
 works. That is not a fail-open: `is_compliant` must succeed immediately after, so an unreachable
 registry is denied by the compliance read either way. A registry that publishes `is_paused` is
 authoritative for it.
+
+The matrix applies unchanged to `transfer`, `transfer_from`, `burn`, `burn_from` and both mint paths:
+they all call the same `compliance::require_compliant` helper, so there is one deny table, not six.
 
 ### 5.4 Changing the registry address
 
