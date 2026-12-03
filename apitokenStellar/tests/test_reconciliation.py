@@ -415,9 +415,6 @@ def _fiat_stubs(seeded, monkeypatch):
     )
     monkeypatch.setattr(fiat_issuance, "_require_relayer_funds", lambda *a, **k: None)
     monkeypatch.setattr(
-        orders, "_create_file_in_folder", lambda **kwargs: "proof.png"
-    )
-    monkeypatch.setattr(
         fiat_issuance,
         "invoke_and_wait",
         lambda **kw: (calls["invoke"].append(kw) or {"status": True, "tx": "b" * 64}),

@@ -7,6 +7,9 @@ mariadb
 sql_app.db
 public/upload_files
 private/upload_files
+# Encrypted documents (payment proofs, supporting documents). Ciphertext at
+# rest belongs on the volume, never in git.
+private/documents
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

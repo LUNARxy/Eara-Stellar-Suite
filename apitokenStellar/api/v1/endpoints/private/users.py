@@ -24,8 +24,9 @@ from api.v1 import roles, const
 from api.v1.base.base import _update, _create, _can_access_roles, Object, _delete
 from api.v1.base.base_files import (
     _save_upload_files_user,
-    _create_file_in_folder,
+    _prepare_upload,
     _stream_and_validate_pdf,
+    _delete_file_in_folder,
 )
 from api.v1.base.base_login import (
     _get_user_login,
@@ -42,6 +43,7 @@ from api.v1.base.base_user import (
 )
 from api.v1.services import sessions
 from api.v1.services import rate_limit
+from api.v1.services import audit, document_storage
 from api.v1.services.html_sanitizer import to_plain_text
 
 from api.v1.deps import _get_db
@@ -297,7 +299,12 @@ def read_user_me_documents_others(
     user_id: int = 0,
 ):
     """
-    Recupera los documentos del usuario de la tabla users_documents_others
+    Recupera los documentos del usuario de la tabla users_documents_others.
+
+    The bytes are no longer inlined as base64: each row carries a short-lived,
+    principal-bound download URL. The document itself is fetched from
+    `/v1/public/documents/others/{id}`, which is the only HTTP read path and
+    writes a `user_document_access` audit row.
     """
     if current_user.role == roles.ROLE_ADMIN:
         _user_exist(
@@ -313,26 +320,78 @@ def read_user_me_documents_others(
         .filter(models_user.UserDocumentsOthers.user_id == user_id)
         .all()
     )
-    if db_documents:
-        try:
-            for item in db_documents:
-                with open(f"private/{item.file}", "rb") as image_file:
-                    item.file = base64.b64encode(image_file.read())
-        except FileNotFoundError:
-            pass
+    requester_role = "admin" if current_user.role == roles.ROLE_ADMIN else "user"
 
     list_documents = []
     for item in db_documents:
         obj = Object()
         obj.id = item.id
         obj.user_id = item.user_id
-        obj.file = item.file
+        # `file` stays in the contract but is always null: a client must use the
+        # signed URL, never a path or an inline payload.
+        obj.file = None
         obj.file_type = item.file_type
         obj.document_type = item.document_type
         obj.description = item.description
+        obj.storage_kind = item.storage_kind or (
+            "encrypted" if document_storage.is_encrypted_key(item.file) else "legacy"
+        )
+        signed = document_storage.build_download_url(
+            document_id=item.id,
+            owner_user_id=item.user_id,
+            requester_user_id=current_user.id,
+            requester_role=requester_role,
+        )
+        obj.download_url = signed["url"]
+        obj.download_expires_at = signed["expires_at"]
         list_documents.append(obj)
 
     return list_documents
+
+
+@router.get("/documents_others/{document_id}/url")
+def read_documents_others_url(
+    *,
+    db: Session = Depends(_get_db),
+    current_user: UserCurrentLogin = Depends(_get_user_login),
+    access: Any = Depends(
+        _can_access_roles(roles_can_access=[roles.ROLE_ADMIN, roles.ROLE_USER])
+    ),
+    document_id: int,
+):
+    """Mint a short-lived download URL for one supporting document."""
+    document = (
+        db.query(models_user.UserDocumentsOthers)
+        .filter(models_user.UserDocumentsOthers.id == document_id)
+        .first()
+    )
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="server.user document not found",
+        )
+    if current_user.role == roles.ROLE_USER and document.user_id != current_user.id:
+        # Same not-found response as a missing row: an investor cannot probe
+        # which document ids exist.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="server.user document not found",
+        )
+
+    signed = document_storage.build_download_url(
+        document_id=document.id,
+        owner_user_id=document.user_id,
+        requester_user_id=current_user.id,
+        requester_role="admin" if current_user.role == roles.ROLE_ADMIN else "user",
+    )
+    return {
+        "id": document.id,
+        "url": signed["url"],
+        "expires_at": signed["expires_at"],
+        "purpose": signed["purpose"],
+        "document_type": document.document_type,
+        "file_type": document.file_type,
+    }
 
 
 
@@ -388,24 +447,105 @@ def create_invest_documents_others(
         
     )
 
-    # se crea la imagen el la carpeta del servidor
-    my_folder = f"upload_files/earastellar/users/{user_id}"
-    file_name = _create_file_in_folder(
-        uploaded_file=file,
-        my_folder=my_folder,
-        valid_file_type="document",
-        name="document",
-        is_private=True,
-    )
-    file_name = f"{my_folder}/{file_name}"
+    # The validated plaintext goes to a private work directory and is shredded
+    # as soon as the ciphertext exists. Only the enveloped key is stored.
+    root = document_storage.ensure_layout()
+    work_name = f"document-{secrets.token_hex(8)}"
+    try:
+        plaintext_path, mime = _prepare_upload(
+            uploaded_file=file,
+            work_dir=root / ".tmp",
+            valid_file_type="document",
+            base_name=work_name,
+        )
+    except HTTPException:
+        audit.record(
+            db,
+            event=audit.USER_DOCUMENT_ACCESS,
+            outcome=audit.FAILURE,
+            user_id=current_user.id,
+            resource="user_document",
+            detail=f"owner:{user_id}:rejected"[:120],
+        )
+        raise
+
+    try:
+        stored = document_storage.store_document(
+            kind=document_storage.KIND_USER_DOCUMENT,
+            owner_id=int(user_id),
+            source=plaintext_path,
+            mime=mime,
+        )
+    except document_storage.DocumentStorageUnavailable as exc:
+        audit.record(
+            db,
+            event=audit.USER_DOCUMENT_ACCESS,
+            outcome=audit.FAILURE,
+            user_id=current_user.id,
+            resource="user_document",
+            detail=f"owner:{user_id}:vault_unavailable"[:120],
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Document storage is unavailable",
+        ) from exc
+    except document_storage.DocumentStorageError as exc:
+        audit.record(
+            db,
+            event=audit.USER_DOCUMENT_ACCESS,
+            outcome=audit.FAILURE,
+            user_id=current_user.id,
+            resource="user_document",
+            detail=f"owner:{user_id}:storage_error"[:120],
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="server.Document could not be stored",
+        ) from exc
+    finally:
+        document_storage.shred_plaintext(plaintext_path)
 
     obj = Object()
     obj.document_type = "document"
     obj.user_id = user_id
-    obj.file = file_name
+    obj.file = stored.key
     obj.description = to_plain_text(description, max_length=200)
+    obj.storage_kind = "encrypted"
+    obj.content_sha256 = stored.sha256
 
-    return _create(db=db, obj_in=obj, table="users_documents_others")
+    try:
+        row = _create(db=db, obj_in=obj, table="users_documents_others")
+    except Exception:
+        document_storage.delete_document(stored.key)
+        raise
+
+    audit.record(
+        db,
+        event=audit.USER_DOCUMENT_ACCESS,
+        outcome=audit.SUCCESS,
+        user_id=current_user.id,
+        resource="user_document",
+        resource_id=row.id,
+        detail=f"owner:{user_id}:uploaded"[:120],
+    )
+
+    signed = document_storage.build_download_url(
+        document_id=row.id,
+        owner_user_id=row.user_id,
+        requester_user_id=current_user.id,
+        requester_role="admin" if current_user.role == roles.ROLE_ADMIN else "user",
+    )
+    return {
+        "id": row.id,
+        "user_id": row.user_id,
+        "file": None,
+        "file_type": row.file_type,
+        "document_type": row.document_type,
+        "description": row.description,
+        "storage_kind": row.storage_kind,
+        "download_url": signed["url"],
+        "download_expires_at": signed["expires_at"],
+    }
 
 
 @router.post("")
@@ -857,7 +997,24 @@ def delete_documents_others(
             detail="server.user document not found",
         )
 
-    if _delete(db, obj_delete=item_db, route_file=f"private/{item_db.file}"):
+    # An enveloped document is overwritten and unlinked; a legacy path is
+    # removed from `private/`. Both happen before the row is dropped, so a
+    # missing file does not leave an orphan row.
+    if document_storage.is_encrypted_key(item_db.file):
+        document_storage.delete_document(item_db.file)
+    else:
+        _delete_file_in_folder(item_db.file, is_public=False)
+
+    if _delete(db, obj_delete=item_db):
+        audit.record(
+            db,
+            event=audit.USER_DOCUMENT_ACCESS,
+            outcome=audit.SUCCESS,
+            user_id=current_user.id,
+            resource="user_document",
+            resource_id=documents_id,
+            detail=f"owner:{user_id}:deleted"[:120],
+        )
         return {"ok": True}
     return {"ok": False}
 

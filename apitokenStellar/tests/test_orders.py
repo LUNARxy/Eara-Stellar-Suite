@@ -7,12 +7,15 @@ position. On-chain calls, Vault and the price feed are stubbed; the state
 machine, the signature bytes and the database records are real.
 """
 
+import io
+import os
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from stellar_sdk import Keypair
 
 from api.v1 import roles
@@ -208,8 +211,23 @@ def stubs(seeded, monkeypatch):
         compliance, "check_compliance_with_country", lambda *a, **k: True
     )
     monkeypatch.setattr(fiat_issuance, "_require_relayer_funds", lambda *a, **k: None)
+
+    class _Transit:
+        def __init__(self):
+            self.keys = {}
+
+        def generate_data_key(self):
+            key = os.urandom(32)
+            wrapped = f"vault:v1:{uuid.uuid4().hex}"
+            self.keys[wrapped] = key
+            return key, wrapped
+
+        def decrypt_data_key(self, wrapped):
+            return self.keys[wrapped]
+
+    transit = _Transit()
     monkeypatch.setattr(
-        orders, "_create_file_in_folder", lambda **kwargs: "proof_test.png"
+        "api.v1.services.document_storage.get_transit_client", lambda: transit
     )
 
     def fake_invoke(**kwargs):
@@ -237,10 +255,16 @@ def _create_fiat_order(client, seeded, stubs, amount=10):
     return response.json()
 
 
+def _png() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (10, 10), (10, 20, 30)).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
 def _upload_proof(client, order_id, stubs):
     return client.post(
         f"/v1/private/marketplace/buy_tokens/{order_id}/proof",
-        files={"file": ("proof.png", b"\x89PNG\r\n\x1a\nproof", "image/png")},
+        files={"file": ("proof.png", _png(), "image/png")},
         headers=stubs["user_headers"],
     )
 

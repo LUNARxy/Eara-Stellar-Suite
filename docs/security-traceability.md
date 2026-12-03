@@ -2,8 +2,8 @@
 
 OpenSpec change: `security-hardening` (task 15.5)
 Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
-`make verify` (15.2) was re-run on 2026-12-03 after the four investor-side fixes and passed (see
-"Verification gates").
+`make verify` (15.2) was re-run on 2026-12-03 after the four investor-side fixes and the D-05 closure,
+and passed (see "Verification gates").
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -50,7 +50,7 @@ run; D-07 records it.
 | 12 | JWT reflects current account state | session-security: JWT authorization reflects current account state | 8.3, 6.5 | implemented | `tests/test_session_security.py::test_token_version_change_invalidates_older_tokens`, `::test_refresh_reads_current_kyc_instead_of_the_old_claim`, `::test_deactivated_account_token_stops_working`; SS-08...SS-11 | — |
 | 13 | Governance display-versus-signing TOCTOU | governance-console: approvals bind to the reviewed hash; the console re-reads before signing | 10.5, 13.3 | implemented | lunarxy-token `test_golden_proposal_digests`, `test_stale_hash_from_a_replaced_upgrade_proposal_is_rejected`; `superWebAdminStellar/tests/governanceGuard.test.ts`; GC-01...GC-04, TG-06, TG-07 | — |
 | 14 | CMS and KYC sanitization plus CSP | data-protection: CMS content allowlisted and sanitized; CSP excludes inline script and bounds inline style | 11.3 | implemented | `tests/test_html_sanitizer.py`, `tests/test_cms_sanitization.py`, `superWeb*/tests/cmsSanitization.test.ts`, `superWeb*/tests/csp.test.ts`; DP-04...DP-07, DP-21, DP-22 | D-03 |
-| 15 | Structured allowlisted logs | data-protection: logs record only allowlisted fields; client-api-contract: no sensitive console output | 7.3, 12.6 | partially_implemented | `tests/test_request_logging.py` (3), `superWeb*/tests/logging.test.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`; DP-08...DP-10, CAC-11, CAC-12 | D-06 |
+| 15 | Structured allowlisted logs | data-protection: logs record only allowlisted fields; client-api-contract: no sensitive console output | 7.3, 12.6 | partially_implemented | `tests/test_request_logging.py` (3), `superWeb*/tests/logging.test.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`; `docker-compose.yml` and `docker-compose.prod.yml` (`json-file` rotation on every service), `docs/log-retention.md`; DP-08...DP-10, CAC-11, CAC-12 | D-06 |
 | 16 | Upload and PDF limits | data-protection: uploads and PDF processing are bounded | 11.4, 11.6 | partially_implemented | `tests/test_uploads.py` (20), `tests/test_antivirus.py` (13); DP-11...DP-14, DP-19, DP-20 | D-04 |
 | 17 | Deploy is single-flight | deployment-security: contract deployment is single-flight and recoverable; invest-contract-registry: read-only projection | 10.1-10.4 | implemented | `tests/test_deployment.py` (13); DS-07...DS-10, ICR-01...ICR-05 | — |
 | 18 | Payments go to treasury; residue only through M-of-N sweep | signed-mint-quote: payments settle in the treasury; token-governance: sweep is a governed recovery | 3.5, 3.6, 13.9 | implemented | lunarxy-token `test_payment_routed_to_treasury`, `test_treasury_balance_delta_exact`, `test_sweep_residue_executes_with_threshold_and_event`; SMQ-12...SMQ-16 | D-10 |
@@ -71,7 +71,7 @@ run; D-07 records it.
 | 33 | Portfolio IDOR | access-control: investor portfolio access is bound to the authenticated investor | 9.3 | implemented | `tests/test_access_control.py::test_investor_portfolio_ignores_foreign_user_filter`, `::test_invest_filter_does_not_widen_portfolio`, `::test_admin_portfolio_endpoint_requires_scope`; AC-07...AC-09 | — |
 | 34 | CORS allowlist | session-security: CORS allows only explicitly listed origins | 8.4 | implemented | `tests/test_transport_hardening.py` (12); SS-12...SS-14 | — |
 | 35 | Rate limiting and password reset | session-security: authentication attempts are rate limited and uniformly answered | 8.5 | partially_implemented | `tests/test_rate_limit.py` (14), `docs/rate-limits.md`; SS-15...SS-18 | D-02 |
-| 36 | KYC document encryption | data-protection: KYC documents are encrypted and access-controlled | 11.5 | partially_implemented | `tests/test_kyc_documents.py` (12), `api/v1/services/kyc_storage.py`, `vault/transit.py`; DP-15...DP-18 | D-05 |
+| 36 | KYC document encryption | data-protection: KYC documents are encrypted and access-controlled | 11.5 | implemented | `tests/test_kyc_documents.py` (12), `tests/test_document_storage.py` (15), `api/v1/services/kyc_storage.py`, `api/v1/services/document_storage.py`, `api/v1/services/document_migration.py`, `vault/transit.py`; DP-15...DP-18 | — |
 | 37 | Asynchronous confirmation | purchase-lifecycle: transaction confirmation is asynchronous and bounded | 4.6 | implemented | `tests/test_receipts.py::test_successful_confirmation_credits_once` (202 plus bounded timeout), `::test_malformed_hash_is_rejected_synchronously`, `::test_repeated_polls_do_not_duplicate_work`; PL-17...PL-19 | — |
 | 38 | Deployment script hygiene | deployment-security: deployment scripts do not expose secrets | 12.8 | implemented | `tests/test_deploy_scripts.py` (10), `stellar_contracts/scripts/lib/secret-safety.sh`; DS-15...DS-17 | — |
 | 39 | Container hardening | deployment-security: production containers are minimal and constrained | 12.2, 7.4 | implemented | `docker/backend.prod.Dockerfile`, `docker/tests/verify_prod_image.sh`, `tests/test_image_hygiene.py`; DS-18...DS-21 | — |
@@ -88,17 +88,22 @@ run; D-07 records it.
 | 50 | Safe query and path encoding | client-api-contract: API calls encode identifiers and parameters safely | 12.4 | implemented | `superWeb*/src/services/apiPath.ts` plus `tests/apiClient.test.ts` in both apps; CAC-04...CAC-06 | — |
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
-**Counts:** 51 decisions — 44 `implemented`, 7 `partially_implemented` (1, 15, 16, 22, 27, 35, 36),
-0 `deferred`, 0 `blocked`. Twelve deviations remain open (D-01…D-12); D-13 is kept below as resolved
-history and is not counted. No decision is marked `blocked` because none of the 51 depends on the 15.3
-rehearsal for its implementation: every one has contract, unit or integration evidence in the tree.
-The rehearsal is the system-level acceptance gate, and its absence is recorded as D-07.
+**Counts:** 51 decisions — 45 `implemented`, 6 `partially_implemented` (1, 15, 16, 22, 27, 35),
+0 `deferred`, 0 `blocked`. Eleven deviations remain open (D-01…D-04, D-06…D-12); D-05 and D-13 are
+kept below as resolved history and are not counted. D-06 is mitigated in the compose configuration
+and documented, but it is still counted because at-rest encryption remains a host/collector
+requirement rather than a repository control. No decision is marked `blocked` because none of the 51
+depends on the 15.3 rehearsal for its implementation: every one has contract, unit or integration
+evidence in the tree. The rehearsal is the system-level acceptance gate, and its absence is recorded
+as D-07.
 
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Twelve are open
-(D-01…D-12); D-13 is retained at the end as resolved history and is excluded from that count.
+planned follow-up. Line numbers are from the files at the time of this appendix. Eleven are open
+(D-01…D-04, D-06…D-12); D-05 and D-13 are retained at the end as resolved history and are excluded
+from that count. D-06 has been reduced to its host-side remainder but stays open until that remainder
+is a verified deployment control, not a checklist item.
 
 ### D-01 — Custodial delivery to the investor wallet is not implemented
 
@@ -143,26 +148,58 @@ planned follow-up. Line numbers are from the files at the time of this appendix.
   exists and is tested (`tests/test_antivirus.py::test_required_without_scanner_blocks_the_file`), but
   "scanning is mandatory" is an operator policy the code cannot enforce by default.
 
-### D-05 — Payment proofs and `users_documents_others` remain plaintext
+### D-05 — (resolved 2026-12-03) Payment proofs and `users_documents_others` were plaintext
 
-- **Decision:** 36. **Status:** partially implemented.
-- **Evidence:** `docs/data-handling.md:138-143`. Payment proofs
-  (`private/upload_files/earastellar/payment_proofs/<order_id>/`, written by `services/orders.py`)
-  and supporting documents (`users_documents_others`, served base64 by
-  `GET /v1/private/users/documents_others/{user_id}`) pass the same upload validation but are not
-  Transit-encrypted. Only KYC documents are (`services/kyc_storage.py`).
-- **Impact:** anyone with the `private/` volume reads them. They must stay out of images and
-  unencrypted backups, and no static route may be added. This is stated in the doc, not enforced.
+- **Decision:** 36. **Status:** resolved. This entry is not counted among the eleven open deviations.
+- **Was:** payment proofs (`private/upload_files/earastellar/payment_proofs/<order_id>/`, written by
+  `services/orders.py`) and supporting documents (`users_documents_others`, served base64 by
+  `GET /v1/private/users/documents_others/{user_id}`) passed the shared upload validation but were
+  plaintext on disk; only KYC documents were Transit-encrypted (`services/kyc_storage.py`).
+- **Now:** `api/v1/services/document_storage.py` applies the same AES-256-GCM envelope and Vault
+  Transit data-key wrapping under `DOCUMENT_STORAGE_ROOT` (`private/documents`), with `0700`/`0600`
+  permissions and a sidecar. The authenticated header binds the document kind, owner, storage key and
+  (for a proof) the order id, and `read_document` re-checks them after decryption, so a copied blob,
+  an edited header or an order pointing at another order's file fails closed.
+  `POST /v1/private/marketplace/buy_tokens/{order_id}/proof` now writes
+  `documents/payment_proof/<user>/<uuid>.doc`; the new authenticated
+  `GET /v1/private/marketplace/buy_tokens/{order_id}/proof` is the only read path. The
+  `users_documents_others` list returns `file: null` plus a short-lived URL from
+  `GET /v1/public/documents/others/{id}`; both stores append `payment_proof_access` /
+  `user_document_access` rows. The additive migration `a4d9c2e7b1f3` records `storage_kind` and the
+  plaintext digest, and `services/document_migration.py` rewrites legacy rows (including inline
+  base64) idempotently, shredding the source only after a verified read-back and commit.
+- **Evidence:** `tests/test_document_storage.py` (15 tests: encryption at rest, AAD/tamper, owner and
+  scope denials, signed-URL expiry, legacy file and base64 migration, second-run idempotency,
+  antivirus/size reuse, Vault-down 503, static-route absence, deletion), `docs/data-handling.md` §4.1,
+  `alembic/versions/a4d9c2e7b1f3_document_storage_metadata.py`.
+- **Residual:** legacy rows stay readable until the CLI runs, and the older
+  `users_invest_documents_transfer` table (no write path in this codebase) still returns base64 from
+  the portfolio helper. Those rows are outside this closure and are named in `docs/data-handling.md`.
 
-### D-06 — Log retention, access control and encryption are not implemented
+### D-06 — Log rotation and access are configured; at-rest encryption remains a host requirement
 
-- **Decision:** 15. **Status:** partially implemented.
-- **Evidence:** `docs/data-handling.md:56-68`. `docker-compose.yml` sets no `logging:` driver
-  options, so the local stack keeps container logs with the json-file defaults and no size cap.
-  Retention, collector-side access control and at-rest encryption are deployment responsibilities.
-- **Impact:** the spec sentence "retention, access and encryption SHALL be configured" is satisfied
-  only by operator configuration; the application guarantees the seven allowlisted fields and nothing
-  more. Treating container defaults as a retention policy is explicitly called out as wrong in the doc.
+- **Decision:** 15. **Status:** partially implemented, mitigated and documented.
+- **Was:** `docker-compose.yml` set no `logging:` options, so every container kept the json-file
+  defaults with no size cap, and retention, access and encryption existed only as an operational
+  requirement in `docs/data-handling.md` §1.
+- **Now:** both compose files define one `x-default-logging` anchor and apply it to every service —
+  development `json-file` with `max-size: 20m` / `max-file: 5` (nine services), production with
+  `max-size: 50m` / `max-file: 5` (mysql, api, api-migrate, api-init). `docs/log-retention.md` states
+  the 14-day local / 90-day collector policy, the byte caps that actually enforce the local half, the
+  access model (`root` and the `docker` group, which is root-equivalent), the export and redaction
+  rules, and the verification commands (`docker compose config`, `docker inspect`,
+  `docker inspect --format '{{.LogPath}}'`).
+- **Evidence:** `docker-compose.yml` (`x-default-logging`), `docker-compose.prod.yml`
+  (`x-default-logging`), `docs/log-retention.md`, `docs/data-handling.md` §1, cross-linked from
+  `docs/environments.md` and `docs/production-containers.md`. `docker compose -f … config` resolves
+  for both files with the driver and both options on every service.
+- **What is not closed, and why it is not claimed:** `json-file` rotates by size, never by age, and
+  writes plaintext. A 14-day local window is a sizing assumption, not an enforced timer; the 90-day
+  window exists only in the central collector. At-rest encryption is a host volume (LUKS/dm-crypt) and
+  collector control — it is documented and checked by an operator, not implemented in the repository.
+  `security_audit_event` still has no purge job. The row stays `partially_implemented` for that
+  reason: the deviation is mitigated and its remaining half is a deployment requirement with a named
+  owner in the checklist, not silently dropped.
 
 ### D-07 — Task 15.3 (testnet rehearsal) is blocked
 
@@ -229,7 +266,7 @@ planned follow-up. Line numbers are from the files at the time of this appendix.
 ### D-13 — (resolved 2026-12-03) The investor client validates the quote; typed confirmation is still missing
 
 - **Decision:** 27. **Status:** resolved for the quote-binding half; the typed-confirmation half is an
-  open gap tracked by SMQ-18. This entry is not counted among the twelve open deviations.
+  open gap tracked by SMQ-18. This entry is not counted among the eleven open deviations.
 - **Was:** `PaymentView.vue` passed `sigResponse.data` straight into `stellarService.mintWithToken` with
   no comparison of `amount`, `total_payment`, `treasury` or `payment_token` against the values the page
   displayed, and `StellarService.ts` rejected only a response whose contract addresses were missing.
@@ -265,7 +302,7 @@ a green suite for proof.
 
 | Gate | State | Consequence |
 |---|---|---|
-| 15.2 full regression (`make verify`) | passed 2026-12-03 after the investor-side fixes: contracts 244 (56 `compliant-id` + 177 `lunarxy-token` + 11 `simple-token`), backend 416 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
+| 15.2 full regression (`make verify`) | passed 2026-12-03 after the investor-side fixes and the D-05 closure: contracts 244 (56 `compliant-id` + 177 `lunarxy-token` + 11 `simple-token`), backend 464 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
 | 15.3 testnet rehearsal | blocked (D-07) | The end-to-end path has never run against a real network; system-level acceptance is pending. |
 | 15.4 pre-mainnet key rotation | complete, not executed by design | `docs/pre-mainnet-key-rotation.md` inventories every exposed credential and no rotation was performed; mainnet launch is gated on running it. |
 

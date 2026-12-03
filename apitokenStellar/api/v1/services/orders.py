@@ -20,13 +20,13 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette import status
 
-from api.v1.base.base_files import _create_file_in_folder
+from api.v1.base.base_files import _prepare_upload
 from api.v1.models import models_invest, models_security, models_user
 from api.v1 import const
 from api.v1.services.pricing import compute_unit_price, payment_token_row
 from api.v1.services.quotes import InvalidAmount, validate_amount
 from blockchain.nft_utils import get_active_phase
-from api.v1.services import quota
+from api.v1.services import audit, document_storage, quota
 from blockchain.stellar.network import UnknownNetworkError, current_network_name
 from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
 
@@ -43,9 +43,7 @@ SUBMITTED = "submitted"
 
 NON_TERMINAL_STATUSES = (CREATED, PENDING_PAYMENT, SUBMITTED, APPROVED)
 
-PROOF_FOLDER = "upload_files/earastellar/payment_proofs"
 MAX_PROOF_BYTES = 10 * 1024 * 1024
-
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -237,7 +235,13 @@ def attach_proof(
     upload: UploadFile,
     user_id: int,
 ) -> models_security.InvestOrder:
-    """Store the fiat payment proof on a `pending_payment` order."""
+    """Store the fiat payment proof on a `pending_payment` order.
+
+    The validated plaintext is encrypted into the document volume and shredded.
+    The row keeps the storage key, never a path under `private/upload_files`.
+    Vault being unavailable aborts the upload: storing the proof in the clear is
+    not an option.
+    """
     if int(order.user_id) != int(user_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="server.Order not found"
@@ -263,18 +267,88 @@ def attach_proof(
             detail="server.Proof file is too large",
         )
 
-    folder = f"{PROOF_FOLDER}/{order.id}"
-    name = _create_file_in_folder(
-        uploaded_file=upload,
-        my_folder=folder,
-        valid_file_type="both",
-        is_private=True,
-        name="proof",
+    root = document_storage.ensure_layout()
+    work_name = f"proof-{uuid.uuid4().hex[:16]}"
+    try:
+        plaintext_path, mime = _prepare_upload(
+            uploaded_file=upload,
+            work_dir=root / ".tmp",
+            valid_file_type="both",
+            base_name=work_name,
+        )
+    except HTTPException:
+        _record_proof_audit(
+            db, order=order, user_id=user_id, outcome=audit.FAILURE, detail="rejected"
+        )
+        raise
+
+    try:
+        stored = document_storage.store_document(
+            kind=document_storage.KIND_PAYMENT_PROOF,
+            owner_id=int(user_id),
+            binding_id=str(order.id),
+            source=plaintext_path,
+            mime=mime,
+        )
+    except document_storage.DocumentStorageUnavailable as exc:
+        _record_proof_audit(
+            db, order=order, user_id=user_id, outcome=audit.FAILURE, detail="vault_unavailable"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Payment proof storage is unavailable",
+        ) from exc
+    except document_storage.DocumentStorageError as exc:
+        _record_proof_audit(
+            db, order=order, user_id=user_id, outcome=audit.FAILURE, detail="storage_error"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="server.Payment proof could not be stored",
+        ) from exc
+    finally:
+        document_storage.shred_plaintext(plaintext_path)
+
+    previous = order.proof_file if document_storage.is_encrypted_key(order.proof_file) else None
+    order.proof_file = stored.key
+    order.proof_storage_kind = "encrypted"
+    order.proof_sha256 = stored.sha256
+    try:
+        db.commit()
+    except BaseException:
+        db.rollback()
+        document_storage.delete_document(stored.key)
+        raise
+
+    # The new proof is durable and the row points at it; only now is the
+    # previous encrypted blob safe to remove. A legacy plaintext proof is left
+    # alone: it is evidence and the migration CLI is what shreds it.
+    if previous:
+        document_storage.delete_document(previous)
+
+    _record_proof_audit(
+        db, order=order, user_id=user_id, outcome=audit.SUCCESS, detail="uploaded"
     )
-    order.proof_file = f"{folder}/{name}"
-    db.commit()
     db.refresh(order)
     return order
+
+
+def _record_proof_audit(
+    db: Session,
+    *,
+    order: models_security.InvestOrder,
+    user_id: int,
+    outcome: str,
+    detail: str,
+) -> None:
+    audit.record(
+        db,
+        event=audit.PAYMENT_PROOF_ACCESS,
+        outcome=outcome,
+        user_id=int(user_id),
+        resource="payment_proof",
+        detail=f"order:{order.id}:{detail}"[:120],
+    )
 
 
 def claim_approved(

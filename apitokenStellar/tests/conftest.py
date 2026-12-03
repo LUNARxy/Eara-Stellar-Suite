@@ -75,3 +75,19 @@ def _reset_rate_limits():
     rate_limit.reset_all()
     yield
     rate_limit.reset_all()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_document_root(tmp_path, monkeypatch):
+    """Keep payment proofs and supporting documents out of the checkout.
+
+    The KYC suite already points `KYC_STORAGE_ROOT` at a tmp dir; this does the
+    same for the document store so a test that uploads a proof never writes to
+    `apitokenStellar/private/documents`.
+    """
+    import config
+
+    monkeypatch.setattr(
+        config.settings, "DOCUMENT_STORAGE_ROOT", str(tmp_path / "documents")
+    )
+    yield

@@ -6,6 +6,7 @@ api_router = APIRouter(include_in_schema=False)
 #       VERSIÓN 1 DEL API
 #################################################################################################################
 from api.v1.endpoints.public import (
+    public_documents,
     public_login,
     public_kyc,
 )
@@ -39,6 +40,12 @@ api_router.include_router(
 # credential; see api/v1/endpoints/public/public_kyc.py.
 api_router.include_router(
     public_kyc.router, prefix="/v1/public/kyc", tags=["PUBLIC KYC"]
+)
+# Signed-URL reads of `users_documents_others` supporting documents.
+api_router.include_router(
+    public_documents.router,
+    prefix="/v1/public/documents",
+    tags=["PUBLIC DOCUMENTS"],
 )
 
 

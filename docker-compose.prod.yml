@@ -30,6 +30,23 @@
 
 name: eara-stellar-suite-prod
 
+# Container log rotation (docs/log-retention.md, D-06). json-file rotates by
+# size only, so this caps each workload at 5 × 50 MiB on the host. The 90-day
+# retention lives in the central collector that tails these files; the driver
+# itself has no age-based deletion and does not encrypt. At-rest encryption is
+# the host volume's job (LUKS/dm-crypt on /var/lib/docker) and the collector's
+# job (encrypted store), never a logging-driver option.
+#
+# Do not replace this with a networked driver unless you also delete this block:
+# an explicit json-file config beats a daemon-level driver and would silently
+# disable shipping. Tailing the files with a host agent keeps `docker logs`
+# working as the local debugging path.
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 x-hardening: &hardening
   read_only: true
   tmpfs:
@@ -61,6 +78,7 @@ secrets:
 
 services:
   mysql:
+    logging: *default-logging
     # Digest, not the mutable 8.0 tag: a silent minor upgrade must not happen
     # during a redeploy. Re-pin deliberately.
     image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
@@ -105,6 +123,7 @@ services:
     restart: unless-stopped
 
   api-migrate:
+    logging: *default-logging
     build:
       context: .
       dockerfile: docker/backend.prod.Dockerfile
@@ -127,6 +146,7 @@ services:
     restart: "no"
 
   api-init:
+    logging: *default-logging
     build:
       context: .
       dockerfile: docker/backend.prod.Dockerfile
@@ -153,6 +173,7 @@ services:
     restart: "no"
 
   api:
+    logging: *default-logging
     build:
       context: .
       dockerfile: docker/backend.prod.Dockerfile

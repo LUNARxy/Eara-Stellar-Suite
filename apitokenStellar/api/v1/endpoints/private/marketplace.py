@@ -12,7 +12,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, asc
@@ -55,6 +55,7 @@ from api.v1.services.orders import (
     get_order,
     reject_order,
 )
+from api.v1.services import audit, document_storage
 from blockchain.nft_utils import MIN_RELAYER_XLM
 from blockchain.stellar.network import current_network_name
 from blockchain.stellar.stellar_utils import get_spendable_xlm_balance
@@ -650,6 +651,126 @@ def upload_payment_proof(
         "status": order.status,
         "proof_uploaded": True,
     }
+
+
+_PROOF_EXTENSIONS = {
+    "application/pdf": "pdf",
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+}
+
+
+def _audit_proof_read(
+        db: Session,
+        request: Request,
+        *,
+        order: models_security.InvestOrder,
+        user_id: int,
+        outcome: str,
+        detail: str,
+) -> bool:
+    return audit.record(
+        db,
+        event=audit.PAYMENT_PROOF_ACCESS,
+        outcome=outcome,
+        request=request,
+        user_id=int(user_id),
+        resource="payment_proof",
+        detail=f"order:{order.id}:{detail}"[:120],
+    )
+
+
+@router.get("/buy_tokens/{order_id}/proof")
+def download_payment_proof(
+        *,
+        request: Request,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(
+            _can_access_roles(roles_can_access=[roles.ROLE_ADMIN, roles.ROLE_USER])
+        ),
+        order_id: str,
+):
+    """Serve a stored proof to its owner or to an administrator with scope.
+
+    There is no static route to the document volume; this is the only HTTP read
+    path for a payment proof, and every outcome is audited.
+    """
+    order = get_order(db, order_id)
+
+    if current_user.role == roles.ROLE_ADMIN:
+        require_invest_access(db, current_user, order.invest_id, request)
+    elif int(order.user_id) != int(current_user.id):
+        _audit_proof_read(
+            db, request, order=order, user_id=current_user.id,
+            outcome=audit.DENIED, detail="out_of_scope",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="server.Order not found"
+        )
+
+    if not order.proof_file:
+        _audit_proof_read(
+            db, request, order=order, user_id=current_user.id,
+            outcome=audit.DENIED, detail="missing_file",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="server.Payment proof not found",
+        )
+
+    try:
+        content, mime, source = document_storage.read_payment_proof(
+            order.proof_file, owner_id=order.user_id, order_id=order.id
+        )
+    except FileNotFoundError:
+        _audit_proof_read(
+            db, request, order=order, user_id=current_user.id,
+            outcome=audit.DENIED, detail="missing_file",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="server.Payment proof not found",
+        )
+    except document_storage.DocumentStorageUnavailable:
+        _audit_proof_read(
+            db, request, order=order, user_id=current_user.id,
+            outcome=audit.FAILURE, detail="vault_unavailable",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Payment proof storage is unavailable",
+        )
+    except document_storage.DocumentStorageError:
+        _audit_proof_read(
+            db, request, order=order, user_id=current_user.id,
+            outcome=audit.FAILURE, detail="corrupt_document",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Payment proof is not available",
+        )
+
+    # A document is not served without a durable record of who read it.
+    if not _audit_proof_read(
+        db, request, order=order, user_id=current_user.id,
+        outcome=audit.SUCCESS, detail=source,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Payment proof storage is unavailable",
+        )
+
+    extension = _PROOF_EXTENSIONS.get(mime, "bin")
+    headers = {
+        "Cache-Control": "no-store, max-age=0",
+        "Pragma": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Disposition": f'inline; filename="proof-{order.id}.{extension}"',
+    }
+    return Response(content=content, media_type=mime, headers=headers)
 
 
 @router.post("/buy_tokens/{order_id}/approve")

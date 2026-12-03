@@ -192,6 +192,17 @@ class Settings(BaseSettings):
     # Retention window for a KYC file. Purged by `services.kyc_retention`.
     KYC_RETENTION_DAYS: int = 1825
 
+    # --- Supporting document protection (payment proofs, users_documents_others)
+    # These documents are envelope-encrypted like KYC files but under their own
+    # root and with their own domain-separated download signature. The Transit
+    # key defaults to the KYC key because it is the only one the API token is
+    # provisioned to use: `api.hcl` grants read on `transit/keys/*` but not
+    # create, so pointing this at a new key name needs an operator to create it
+    # first. See docs/data-handling.md.
+    DOCUMENT_STORAGE_ROOT: str = "private/documents"
+    DOCUMENT_TRANSIT_KEY_NAME: str = "eara-kyc-documents"
+    DOCUMENT_SIGNED_URL_TTL_SECONDS: int = 300
+
     AWS_ENDPOINT_URL: str = (
         "http://localhost:4566" if IS_DEVELOPMENT_ENVIROMENT else None
     )
@@ -338,6 +349,20 @@ class Settings(BaseSettings):
         if days < 1:
             raise ValueError("KYC_RETENTION_DAYS must be at least 1 day")
         return days
+
+    @field_validator("DOCUMENT_SIGNED_URL_TTL_SECONDS")
+    @classmethod
+    def validate_document_signed_url_ttl(cls, v):
+        ttl = int(v)
+        if ttl < 30:
+            raise ValueError(
+                "DOCUMENT_SIGNED_URL_TTL_SECONDS must be at least 30 seconds"
+            )
+        if ttl > 900:
+            raise ValueError(
+                "DOCUMENT_SIGNED_URL_TTL_SECONDS must not exceed 900 seconds"
+            )
+        return ttl
 
     @field_validator("AUTH_COOKIE_SAMESITE", mode="before")
     @classmethod

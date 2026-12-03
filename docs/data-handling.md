@@ -11,6 +11,7 @@ here too** (and the test-matrix row that pins it).
 | Area | Rule | Enforced by | Reference |
 |---|---|---|---|
 | Request logs | Seven allowlisted fields; no headers, query, body, token or signature | `access_log` middleware in `main.py` | §1 below |
+| Container logs | `json-file` with `max-size`/`max-file` on every compose service; 14-day host window, 90-day collector window | `docker-compose.yml`, `docker-compose.prod.yml` | [log-retention.md](log-retention.md) |
 | CMS HTML | Allowlist on write, sanitized again on serve and on render; no `style` attribute, no `<style>` | `services/html_sanitizer.py`, `SafeHtml.vue` | [content-sanitization.md](content-sanitization.md) |
 | KYC text | Plain text, never bound to an HTML sink | `to_plain_text` + `{{ }}` interpolation | [content-sanitization.md](content-sanitization.md) |
 | CSP | `script-src 'self'`; inline allowance only in `style-src-attr` | `csp.config.js` + `<meta>` in `public/index.html` | [content-sanitization.md](content-sanitization.md#content-security-policy) |
@@ -20,6 +21,8 @@ here too** (and the test-matrix row that pins it).
 | KYC access | Short-lived signed URL, re-checked principal, audited | `public_kyc.py`, `security_audit_event` | [kyc-protection.md](kyc-protection.md#signed-download-urls) |
 | KYC retention | `KYC_RETENTION_DAYS` stamped at upload, purge job | `services/kyc_retention.py` | [kyc-protection.md](kyc-protection.md#retention-and-deletion) |
 | KYC backups | Transit-encrypted archive, operator-side expiry | `services/kyc_backup.py` | [kyc-protection.md](kyc-protection.md#backups) |
+| Payment proofs | Envelope-encrypted per file, `0600`/`0700`, authenticated download only | `services/document_storage.py`, `marketplace.py` | §4.1 below |
+| Supporting documents | Envelope-encrypted, short-lived signed URL, audited | `services/document_storage.py`, `public_documents.py` | §4.1 below |
 
 ## 1. Logging: allowlist, not redaction
 
@@ -47,25 +50,29 @@ using `LOGGER` with identifiers, not payloads; a record that needs a value shoul
   `test_kyc_and_payment_bodies_never_reach_the_log`).
 - The validation-error handler returns `loc`, `msg` and `type` per field and never the value.
 
-### Where records go, and what is *not* implemented
+### Where records go, and where the rest of the control lives
 
 The application writes to stdout (uvicorn's default) and opens no log file: `log.txt` in the backend
 directory is a leftover artifact, not a sink. `gunicorn.conf.py` configures a rotating file handler
 but nothing in this repository starts gunicorn with it (see `AGENTS.md`).
 
-Retention, access control and encryption are **deployment responsibilities and are not configured in
-this repository**:
+Rotation, retention, access and encryption of the container stream are configured at the deployment
+layer and documented in [log-retention.md](log-retention.md):
 
 | Concern | Current state |
 |---|---|
-| Retention | `docker-compose.yml` sets no `logging:` driver options, so the local stack keeps container logs with the json-file driver's defaults (no size cap). Production must set `max-size`/`max-file` and a collector-side retention window. |
-| Access | No log ACL is defined here; the collector's access policy is the control. |
-| Encryption | Not implemented at the application layer; rely on TLS to the collector and at-rest encryption of the log store. |
+| Rotation | Every service in both compose files sets `logging: json-file` with `max-size`/`max-file` (20 MiB × 5 development, 50 MiB × 5 production). The cap is enforced by Docker; no container can grow its log without bound. |
+| Retention | 14 days for the local host buffer, 90 days in the central collector. The driver rotates by size and cannot delete by age, so only the collector enforces a calendar window. |
+| Access | No per-service ACL: `root` and members of the `docker` group can read every log file, and that group is root-equivalent. The files are `0600` under a `0700` tree and no HTTP route serves them. |
+| Encryption | Not implemented by the driver, which writes plaintext. At-rest encryption is a host control (LUKS on the volume holding `/var/lib/docker`) and a collector control (TLS in transit, encrypted store); it remains an operator requirement, not a repository artifact. |
 | Audit trail | Security-relevant events (login, password reset, registration, KYC submission, invest scope, KYC document access) are also appended to `security_audit_event` in MySQL, independent of the log stream. That table has no automatic purge job. |
 
-This is the remaining gap behind the spec sentence "retention, access and encryption SHALL be
-defined": the rules exist as an operational requirement, not as code. Do not treat the local compose
-defaults as a retention policy.
+The application side of the spec sentence is complete: the record shape is allowlisted and tested.
+The operational side is configured where configuration is possible (rotation, size bounds) and
+documented where it is not (age-based retention, access policy, at-rest encryption). Do not treat the
+local compose size caps as a calendar retention policy — they bound bytes, not days. See
+[log-retention.md](log-retention.md#5-encryption-at-rest--what-the-driver-does-not-do) for the exact
+split between what the repository enforces and what the host must provide.
 
 ## 2. CMS and KYC content
 
@@ -135,12 +142,34 @@ derive it from `ENVIRONMENT`**: the operator has to set `ANTIVIRUS_COMMAND` and
 | Backups | `uv run python -m api.v1.services.kyc_backup create\|restore`; tar encrypted with a fresh key wrapped by the same Transit key; archives expire on the operator's schedule, and a restore is followed by a purge |
 | Legacy | Rows still pointing at `private/upload_files/…` are plaintext and served as `legacy_plaintext` until `kyc_retention migrate-legacy` runs |
 
-**Not encrypted by 11.5:** payment proofs (`private/upload_files/earastellar/payment_proofs/<order_id>/`,
-written by `services/orders.py`) and supporting documents (`users_documents_others`, base64 via
-`GET /v1/private/users/documents_others/{user_id}`). They pass the same upload validation but are
-plaintext on disk. Treat the `private/` volume as sensitive, keep it out of images and backups that
-are not encrypted, and do not add a static route to it. Payment proofs have no HTTP read path today —
-only `proof_uploaded` is exposed — so the files are read from the volume by an operator.
+The two stores that were still plaintext after 11.5 — fiat payment proofs and `users_documents_others` — are covered next.
+
+### 4.1 Payment proofs and supporting documents
+
+These two stores were the D-05 gap. They now use the same envelope construction as KYC files, under
+their own root, with a domain-separated download signature:
+
+| Item | Rule |
+|---|---|
+| Encryption | Per-file AES-256-GCM data key wrapped by Vault Transit (`DOCUMENT_TRANSIT_KEY_NAME`, default `eara-kyc-documents`); header authenticated as GCM AAD |
+| AAD binding | The authenticated header carries `kind`, `owner_id`, `binding_id` (the order id for a proof) and the storage key; reads re-check them, so a copied blob, a swapped order row or an edited header fails closed |
+| Storage | `DOCUMENT_STORAGE_ROOT` (default `private/documents`), `0700` dirs / `0600` files, sidecar metadata, plaintext work file in `.tmp` shredded |
+| Static exposure | None: no `private/` mount and no static route |
+| Payment proof upload | `POST /v1/private/marketplace/buy_tokens/{order_id}/proof` validates through the shared 11.4/11.6 pipeline, encrypts, stores `documents/payment_proof/<user>/<uuid>.doc`, writes `proof_storage_kind='encrypted'` and `proof_sha256` |
+| Payment proof read | `GET /v1/private/marketplace/buy_tokens/{order_id}/proof`, owner or administrator with invest scope, `no-store` headers, audited as `payment_proof_access` |
+| Supporting-document upload | `POST /v1/private/users/documents_others/{user_id}` encrypts and stores `documents/user_document/<user>/<uuid>.doc`; the row keeps `storage_kind='encrypted'` and `content_sha256` |
+| Supporting-document read | The list returns `file: null` plus a short-lived `download_url`; `GET /v1/public/documents/others/{id}` verifies the HMAC, re-reads the principal, and audits `user_document_access`. `DOCUMENT_SIGNED_URL_TTL_SECONDS` defaults to `300` (enforced `30–900`) |
+| Delete | The ciphertext is overwritten and unlinked before the row is dropped |
+| Legacy migration | `uv run python -m api.v1.services.document_migration payment-proofs\|user-documents\|all [--dry-run]`; idempotent, and a plaintext file is shredded only after the encrypted copy is read back, digest-checked and committed |
+| Legacy read | Rows not starting with `documents/` remain readable (`legacy_file` or `legacy_base64` in the audit detail) until the migration runs |
+
+The Transit key defaults to the KYC key because `docker/vault/policies/api.hcl` grants read on
+`transit/keys/*` but not create: a new key name needs an operator to provision it first. The two
+stores remain separable by their magic (`EARADOC1`), root and signing label.
+
+**Out of scope:** the older `users_invest_documents_transfer` table has no write path in this
+codebase; its legacy rows are still read as base64 by the portfolio helper. They are not covered by
+this change and should be retired or migrated with the client that consumes them.
 
 ## 5. Verification
 
@@ -148,6 +177,8 @@ only `proof_uploaded` is exposed — so the files are read from the volume by an
 cd apitokenStellar
 uv run pytest tests/test_request_logging.py tests/test_html_sanitizer.py tests/test_cms_sanitization.py
 uv run pytest tests/test_uploads.py tests/test_antivirus.py tests/test_kyc_documents.py
+uv run pytest tests/test_document_storage.py
+uv run python -m api.v1.services.document_migration all --dry-run
 cd ../superWebAdminStellar && yarn test   # csp, cmsSanitization
 cd ../superWebStellar && yarn test       # csp, cmsSanitization
 cd .. && make verify

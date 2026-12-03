@@ -54,11 +54,26 @@ x-backend-environment: &backend-env
   ADMIN_USER: ${ADMIN_USER:?ADMIN_USER is required}
   ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
 
+# Container log rotation (docs/log-retention.md, D-06). Docker's json-file
+# driver rotates by size, never by age, so max-size × max-file is the only
+# bounded guarantee the driver can give: 20 MiB × 5 per container. That cap is
+# what stops a runaway logger from filling the host disk; the 14-day local
+# window is the policy and is reached by volume in normal use, but it is not a
+# timer. Any longer retention belongs to the central collector. The driver
+# writes plaintext to the host disk: encryption at rest is a host/volume
+# concern (LUKS), not a driver option.
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   # Vault: custodies the keys that sign token mints and the contract admin keys.
   # Server mode with file storage, NOT `-dev`, because a restart would otherwise
   # destroy keys whose on-chain signer_key is already registered.
   vault:
+    logging: *default-logging
     image: hashicorp/vault:1.18
     container_name: eara-vault
     entrypoint: ["/bin/sh", "/vault/scripts/entrypoint.sh"]
@@ -95,6 +110,7 @@ services:
       start_period: 10s
 
   mysql:
+    logging: *default-logging
     image: mysql:8.0
     container_name: eara-mysql
     command:
@@ -130,6 +146,7 @@ services:
   # (api/v1/db_revision.py), so a skipped or failed job stops the stack instead
   # of serving queries against an old schema.
   api-migrate:
+    logging: *default-logging
     build:
       # Root context: the image also compiles the LunarXY contract wasm from
       # stellar_contracts/, which lives outside apitokenStellar/.
@@ -150,6 +167,7 @@ services:
   # One-shot: inserts the first back-office admin, because the API has no admin
   # registration endpoint. The schema it writes to is created by api-migrate.
   api-init:
+    logging: *default-logging
     build:
       # Root context: the image also compiles the LunarXY contract wasm from
       # stellar_contracts/, which lives outside apitokenStellar/.
@@ -168,6 +186,7 @@ services:
   # console. Separate from api-init because the admin user is required to log in
   # while demo rows are only local test data.
   api-seed:
+    logging: *default-logging
     build:
       # Root context: the image also compiles the LunarXY contract wasm from
       # stellar_contracts/, which lives outside apitokenStellar/.
@@ -186,6 +205,7 @@ services:
   # provisions one signer and one relayer per invest, and those rows have to
   # exist first.
   vault-seed:
+    logging: *default-logging
     build:
       # Root context: the image also compiles the LunarXY contract wasm from
       # stellar_contracts/, which lives outside apitokenStellar/.
@@ -212,6 +232,7 @@ services:
     restart: "no"
 
   api:
+    logging: *default-logging
     build:
       # Root context: the image also compiles the LunarXY contract wasm from
       # stellar_contracts/, which lives outside apitokenStellar/.
@@ -260,6 +281,7 @@ services:
       start_period: 20s
 
   admin:
+    logging: *default-logging
     build:
       context: ./superWebAdminStellar
       dockerfile: ../docker/frontend.Dockerfile
@@ -282,6 +304,7 @@ services:
         condition: service_healthy
 
   investor:
+    logging: *default-logging
     build:
       context: ./superWebStellar
       dockerfile: ../docker/frontend.Dockerfile

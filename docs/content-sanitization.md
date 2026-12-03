@@ -200,12 +200,13 @@ Both `ProfileDocuments.vue` files now:
 5. render a separate "open document" link, which is what a PDF needs (the signed
    endpoint serves the PDF itself — it is no longer rasterised server-side).
 
-Other consumers of KYC `doc.file`: only the two `ProfileDocuments.vue`. A
-*separate* table, `users_documents_others`, is still served as base64 by
-`GET /v1/private/users/documents_others/{user_id}`
-(`api/v1/endpoints/private/users.py`). That is outside 11.5's scope (those are
-supporting documents, not the identity set the signed-URL endpoint covers) and
-is reported, not changed here.
+Other consumers of KYC `doc.file`: only the two `ProfileDocuments.vue`. The
+*separate* table, `users_documents_others`, used to be served as base64 by
+`GET /v1/private/users/documents_others/{user_id}`; since D-05 it is enveloped
+under `private/documents`, the list returns a short-lived `download_url` instead
+of `file`, and the bytes come from `/v1/public/documents/others/{id}`. That
+closure is recorded in [data-handling.md](data-handling.md#41-payment-proofs-and-supporting-documents);
+the frontend consumer still needs its own switch to the URL.
 
 ## Verification
 

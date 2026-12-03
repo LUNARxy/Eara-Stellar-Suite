@@ -92,6 +92,13 @@ Because the root filesystem is read-only, the only writable paths for the API co
 Both named volumes inherit `10001:10001` on first mount, which is why the image creates the
 directories with that owner.
 
+Container logs avoid the read-only filesystem entirely: the `json-file` driver writes them to the host
+under `/var/lib/docker/containers/<id>/`, so the `read_only: true` and `cap_drop: ALL` constraints do
+not stop logging. `docker-compose.prod.yml` caps each service at 50 MiB × 5 files; the host owns the
+ring and `root`/the `docker` group read it. The 90-day retention window, the export procedure, the
+PII rules and the at-rest encryption requirement (host LUKS or encrypted collector, never the driver)
+are in [`log-retention.md`](log-retention.md).
+
 ## 4. Vault: one token per workload
 
 The API never holds a root token. Vault is external to this stack (Compose does not start it), the

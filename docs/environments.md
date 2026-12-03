@@ -195,6 +195,12 @@ The bind mount is intentional and must not be removed from the dev stack: withou
 host-visible uploads stop working. It also means the dev stack does not exercise the image's copy
 allowlist, so the image has to be inspected explicitly (next section).
 
+Container logs are not a file inside the image: both compose files pin the `json-file` driver with a
+size cap (development 20 MiB × 5 per container, production 50 MiB × 5), and the host keeps the ring.
+Retention, who may read it, how to export it and where at-rest encryption lives are in
+[`log-retention.md`](log-retention.md). In development the bind mount also means `log.txt` reappears on
+the host; it is not the log stream and must not be treated as one.
+
 The root `.dockerignore` and the explicit `COPY` allowlist in `docker/backend.Dockerfile` are two
 halves of one control:
 

@@ -120,9 +120,11 @@ for the exact behaviour. The URL is relative on purpose and must not be cached:
 re-request it instead.
 
 PDFs are no longer rendered server-side to a JPEG for inline display. The signed
-endpoint returns the PDF; the client embeds or links to it. The only other
-`doc.file` consumer is `users_documents_others` (supporting documents), which is
-still base64 and outside this task's scope.
+endpoint returns the PDF; the client embeds or links to it. The other
+`doc.file` consumer, `users_documents_others`, is no longer base64 either: since
+D-05 those supporting documents are enveloped under `private/documents` and
+served by the signed `/v1/public/documents/others/{id}` route. See
+[data-handling.md](data-handling.md#41-payment-proofs-and-supporting-documents).
 
 ## Audit
 

@@ -36,6 +36,10 @@ KYC_SUBMISSION = "kyc_submission"
 INVEST_SCOPE = "invest_scope"
 # A KYC document was opened through its signed URL, or removed by retention.
 KYC_DOCUMENT_ACCESS = "kyc_document_access"
+# A fiat payment proof was uploaded, read or removed.
+PAYMENT_PROOF_ACCESS = "payment_proof_access"
+# A `users_documents_others` supporting document was uploaded, read or removed.
+USER_DOCUMENT_ACCESS = "user_document_access"
 
 SUCCESS = "success"
 FAILURE = "failure"

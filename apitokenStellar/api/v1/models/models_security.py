@@ -83,6 +83,10 @@ class InvestOrder(Base):
     wallet_address = Column(String(200), nullable=True, comment="payer wallet, when known")
 
     proof_file = Column(String(300), nullable=True, comment="fiat payment proof upload")
+    # `encrypted` for the enveloped key form (`documents/payment_proof/...`),
+    # NULL for a proof stored before document encryption.
+    proof_storage_kind = Column(String(16), nullable=True)
+    proof_sha256 = Column(String(64), nullable=True)
     verified_by = Column(Integer, ForeignKey("users_admins.id"), nullable=True)
     verified_at = Column(DateTime, nullable=True)
 
@@ -517,7 +521,8 @@ class SecurityAuditEvent(Base):
     __table_args__ = (
         CheckConstraint(
             "event IN ('login', 'password_reset_request', 'password_reset_confirm', "
-            "'registration', 'kyc_submission', 'invest_scope', 'kyc_document_access')",
+            "'registration', 'kyc_submission', 'invest_scope', 'kyc_document_access', "
+            "'payment_proof_access', 'user_document_access')",
             name="ck_security_audit_event_type",
         ),
         CheckConstraint(

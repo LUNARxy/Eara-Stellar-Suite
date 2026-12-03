@@ -15,7 +15,7 @@ from jinja2 import Template
 from api.v1 import const
 from api.v1.base.base import _delete, _create, _update, Object
 from api.v1.models import models_user
-from api.v1.services import antivirus, kyc_storage, pdf_inspector, uploads
+from api.v1.services import antivirus, document_storage, kyc_storage, pdf_inspector, uploads
 
 
 def _delete_all_other_types_images(current_user, db, types_to_delete):
@@ -434,12 +434,19 @@ def _delete_file_in_folder(path_file: str, is_public: bool = True):
         kyc_storage.delete_document(path_file)
         return {"ok": True}
 
+    # Payment proofs and supporting documents use `documents/<kind>/...`.
+    if not is_public and document_storage.is_encrypted_key(path_file):
+        document_storage.delete_document(path_file)
+        return {"ok": True}
+
     try:
         # print(f'se elimina el fichero {path_file}')
-        if is_public:
-            os.remove(f"public/{path_file}")
-        else:
-            os.remove(f"private/{path_file}")
+        target = f"public/{path_file}" if is_public else f"private/{path_file}"
+        # `exists` returns False for an over-long or unrepresentable name (a
+        # legacy inline base64 row has no file on disk), so deletion stays
+        # idempotent instead of turning a row removal into a 500.
+        if os.path.exists(target):
+            os.remove(target)
     finally:
         pass
 

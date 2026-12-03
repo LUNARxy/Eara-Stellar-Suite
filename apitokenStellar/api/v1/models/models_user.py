@@ -130,6 +130,11 @@ class UserDocumentsOthers(Base):
     file_type = Column(SmallInteger, nullable=True)
     document_type = Column(String(50), nullable=True, comment='image, document')
     description = Column(String(250), nullable=True)
+    # `encrypted` for the enveloped key form (`documents/user_document/...`),
+    # `legacy_file` / `legacy_base64` for rows written before document
+    # encryption. NULL is treated as legacy on read.
+    storage_kind = Column(String(16), nullable=True)
+    content_sha256 = Column(String(64), nullable=True)
 
 
 class UserFollows(Base):

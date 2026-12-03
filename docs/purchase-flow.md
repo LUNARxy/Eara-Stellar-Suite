@@ -48,8 +48,10 @@ pending_payment --proof upload + admin approve--> approved --signed user_mint-->
    not paused, not completed, the user has a bound wallet, the ticket size and remaining quota are
    valid, and the invest has a configured payment token; each failure is a `400`/`404`/`409`.
 2. **Upload the proof** — `POST /v1/private/marketplace/buy_tokens/{order_id}/proof` (multipart field
-   `file`). Owner only, fiat orders only, `pending_payment` only, 10 MiB maximum; the file is stored
-   privately under `upload_files/earastellar/payment_proofs/{order_id}/`.
+   `file`). Owner only, fiat orders only, `pending_payment` only, 10 MiB maximum; the validated file
+   is enveloped under `private/documents/payment_proof/{user}/` (AES-256-GCM, Vault Transit-wrapped
+   data key, order id authenticated in the AAD) and the plaintext work file is shredded. The row keeps
+   the storage key, `proof_storage_kind='encrypted'` and `proof_sha256`.
 3. **Approve** — `POST /v1/private/marketplace/buy_tokens/{order_id}/approve` (administrator). This
    claims the proof, signs the tag-1 `user_mint` quote with the investment's relayer as caller
    (`user_mint` credits its caller, so the tokens land in the relayer account, which *is* the invest
@@ -146,6 +148,7 @@ routes.
 | `POST` | `/v1/private/marketplace/buy_tokens` | user, admin | Create a fiat order in `pending_payment` |
 | `GET` | `/v1/private/marketplace/buy_tokens/{order_id}` | user, admin | Read the order, proof flag, receipt status and `credited`; foreign orders are `404` for investors |
 | `POST` | `/v1/private/marketplace/buy_tokens/{order_id}/proof` | user | Attach the fiat payment proof (multipart `file`) |
+| `GET` | `/v1/private/marketplace/buy_tokens/{order_id}/proof` | user (owner), admin (invest scope) | Download the stored proof; audited as `payment_proof_access` |
 | `POST` | `/v1/private/marketplace/buy_tokens/{order_id}/approve` | admin | Verify the proof, mint, record the position, confirm |
 | `POST` | `/v1/private/marketplace/buy_tokens/{order_id}/reject` | admin | Reject a `pending_payment`/`approved` order |
 | `POST` | `/v1/private/marketplace/buy_tokens/{order_id}/confirm` | user | Submit a crypto tx hash, `202` + background confirmation |
