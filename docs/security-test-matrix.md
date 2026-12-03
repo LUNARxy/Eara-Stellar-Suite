@@ -362,7 +362,7 @@ Spec: `specs/token-governance/spec.md`
 | TG-02 | Supply cap is enforced on signed mint | lunarxy-token:test_supply_cap_enforced_on_signed_mint | cargo test | exists | 13.1 |
 | TG-03 | Single administrator cannot rotate the signer | lunarxy-token:test_signer_rotation_single_admin_refused | cargo test | exists | 13.2 |
 | TG-04 | Rotation emits an auditable event | lunarxy-token:test_signer_key_rotated_event_contents | cargo test | exists | 13.2 |
-| TG-05 | Invalid signer key is refused | lunarxy-token:test_invalid_signer_key_rejected | cargo test | exists | 13.2 |
+| TG-05 | Invalid signer key is refused | lunarxy-token:test_invalid_signer_key_rejected (plus `test_small_order_signer_keys_rejected`, `test_non_canonical_signer_key_encoding_rejected`, `test_off_curve_signer_key_rejected`, `test_canonical_large_order_signer_key_is_accepted`, `test_signer_key_from_a_seed_is_accepted`, `test_execute_revalidates_the_stored_signer_key`) | cargo test | exists | 13.2 |
 | TG-06 | Changed proposal cannot execute with old approvals | lunarxy-token:test_changed_proposal_cannot_execute_with_old_approvals | cargo test | exists | 13.3 |
 | TG-07 | Substituted proposal is rejected | lunarxy-token:test_substituted_proposal_rejected | cargo test | exists | 13.3 |
 | TG-08 | Threshold change invalidates open approvals | lunarxy-token:test_threshold_change_invalidates_open_approvals | cargo test | exists | 13.4 |
@@ -533,5 +533,12 @@ empty `ANTIVIRUS_COMMAND`, so decision 16 is `implemented`. The four startup tes
 `tests/test_config_startup.py` and recorded in "Decision checks without a spec scenario". No ID row and
 no scenario were added, so the totals above still hold. Backend regression on this tree: 496 passed /
 1 skipped.
+
+Updated 2026-12-03 after D-09 resolved: the `lunarxy-token` contract now validates the proposed signer
+key itself (canonical encoding, on-curve, not small order) at proposal and at execution, instead of
+leaving that to the backend. TG-05 now cites the six new tests plus the rewritten all-zero one. No
+scenario and no ID row were added, so the totals above still hold. Contracts regression on this tree:
+259 tests — 56 `compliant-id`, 192 `lunarxy-token`, 11 `simple-token`; the backend and frontend suites
+were not re-run for this contract-only change.
 
 The full per-decision review is `docs/security-traceability.md`.

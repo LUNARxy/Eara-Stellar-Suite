@@ -36,7 +36,7 @@ docker compose logs -f api
 
 ```bash
 cd stellar_contracts
-cargo test                                   # 253 tests total (56 compliant-id, 186 lunarxy-token, 11 simple-token)
+cargo test                                   # 259 tests total (56 compliant-id, 192 lunarxy-token, 11 simple-token)
 cargo test -p lunarxy-token test_mint        # one test
 make build                                   # from contracts/<name>/ -> stellar contract build
 ./scripts/deploy.sh deploy|upgrade|info ...   # see header of scripts/deploy.sh

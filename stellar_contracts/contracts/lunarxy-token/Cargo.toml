@@ -11,6 +11,9 @@ doctest = false
 [dependencies]
 soroban-sdk = { workspace = true }
 stellar-strkey = "0.0.16"
+# On-chain Ed25519 public-key validation (D-09). `no_std`, no allocator: only
+# the Edwards decompression and cofactor check are linked into the contract.
+curve25519-dalek = { version = "4.1", default-features = false }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }

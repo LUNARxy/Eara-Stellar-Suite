@@ -3,9 +3,9 @@
 | Contract | Tests |
 |---|---|
 | `compliant-id` | 56 |
-| `lunarxy-token` | 186 |
+| `lunarxy-token` | 192 |
 | `simple-token` | 11 |
-| **Total** | **253** |
+| **Total** | **259** |
 
 The counts are the `#[test]` functions in the workspace on 2026-12-03, run with `cargo test` from
 `stellar_contracts/`. Per-scenario traceability for the security work lives in

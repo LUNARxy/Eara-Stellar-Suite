@@ -11,8 +11,9 @@ use soroban_sdk::{
 use crate::contract::{LunarxyToken, LunarxyTokenClient};
 use crate::governance;
 use crate::storage_types::{
-    AdminAction, DataKey, FreezeAction, PaymentTokenAction, RecoveryKind, MAX_SUPPLY,
-    NONCE_BUMP_AMOUNT, OPERATIONAL_WINDOW_LEDGERS, PROPOSAL_VALIDITY, QUOTE_VALIDITY_LEDGERS,
+    AdminAction, DataKey, FreezeAction, PaymentTokenAction, RecoveryKind, SignerRotationProposal,
+    MAX_SUPPLY, NONCE_BUMP_AMOUNT, OPERATIONAL_WINDOW_LEDGERS, PROPOSAL_VALIDITY,
+    QUOTE_VALIDITY_LEDGERS,
 };
 
 // ============================================================
@@ -3510,6 +3511,38 @@ fn test_approve_payment_token_proposal_rejects_the_opposite_action() {
 // timelocked upgrades
 // ============================================================
 
+// -- D-09: the contract validates the Ed25519 key, not only the backend ------
+
+/// A structurally valid signer key derived from a seed, so the fixture is
+/// reproducible and is a real Ed25519 public key rather than 32 arbitrary
+/// bytes.
+fn signer_key_from_seed(env: &Env, seed: u8) -> BytesN<32> {
+    let signing_key = SigningKey::from_bytes(&[seed; 32]);
+    BytesN::from_array(env, &signing_key.verifying_key().to_bytes())
+}
+
+fn assert_signer_key_refused(client: &LunarxyTokenClient, admins: &[Address; 5], key: &BytesN<32>) {
+    let result = client.try_propose_signer_rotation(&admins[0], key);
+    assert!(result.is_err(), "key accepted: {:?}", key.to_array());
+    assert!(client.get_signer_rotation_proposal().is_none());
+    assert_eq!(client.get_signer_key(), None);
+}
+
+#[test]
+fn test_signer_key_from_a_seed_is_accepted() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let key = signer_key_from_seed(&env, 0x60);
+    client.propose_signer_rotation(&admins[0], &key);
+
+    assert_eq!(
+        client.get_signer_rotation_proposal().unwrap().new_signer,
+        key
+    );
+}
+
 #[test]
 fn test_invalid_signer_key_rejected() {
     let env = Env::default();
@@ -3517,11 +3550,138 @@ fn test_invalid_signer_key_rejected() {
     let (client, admins) = create_token(&env);
 
     // The all-zero value is not a valid Ed25519 public key.
-    let zero = BytesN::from_array(&env, &[0u8; 32]);
-    let result = client.try_propose_signer_rotation(&admins[0], &zero);
+    assert_signer_key_refused(&client, &admins, &BytesN::from_array(&env, &[0u8; 32]));
+}
+
+#[test]
+fn test_small_order_signer_keys_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    // The eight points of order 1, 2, 4 and 8, compressed with the same
+    // Ed25519 encoding the contract sees. Taking them from the curve library
+    // keeps the vectors from depending on hand-copied bytes.
+    let mut seen = [[0u8; 32]; 8];
+    let mut count = 0usize;
+    for point in curve25519_dalek::constants::EIGHT_TORSION.iter() {
+        let encoded = point.compress().to_bytes();
+        if seen[..count].contains(&encoded) {
+            continue;
+        }
+        seen[count] = encoded;
+        count += 1;
+        assert_signer_key_refused(&client, &admins, &BytesN::from_array(&env, &encoded));
+    }
+    assert_eq!(count, 8);
+
+    // The best-known encodings, spelled out so a regression in the library
+    // vectors cannot silently weaken the test.
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    assert!(seen[..count].contains(&identity));
+
+    let mut order_two = [0xffu8; 32];
+    order_two[0] = 0xec;
+    order_two[31] = 0x7f;
+    assert!(seen[..count].contains(&order_two));
+    assert!(seen[..count].contains(&[0u8; 32]));
+}
+
+#[test]
+fn test_canonical_large_order_signer_key_is_accepted() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    // y = 3 is a canonical encoding of a valid point that is not small order,
+    // so it is accepted; the next test uses the same point in a non-canonical
+    // encoding.
+    let mut y_three = [0u8; 32];
+    y_three[0] = 3;
+    let point = curve25519_dalek::edwards::CompressedEdwardsY(y_three)
+        .decompress()
+        .expect("y = 3 decompresses");
+    assert!(!point.is_small_order());
+
+    let key = BytesN::from_array(&env, &y_three);
+    client.propose_signer_rotation(&admins[0], &key);
+    assert_eq!(
+        client.get_signer_rotation_proposal().unwrap().new_signer,
+        key
+    );
+}
+
+#[test]
+fn test_non_canonical_signer_key_encoding_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    // p + 3 = 2^255 - 16. This is the y = 3 point written with a y coordinate
+    // at or above the field prime. A permissive verifier reduces it and
+    // accepts the same point, so the contract has to reject the encoding.
+    let mut non_canonical = [0xffu8; 32];
+    non_canonical[0] = 0xf0;
+    non_canonical[31] = 0x7f;
+
+    assert_signer_key_refused(&client, &admins, &BytesN::from_array(&env, &non_canonical));
+}
+
+#[test]
+fn test_off_curve_signer_key_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    // y = 2 has no matching x coordinate on the twisted Edwards curve.
+    let mut y_two = [0u8; 32];
+    y_two[0] = 2;
+    assert!(curve25519_dalek::edwards::CompressedEdwardsY(y_two)
+        .decompress()
+        .is_none());
+
+    assert_signer_key_refused(&client, &admins, &BytesN::from_array(&env, &y_two));
+}
+
+#[test]
+fn test_execute_revalidates_the_stored_signer_key() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    set_governance_timelock(&env, &client, 0);
+
+    // The propose path refuses this key, so install the proposal directly to
+    // prove execution validates the key again instead of trusting storage.
+    // The identity encoding is non-zero, canonical and decompresses, so it is
+    // refused by the curve check rather than the all-zero shortcut.
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    let bad_key = BytesN::from_array(&env, &identity);
+    env.as_contract(&client.address, || {
+        let proposal = SignerRotationProposal {
+            new_signer: bad_key.clone(),
+            proposer: admins[0].clone(),
+            approvals: vec![
+                &env,
+                admins[0].clone(),
+                admins[1].clone(),
+                admins[2].clone(),
+            ],
+            execute_after: 0,
+            expires_at: env.ledger().timestamp() + PROPOSAL_VALIDITY,
+            threshold_snapshot: 3,
+            committee_epoch: crate::admin::read_governance_epoch(&env),
+        };
+        env.storage()
+            .instance()
+            .set(&DataKey::SignerRotationProposal, &proposal);
+    });
+
+    let hash = governance::signer_rotation_hash(&env, &bad_key);
+    let result = client.try_execute_signer_rotation(&admins[0], &hash);
 
     assert!(result.is_err());
-    assert!(client.get_signer_rotation_proposal().is_none());
     assert_eq!(client.get_signer_key(), None);
 }
 
@@ -3534,7 +3694,7 @@ fn test_signer_rotation_single_admin_refused() {
     // must be refused on approvals alone.
     set_governance_timelock(&env, &client, 0);
 
-    let new_key = BytesN::from_array(&env, &[0x77; 32]);
+    let new_key = signer_key_from_seed(&env, 0x61);
     client.propose_signer_rotation(&admins[0], &new_key);
     let hash = client.get_signer_rotation_hash().unwrap();
 
@@ -3561,7 +3721,7 @@ fn test_signer_key_rotated_event_contents() {
             .set(&DataKey::LastExecutedWasmHash, &wasm_hash);
     });
 
-    let new_key = BytesN::from_array(&env, &[0x33; 32]);
+    let new_key = signer_key_from_seed(&env, 0x62);
     client.propose_signer_rotation(&admins[0], &new_key);
     let proposal_id = client.get_signer_rotation_hash().unwrap();
     approve_signer_rotation_signed(&client, &admins[1]);

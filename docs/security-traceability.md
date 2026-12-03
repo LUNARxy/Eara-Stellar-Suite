@@ -3,7 +3,8 @@
 OpenSpec change: `security-hardening` (task 15.5)
 Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
 `make verify` (15.2) was re-run on 2026-12-03 after the four investor-side fixes, the D-05 closure and
-the D-04 closure, and passed (see "Verification gates").
+the D-04 closure, and passed (see "Verification gates"). The later D-09 closure touched only the
+`lunarxy-token` contract, so only its suite was re-run; the gates table records the split.
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -40,7 +41,7 @@ run; D-07 records it.
 | 2 | Persisted quote with an exact integer total | signed-mint-quote: every mint is backed by a server-issued quote; the quoted total is computed exactly | 3.3, 3.6, 5.1 | implemented | `tests/test_quotes.py` (14), `tests/test_money.py`; SMQ-01...SMQ-06 | — |
 | 3 | Versioned preimage over the whole authorization context | signed-mint-quote: the signed preimage binds the authorization context | 3.1, 3.4 | implemented | `tests/test_signing.py` (21); lunarxy-token `test_v2_rejects_*` (7); SMQ-07...SMQ-11 | — |
 | 4 | Canonical order and receipt, single-use hashes | purchase-lifecycle: order and receipt fields are canonically verified; hashes and orders are single-use | 4.4, 4.5 | implemented | `tests/test_receipts.py` (23), `tests/test_schema_constraints.py` (20); PL-08...PL-12 | — |
-| 5 | No administrator mint; governed signer key | token-governance: no administrator bypass; signer changes are timelocked M-of-N | 3.2, 13.1, 13.2 | implemented | lunarxy-token `test_admin_mint_unavailable`, `test_supply_cap_enforced_on_signed_mint`, `test_signer_rotation_single_admin_refused`, `test_signer_key_rotated_event_contents`; TG-01...TG-05 | D-09 |
+| 5 | No administrator mint; governed signer key | token-governance: no administrator bypass; signer changes are timelocked M-of-N | 3.2, 13.1, 13.2 | implemented | lunarxy-token `test_admin_mint_unavailable`, `test_supply_cap_enforced_on_signed_mint`, `test_signer_rotation_single_admin_refused`, `test_signer_key_rotated_event_contents`, `test_signer_key_from_a_seed_is_accepted`, `test_invalid_signer_key_rejected`, `test_small_order_signer_keys_rejected`, `test_non_canonical_signer_key_encoding_rejected`, `test_off_curve_signer_key_rejected`, `test_execute_revalidates_the_stored_signer_key`; TG-01...TG-05 | — (D-09 resolved) |
 | 6 | KYC approval does not grant issuer authority | compliance-registry: KYC approval does not grant issuer authority | 6.1-6.3 | implemented | `tests/test_kyc_compliance.py` (3), `tests/test_compliance_issuer_grants.py` (4); CR-01...CR-03 | — |
 | 7 | Signed wallet binding | wallet-identity: binding requires a signed challenge; one active wallet per account | 6.4-6.6 | implemented | `tests/test_wallet_binding.py` (9), `tests/test_compliance.py::test_stale_wallet_is_not_used`; WI-01...WI-08 | — |
 | 8 | Atomic integer ledger | financial-ledger: integer minor units; atomic non-negative mutations; idempotency keys | 5.1-5.3 | implemented | `tests/test_money.py`, `tests/test_wallet_ledger.py`, `tests/test_idempotency.py`; FL-01...FL-07 | — |
@@ -89,21 +90,21 @@ run; D-07 records it.
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
 **Counts:** 51 decisions — 48 `implemented`, 3 `partially_implemented` (15, 27, 35),
-0 `deferred`, 0 `blocked`. Eight deviations remain open (D-02, D-03, D-06…D-10, D-12); D-01, D-04, D-05,
-D-11 and D-13 are kept below as resolved history and are not counted. D-06 is mitigated in the compose
-configuration and documented, but it is still counted because at-rest encryption remains a
-host/collector requirement rather than a repository control. No decision is marked `blocked` because
-none of the 51 depends on the 15.3 rehearsal for its implementation: every one has contract, unit or
-integration evidence in the tree. The rehearsal is the system-level acceptance gate, and its absence
-is recorded as D-07.
+0 `deferred`, 0 `blocked`. Seven deviations remain open (D-02, D-03, D-06…D-08, D-10, D-12); D-01,
+D-04, D-05, D-09, D-11 and D-13 are kept below as resolved history and are not counted. D-06 is
+mitigated in the compose configuration and documented, but it is still counted because at-rest
+encryption remains a host/collector requirement rather than a repository control. No decision is
+marked `blocked` because none of the 51 depends on the 15.3 rehearsal for its implementation: every
+one has contract, unit or integration evidence in the tree. The rehearsal is the system-level
+acceptance gate, and its absence is recorded as D-07.
 
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Eight are open
-(D-02, D-03, D-06…D-10, D-12); D-01, D-04, D-05, D-11 and D-13 are retained below as resolved history
-and are excluded from that count. D-06 has been reduced to its host-side remainder but stays open until
-that remainder is a verified deployment control, not a checklist item.
+planned follow-up. Line numbers are from the files at the time of this appendix. Seven are open
+(D-02, D-03, D-06…D-08, D-10, D-12); D-01, D-04, D-05, D-09, D-11 and D-13 are retained below as
+resolved history and are excluded from that count. D-06 has been reduced to its host-side remainder
+but stays open until that remainder is a verified deployment control, not a checklist item.
 
 ### D-01 — Custodial delivery to the investor wallet is not implemented
 
@@ -245,15 +246,42 @@ that remainder is a verified deployment control, not a checklist item.
   operation that needs compliance fails closed. Mainnet is not a supported deployment target yet; a
   production rollout needs its own registry deployment and a reviewed RPC choice.
 
-### D-09 — Full signer-key curve validation is backend-only
+### D-09 — (resolved 2026-12-03) Signer-key curve validation was backend-only
 
-- **Decision:** 5. **Status:** partially implemented.
-- **Evidence:** `stellar_contracts/contracts/lunarxy-token/src/signer.rs:33-41`: the on-chain check
-  rejects only the all-zero key and says "Full curve validation is the backend's responsibility before
-  it calls this." The rotation proposal stores what the committee approves.
-- **Impact:** the committee can register a non-canonical or small-order key that the host may accept
-  for verification. The backend validates before proposing, but the contract does not, so the guarantee
-  depends on the operator tooling and on the committee reading the key it approves.
+- **Decision:** 5. **Status:** resolved. This entry is not counted among the seven open deviations.
+- **Was:** `stellar_contracts/contracts/lunarxy-token/src/signer.rs:33-41` rejected only the all-zero
+  key and said "Full curve validation is the backend's responsibility before it calls this." The
+  rotation proposal stored the bytes the committee approved, so a non-canonical encoding, an off-curve
+  value or a small-order point could be installed even though the host verifies signatures with it.
+- **Now:** the contract validates the key itself before it is stored. `validate_signer_key` (same file)
+  requires, in order: a non-zero key; a canonical encoding, i.e. a `y` coordinate below
+  `p = 2^255 - 19`; a value that decompresses to a curve point; and a point that is not of small order
+  (1, 2, 4 or 8). The first check is kept even though the all-zero value is an order-4 point, because
+  it is the cheapest refusal and it survives a change of curve backend. The check runs in
+  `propose_signer_rotation` and again in `execute_signer_rotation`, so a proposal can never install a
+  key the executing code would reject. The M-of-N threshold, the timelock and expiry window, the
+  proposal digest and the `signer_key_rotated` event are unchanged, and the existing governance tests
+  still pin them.
+- **Why a dependency:** the arithmetic is `curve25519-dalek` 4.1 with default features disabled
+  (`no_std`, no allocator, no precomputed tables; only Edwards decompression and the cofactor check are
+  linked). The contract WASM built by `stellar contract build` grew from 74,394 to 82,962 bytes
+  (+8,568, +11.5%), which is 6.5% of the 131,072-byte network limit and leaves 48,110 bytes of
+  headroom. Reimplementing the field and point arithmetic by hand would have been larger in review
+  risk than in bytes.
+- **Evidence:** lunarxy-token `test_signer_key_from_a_seed_is_accepted` (a real seed-derived key is
+  accepted); `test_invalid_signer_key_rejected` (all-zero); `test_small_order_signer_keys_rejected`
+  (all eight torsion encodings, generated from `EIGHT_TORSION`, with the identity, order-2 and all-zero
+  encodings asserted to be in the set); `test_canonical_large_order_signer_key_is_accepted` (`y = 3`);
+  `test_non_canonical_signer_key_encoding_rejected` (the same point encoded as `y = 3 + p`, which a
+  permissive verifier reduces and accepts); `test_off_curve_signer_key_rejected` (`y = 2`, no square
+  root); `test_execute_revalidates_the_stored_signer_key` (a proposal written straight into storage is
+  still refused at execution). `test_signer_rotation_single_admin_refused` and
+  `test_signer_key_rotated_event_contents` were moved to seed-derived keys so they exercise the new
+  path instead of arbitrary `0x77`/`0x33` filler.
+- **Residual:** a key made of a large-order point plus a torsion component is not small order and is
+  accepted; rejecting it would need a full-order scalar multiplication (`is_torsion_free`), and
+  standard Ed25519 key generation never produces one. The gate removes the malformed and low-order
+  values that break or weaken verification, not every non-standard key.
 
 ### D-10 — Recovery has no timelock or expiry; the token's registry change auto-executes
 
@@ -344,6 +372,14 @@ a green suite for proof.
 | 15.2 full regression (`make verify`) | passed 2026-12-03 after the investor-side fixes and the D-05 and D-04 closures: contracts 253 (56 `compliant-id` + 186 `lunarxy-token` + 11 `simple-token`), backend 496 passed / 1 skipped, admin 196, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
 | 15.3 testnet rehearsal | blocked (D-07) | The end-to-end path has never run against a real network; system-level acceptance is pending. |
 | 15.4 pre-mainnet key rotation | complete, not executed by design | `docs/pre-mainnet-key-rotation.md` inventories every exposed credential and no rotation was performed; mainnet launch is gated on running it. |
+
+The row above is the `make verify` run that predates D-09. The D-09 closure changed only
+`lunarxy-token` (six tests added, two fixtures moved to real keys), so only the contract suite was
+re-run after it landed: `cargo test` from `stellar_contracts/` gives 56 / 192 / 11 = 259, and those
+six tests are the evidence named in row 5 and TG-05. No file outside the contract package changed, so
+the backend and frontend numbers above still describe this tree. The WASM size in the "Why a
+dependency" bullet of the D-09 entry is from `stellar contract build` in `contracts/lunarxy-token`
+before and after that change.
 
 ## Method
 

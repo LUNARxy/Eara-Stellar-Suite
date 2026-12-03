@@ -22,7 +22,7 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
                 },
                 {
-                  "bytes": "7777777777777777777777777777777777777777777777777777777777777777"
+                  "bytes": "af06a3e3291714e4f356c19c9b15cd1951ec6e6662aa77be07547f289383341d"
                 }
               ]
             }
@@ -244,7 +244,7 @@
                               "symbol": "new_signer"
                             },
                             "val": {
-                              "bytes": "7777777777777777777777777777777777777777777777777777777777777777"
+                              "bytes": "af06a3e3291714e4f356c19c9b15cd1951ec6e6662aa77be07547f289383341d"
                             }
                           },
                           {

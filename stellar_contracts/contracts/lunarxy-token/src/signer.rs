@@ -8,6 +8,7 @@
 //! proposal digest, the approvals and the effective time are emitted in a
 //! `signer_key_rotated` event.
 
+use curve25519_dalek::edwards::CompressedEdwardsY;
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
 use crate::admin::{
@@ -30,12 +31,67 @@ pub fn require_signer_key(e: &Env) -> BytesN<32> {
     read_signer_key(e).unwrap_or_else(|| panic!("signer key not configured"))
 }
 
-/// Structural validation available on-chain. A signer key is an Ed25519
-/// public key; the all-zero value is not a valid point and is the one
-/// malformed key the host can reject without a signature. Full curve
-/// validation is the backend's responsibility before it calls this.
+/// `p = 2^255 - 19`, the Ed25519 field prime, little-endian.
+///
+/// A compressed point encodes `y` in the low 255 bits; a `y` at or above `p`
+/// is a non-canonical encoding that a permissive verifier would still accept
+/// as the reduced value.
+const ED25519_FIELD_PRIME_LE: [u8; 32] = [
+    0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+];
+
+/// Whether the 255-bit `y` carried by `bytes` is below the field prime.
+///
+/// The sign of `x` lives in bit 255, so it is masked off before the
+/// little-endian comparison. The canonical encodings are exactly those with
+/// `y < p`; `p .. 2^255 - 1` alias `0 .. 18` and are rejected here.
+fn is_canonical_y(bytes: &[u8; 32]) -> bool {
+    let mut y = *bytes;
+    y[31] &= 0x7f;
+    let mut i = 32;
+    while i > 0 {
+        i -= 1;
+        if y[i] != ED25519_FIELD_PRIME_LE[i] {
+            return y[i] < ED25519_FIELD_PRIME_LE[i];
+        }
+    }
+    // y == p, which is not a field element.
+    false
+}
+
+/// Validate a signer key as an Ed25519 public key, on-chain (D-09).
+///
+/// A key is accepted only when it is:
+///
+/// 1. not the all-zero value (the fast reject kept from the original check);
+/// 2. canonically encoded, i.e. its `y` coordinate is below `p`;
+/// 3. the decompression of an actual curve point, and not a point of small
+///    order (1, 2, 4 or 8).
+///
+/// The all-zero value is itself a valid point of order 4, which is why the
+/// explicit check is not redundant with (3): it keeps the cheapest refusal
+/// first, and it still holds if the curve backend is ever swapped.
+///
+/// The host only uses the key when it verifies a signature, and standard
+/// Ed25519 verification accepts any point that decompresses, including the
+/// small-order ones. This check is therefore the only place a malformed key is
+/// refused. It runs both when the rotation is proposed and again when it
+/// executes, so a proposal can never install a key the current code would
+/// reject.
 fn validate_signer_key(key: &BytesN<32>) {
-    if key.to_array() == [0u8; 32] {
+    let bytes = key.to_array();
+    if bytes == [0u8; 32] {
+        panic!("invalid signer key");
+    }
+    if !is_canonical_y(&bytes) {
+        panic!("invalid signer key");
+    }
+    let valid_point = CompressedEdwardsY(bytes)
+        .decompress()
+        .map(|point| !point.is_small_order())
+        .unwrap_or(false);
+    if !valid_point {
         panic!("invalid signer key");
     }
 }
