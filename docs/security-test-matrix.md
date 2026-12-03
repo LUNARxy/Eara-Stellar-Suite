@@ -269,7 +269,7 @@ Spec: `specs/purchase-lifecycle/spec.md`
 | PL-04 | Crypto purchase credits the paying wallet | tests/test_orders.py::test_crypto_signature_is_237_byte_tag2_and_credits_wallet | pytest | exists | 4.3 |
 | PL-05 | Crypto purchase is not treated as a fiat order | tests/test_orders.py::test_crypto_signature_is_237_byte_tag2_and_credits_wallet (the order stays `crypto/submitted` and no custodial position exists) | pytest | exists | 4.3 |
 | PL-06 | Reconciliation detects an over-allocated position | tests/test_reconciliation.py::test_over_allocated_report_blocks_new_positions | pytest | exists | 4.8 |
-| PL-07 | Delivery from treasury is a separate transfer | Manual: delivery is a separate treasury `transfer` that reduces `available_amount` and raises `delivered_amount`; no delivery endpoint exists yet, so the procedure is the operator transfer documented in `docs/purchase-flow.md` ("Custodial entitlement") | manual | manual | 4.2 |
+| PL-07 | Delivery from treasury is a separate transfer | tests/test_custodial_delivery.py (26 tests: full and partial delivery move only `available_amount` into `delivered_amount`; per-key and per-tx-hash idempotency; amount bounds; confirmed order, paid receipt and consistent position; active wallet binding; on-chain compliance and registry outage; on-chain failure and unknown outcome leave the ledger untouched; single-flight `held -> delivering` claim; invest scope) | pytest | exists | 4.2 |
 | PL-08 | Unrelated transaction is rejected | tests/test_receipts.py::test_verifier_rejects_each_mismatched_field, `::test_parser_rejects_non_mint_functions` | pytest | exists | 4.4 |
 | PL-09 | Wrong network is rejected | tests/test_receipts.py::test_verifier_rejects_wrong_network | pytest | exists | 4.4 |
 | PL-10 | Amount discrepancy is rejected | tests/test_receipts.py::test_mismatched_amount_is_rejected_without_credit | pytest | exists | 4.4 |
@@ -401,7 +401,7 @@ Each row cites at least one scenario ID above, so a decision cannot be orphaned 
 
 | Decision | Topic | Covered by | Tasks |
 |---|---|---|---|
-| 1 | Hybrid custodial/self-service model | PL-01, PL-02, PL-04, PL-06 | 4.1, 4.2, 4.3, 4.8 |
+| 1 | Hybrid custodial/self-service model | PL-01, PL-02, PL-04, PL-06, PL-07 | 4.1, 4.2, 4.3, 4.8 |
 | 2 | Persisted quote and exact total | SMQ-01, SMQ-02, SMQ-03, SMQ-04, SMQ-05 | 3.3, 3.6, 5.1 |
 | 3 | Preimage contents | SMQ-07, SMQ-09, SMQ-10, SMQ-11 | 3.1, 3.4 |
 | 4 | Canonical order/receipt, uniqueness | PL-08, PL-10, PL-11, PL-12 | 4.4, 4.5 |
@@ -513,5 +513,10 @@ cites the implemented client binding (`superWebStellar/tests/purchaseAuthorizati
 the same tree: contracts 244 (56/177/11), backend 416 passed / 1 skipped, admin 196, investor 154,
 `make verify` green. Row counts are unchanged — no scenario was added or removed — so the totals above
 (207 ID rows, 204 scenarios, 51 decisions) still hold.
+
+Updated 2026-12-03 after D-01 landed: PL-07 is now an automated row backed by
+`apitokenStellar/tests/test_custodial_delivery.py` (26 tests), and decision 1 is `implemented`. No ID row
+was added or removed, so the totals above still hold. Regression on this tree: contracts 244
+(56/177/11), backend 492 passed / 1 skipped, admin 196, investor 154, `make verify` green.
 
 The full per-decision review is `docs/security-traceability.md`.

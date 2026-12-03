@@ -234,6 +234,53 @@ class CustodialPosition(Base):
     date_modified = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
 
 
+class CustodialDelivery(Base):
+    """One treasury `transfer` that fulfilled custodial entitlement.
+
+    Append-only evidence for a delivery: which position it paid out, how many
+    tokens moved, from which treasury to which investor wallet, and the on-chain
+    transaction that did it. `UNIQUE(network, tx_hash)` means one transaction
+    can be recorded as a delivery at most once, and the row is written in the
+    same transaction that moves `available_amount` into `delivered_amount`.
+    """
+
+    __tablename__ = "custodial_delivery"
+    __table_args__ = (
+        UniqueConstraint(
+            "network", "tx_hash", name="uq_custodial_delivery_network_tx_hash"
+        ),
+        CheckConstraint(
+            "amount > 0", name="ck_custodial_delivery_amount_positive"
+        ),
+        CheckConstraint(
+            "network IN ('testnet', 'mainnet', 'futurenet')",
+            name="ck_custodial_delivery_network",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    position_id = Column(
+        Integer, ForeignKey("custodial_position.id"), nullable=False, index=True
+    )
+    order_id = Column(
+        String(36), ForeignKey("invest_order.id"), nullable=False, index=True
+    )
+    invest_id = Column(Integer, ForeignKey("invest.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    admin_id = Column(
+        Integer, ForeignKey("users_admins.id"), nullable=True, index=True
+    )
+
+    amount = Column(BigInteger, nullable=False)
+    treasury_address = Column(String(200), nullable=False)
+    wallet_address = Column(String(200), nullable=False)
+    network = Column(String(20), nullable=False)
+    tx_hash = Column(String(80), nullable=False)
+    idempotency_key = Column(String(128), nullable=True)
+
+    date_created = Column(DateTime, nullable=False, default=_utcnow)
+
+
 class IdempotencyKey(Base):
     """Exactly one ledger movement per financial command."""
 

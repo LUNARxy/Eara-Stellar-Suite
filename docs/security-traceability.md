@@ -36,7 +36,7 @@ run; D-07 records it.
 
 | # | Decision | Requirement | Tasks | Status | Evidence | Deviation |
 |---|---|---|---|---|---|---|
-| 1 | Hybrid custodial and self-service purchase | purchase-lifecycle: fiat follows a custodial state machine; crypto settles without a custodial position | 4.1-4.3, 4.8 | partially_implemented | `tests/test_orders.py` (11 tests), `tests/test_reconciliation.py` (11), PL-01...PL-06 | D-01 |
+| 1 | Hybrid custodial and self-service purchase | purchase-lifecycle: fiat follows a custodial state machine; crypto settles without a custodial position | 4.1-4.3, 4.8 | implemented | `tests/test_orders.py` (11 tests), `tests/test_reconciliation.py` (11), `tests/test_custodial_delivery.py` (26); PL-01...PL-07 | — |
 | 2 | Persisted quote with an exact integer total | signed-mint-quote: every mint is backed by a server-issued quote; the quoted total is computed exactly | 3.3, 3.6, 5.1 | implemented | `tests/test_quotes.py` (14), `tests/test_money.py`; SMQ-01...SMQ-06 | — |
 | 3 | Versioned preimage over the whole authorization context | signed-mint-quote: the signed preimage binds the authorization context | 3.1, 3.4 | implemented | `tests/test_signing.py` (21); lunarxy-token `test_v2_rejects_*` (7); SMQ-07...SMQ-11 | — |
 | 4 | Canonical order and receipt, single-use hashes | purchase-lifecycle: order and receipt fields are canonically verified; hashes and orders are single-use | 4.4, 4.5 | implemented | `tests/test_receipts.py` (23), `tests/test_schema_constraints.py` (20); PL-08...PL-12 | — |
@@ -59,7 +59,7 @@ run; D-07 records it.
 | 21 | On-chain compliance is authoritative | compliance-registry: on-chain compliance is authoritative and fails closed; country participates | 3.7, 6.6, 14.4 | implemented | `tests/test_compliance.py` (6), `tests/test_signing.py::test_compliance_lookup_failure_returns_503`, lunarxy-token `test_registry_unreachable_denies_movement`; CR-09...CR-12, SMQ-21, SMQ-22 | D-08 |
 | 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | partially_implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`; CR-13...CR-16 | D-10, D-11 |
 | 23 | Financial idempotency | financial-ledger: every financial command carries an idempotency key; quota is reserved conditionally | 4.5, 5.3-5.5 | implemented | `tests/test_idempotency.py` (8), `tests/test_quota.py` (5), `tests/test_distributions.py` (5); FL-07...FL-13, PL-11 | — |
-| 24 | Alembic repaired with a baseline | deployment-security: schema changes run as versioned migrations before the API starts | 2.1-2.5 | implemented | `apitokenStellar/alembic/env.py`, `alembic/versions/` (11 revisions, baseline `64669b809089`), `api/v1/db_revision.py`, `main.py:59`, `docker/mysql/init/01-database-users.sh`; DS-11...DS-14 | — |
+| 24 | Alembic repaired with a baseline | deployment-security: schema changes run as versioned migrations before the API starts | 2.1-2.5 | implemented | `apitokenStellar/alembic/env.py`, `alembic/versions/` (14 revisions, baseline `64669b809089`), `api/v1/db_revision.py`, `main.py:59`, `docker/mysql/init/01-database-users.sh`; DS-11...DS-14 | — |
 | 25 | One network selector | stellar-network-config: one selector derives every network-dependent value | 12.3, 3.6 | implemented | `apitokenStellar/config.py:32-56`, `tests/test_network_config.py` (5); SNC-01...SNC-04 | D-08 |
 | 26 | Scoped project administrators | access-control: administrative authority is global or explicitly scoped | 9.1, 9.2 | implemented | `tests/test_access_control.py` (17); AC-01...AC-06 | — |
 | 27 | Client quote-binding validation | signed-mint-quote: the client validates the quote before signing; governance-console: re-read before signing | 10.5, 12.4 | partially_implemented | `superWebStellar/src/services/stellar/purchaseAuthorization.ts` (`assertSignatureMatchesOrder`, called from `PaymentView.vue:565-571`) and `superWebStellar/tests/purchaseAuthorization.test.ts` (SMQ-17); `superWebAdminStellar/tests/governanceGuard.test.ts` (console re-read and hash binding); backend refuses a substituted treasury or token (`tests/test_signing.py:623,643`) | SMQ-18 typed confirmation (D-13 resolved) |
@@ -88,8 +88,8 @@ run; D-07 records it.
 | 50 | Safe query and path encoding | client-api-contract: API calls encode identifiers and parameters safely | 12.4 | implemented | `superWeb*/src/services/apiPath.ts` plus `tests/apiClient.test.ts` in both apps; CAC-04...CAC-06 | — |
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
-**Counts:** 51 decisions — 45 `implemented`, 6 `partially_implemented` (1, 15, 16, 22, 27, 35),
-0 `deferred`, 0 `blocked`. Eleven deviations remain open (D-01…D-04, D-06…D-12); D-05 and D-13 are
+**Counts:** 51 decisions — 46 `implemented`, 5 `partially_implemented` (15, 16, 22, 27, 35),
+0 `deferred`, 0 `blocked`. Ten deviations remain open (D-02…D-04, D-06…D-12); D-01, D-05 and D-13 are
 kept below as resolved history and are not counted. D-06 is mitigated in the compose configuration
 and documented, but it is still counted because at-rest encryption remains a host/collector
 requirement rather than a repository control. No decision is marked `blocked` because none of the 51
@@ -100,23 +100,30 @@ as D-07.
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Eleven are open
-(D-01…D-04, D-06…D-12); D-05 and D-13 are retained at the end as resolved history and are excluded
+planned follow-up. Line numbers are from the files at the time of this appendix. Ten are open
+(D-02…D-04, D-06…D-12); D-01, D-05 and D-13 are retained below as resolved history and are excluded
 from that count. D-06 has been reduced to its host-side remainder but stays open until that remainder
 is a verified deployment control, not a checklist item.
 
 ### D-01 — Custodial delivery to the investor wallet is not implemented
 
-- **Decision:** 1. **Status:** partially implemented.
-- **Evidence:** `apitokenStellar/api/v1/services/fiat_issuance.py:273` creates the custodial position
-  with `delivered_amount=0`. There is no service or endpoint that performs the treasury `transfer`
-  and the matching ledger reduction; a repository search for a delivery path returns only model fields
-  and the comment in `api/v1/models/models_security.py:192-193`.
-- **Recorded as:** `docs/security-test-matrix.md` PL-07 is `manual` and says "no delivery endpoint
-  exists yet".
-- **Impact:** an investor's custodial entitlement exists only in the ledger. Delivering the tokens is
-  an operator-run transfer outside the backend, so the "separate transfer" scenario is unverified and
-  unenforced.
+- **Decision:** 1. **Status:** resolved.
+- **Evidence:** delivery is now a backend operation.
+  `apitokenStellar/api/v1/services/custodial_delivery.py` validates the confirmed order, the paid
+  receipt and a consistent position, checks the investor's active wallet binding and on-chain
+  compliance, signs a LunarXY `transfer` from the investment treasury with the relayer key from
+  Vault, waits for `SUCCESS`, and only then moves `available_amount` into `delivered_amount` with a
+  conditional UPDATE. `custodial_delivery` (model + migration `b3e6d1f9c8a4`) records each movement
+  with a per-network UNIQUE transaction hash. The admin endpoint is
+  `POST /v1/private/marketplace/custodial_positions/{position_id}/deliver` (invest scope). The
+  `held -> delivering` claim is a conditional UPDATE, so two operators cannot transfer the same
+  entitlement. `apitokenStellar/tests/test_custodial_delivery.py` (26 tests) covers full and partial
+  delivery, per-key and per-tx idempotency, amount bounds, settled-order/consistent-position checks,
+  wallet binding, compliance denial and outage, on-chain failure and unknown outcome, and
+  single-flight concurrency.
+- **Recorded as:** `docs/security-test-matrix.md` PL-07 is now `pytest`/`exists`.
+- **Impact:** the "separate transfer" scenario is enforced by the backend instead of an operator
+  transfer outside it; the ledger and the chain move in the same guarded operation.
 
 ### D-02 — Rate limiting is per process; there is no shared store
 

@@ -42,6 +42,7 @@ from api.v1.services.confirmations import (
     reconcile_by_hash,
 )
 from api.v1.services.fiat_issuance import approve_and_issue
+from api.v1.services.custodial_delivery import deliver_position, get_position
 from api.v1.services.idempotency import run_idempotent
 from api.v1.services.access import require_invest_access
 from api.v1.services.money import display_minor
@@ -806,3 +807,37 @@ def reject_payment(
         db, order_id=order_id, admin_id=int(current_user.id), reason=reason
     )
     return {"order_id": order.id, "status": order.status}
+
+
+class CustodialDeliveryRequest(BaseModel):
+    amount: int
+
+
+@router.post("/custodial_positions/{position_id}/deliver")
+def deliver_custodial_position(
+        *,
+        request: Request,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+
+        position_id: int,
+        payload: CustodialDeliveryRequest,
+        idempotency_key: str = Header(None, alias="Idempotency-Key"),
+):
+    """Deliver custody-held tokens to the investor's current wallet.
+
+    The body carries the amount; a partial delivery moves exactly that amount
+    and leaves the rest in `available_amount`. The transfer is signed by the
+    investment treasury, the recipient must be compliant on-chain, and the ledger
+    only moves after the transaction reports `SUCCESS`.
+    """
+    position = get_position(db, position_id)
+    require_invest_access(db, current_user, position.invest_id, request)
+    return deliver_position(
+        db,
+        position_id=position_id,
+        amount=payload.amount,
+        admin_id=int(current_user.id),
+        idempotency_key=idempotency_key,
+    )

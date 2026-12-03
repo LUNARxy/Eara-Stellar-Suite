@@ -74,10 +74,42 @@ resulting state is read back with `GET /v1/private/marketplace/buy_tokens/{order
 
 `custodial_position` is the ledger record of what the platform holds for the investor. The database is
 the source of truth for entitlement; the chain is the source of truth for custody. Delivering tokens
-to an investor is a separate treasury `transfer` that reduces `available_amount` and raises
-`delivered_amount`; the schema already constrains `available_amount + delivered_amount <= amount` and
-`status IN ('held', 'delivering', 'delivered')`. **No delivery endpoint exists yet** — delivery is
-still a manual operation and does not move the ledger columns today.
+to an investor is a separate LunarXY `transfer` from the investment treasury to the wallet the
+investor has bound **at delivery time**, and it moves value between the two ledger columns:
+`available_amount` falls and `delivered_amount` rises, never past `amount`.
+
+#### Delivery endpoint
+
+`POST /v1/private/marketplace/custodial_positions/{position_id}/deliver` (administrator, invest
+scope; optional `Idempotency-Key` header, body `{"amount": <integer tokens>}`).
+
+1. **Preconditions** — the position must belong to a `confirmed` order with a `paid` receipt, and
+   `position.amount`, `user_id` and `invest_id` must match that order. The investor must have an
+   active `wallet_binding` that still equals the account's current wallet. `available_amount` must be
+   positive and `0 < amount <= available_amount`; each failure is a `409` (a non-positive amount is a
+   `422`).
+2. **Single flight** — a conditional `held -> delivering` UPDATE is committed before any external
+   call. A second operator gets `409 server.Delivery is already in progress for this position`, so
+   the same entitlement cannot be signed twice.
+3. **Compliance** — the recipient wallet is checked against the on-chain Compliant-ID registry before
+   signing. A non-compliant wallet is `403`; an unreachable registry is `503` and the position returns
+   to `held`.
+4. **Transfer** — the backend signs `transfer(from=treasury, to=investor_wallet, amount)` with the
+   investment relayer key from Vault (`eara/invests/{id}/relayer`) and waits for on-chain `SUCCESS`.
+   No administrator `mint` is involved. The treasury is the address derived from that key, the same
+   account `user_mint` credits.
+5. **Settlement** — only after `SUCCESS` does a second conditional UPDATE debit `available_amount` and
+   credit `delivered_amount`, in the same transaction as the `custodial_delivery` row. The position
+   ends `delivered` when nothing remains, otherwise `held`. The transaction hash is UNIQUE per network,
+   so one on-chain transfer is recorded once.
+6. **Failure** — a definitive on-chain failure returns `502`, returns the position to `held` and
+   leaves the ledger untouched. An unknown submission outcome returns `503` and deliberately leaves
+   the position `delivering`: a retry could transfer twice, so an operator must reconcile before
+   resetting it. A client retry with the same idempotency key returns the recorded response instead
+   of transferring again.
+
+Response: `position_id`, `order_id`, `invest_id`, `user_id`, `wallet`, `treasury`, `network`, `amount`,
+`available_amount`, `delivered_amount`, `status`, `tx_hash`.
 
 ## Crypto self-service
 
@@ -151,15 +183,16 @@ routes.
 | `GET` | `/v1/private/marketplace/buy_tokens/{order_id}/proof` | user (owner), admin (invest scope) | Download the stored proof; audited as `payment_proof_access` |
 | `POST` | `/v1/private/marketplace/buy_tokens/{order_id}/approve` | admin | Verify the proof, mint, record the position, confirm |
 | `POST` | `/v1/private/marketplace/buy_tokens/{order_id}/reject` | admin | Reject a `pending_payment`/`approved` order |
+| `POST` | `/v1/private/marketplace/custodial_positions/{position_id}/deliver` | admin (invest scope) | Transfer `amount` tokens from the invest treasury to the investor's current wallet and move the ledger; idempotent per key and per tx hash |
 | `POST` | `/v1/private/marketplace/buy_tokens/{order_id}/confirm` | user | Submit a crypto tx hash, `202` + background confirmation |
 | `POST` | `/v1/private/marketplace/buy_tokens/reconcile` | admin | Re-run confirmation for a hash already recorded by the backend (`{"tx_hash": "..."}`); `404` when no receipt exists |
 | `GET` | `/v1/private/tokens/mint_signature_token_stellar/{invest_id}` | user, admin | Create a crypto order and return the signed tag-2 authorization |
 
 Statuses that callers must handle: `400` invalid ticket/amount, `403` non-compliant wallet, `404`
 unknown or foreign order (foreign orders are reported as not found, never as forbidden), `406` wallet
-mismatch, `409` invalid state or a blocked investment/treasury/reconciliation, `413` oversized proof,
-`422` malformed hash or missing file, `502` on-chain mint failure, `503` network, price, Vault or
-compliance-registry unavailability.
+mismatch, `409` invalid state or a blocked investment/treasury/reconciliation/delivery, `413` oversized
+proof, `422` malformed hash, missing file or non-positive delivery amount, `502` on-chain mint or
+delivery failure, `503` network, price, Vault or compliance-registry unavailability.
 
 ### `check_transaction` is gone
 
@@ -243,9 +276,9 @@ a later run records `ok`. No report at all does not block: reconciliation has si
 
 ## Not implemented yet
 
-- Delivering a custodial position to an investor wallet (treasury `transfer` plus ledger reduction) has
-  no endpoint; the columns and constraints exist, the operation is manual.
 - No scheduler, no reconciliation API, and no automatic remediation of an over-allocation.
+- A delivery whose submission outcome is unknown stays `delivering`; there is no automated way to
+  resolve it — an operator must reconcile it against the chain before resetting the position.
 - `POST /buy_tokens` accepts `type_buy` and echoes it as `payment_method`, but the payment method is not
   persisted on the order: `invest_order` has no such column.
 - The investor payment view uses a click-through confirm modal, not a typed confirmation of the amount
