@@ -12,6 +12,8 @@ from api.v1 import const
 from api.v1.base.base import Object
 from api.v1.base.base_invest_mint_phases import _get_actual_phase, _get_actual_phase_or_next, \
     _get_invest_status_calculated
+from api.v1.services.money import display_minor
+from api.v1.services.html_sanitizer import sanitize_html, sanitize_loaded
 
 from api.v1.models import models_invest, models_user
 
@@ -447,10 +449,13 @@ def _get_invest_data(
     item.name_EN = data_invest.name_EN
     item.title = data_invest.title
     item.title_EN = data_invest.title_EN
-    item.summary = data_invest.summary
-    item.summary_EN = data_invest.summary_EN
-    item.description = data_invest.description
-    item.description_EN = data_invest.description_EN
+    # CMS fields are sanitized again at serve time: a row written before this
+    # allowlist existed, or by any path that forgets to sanitize, is rendered
+    # through the same filter (task 11.3, defence in depth).
+    item.summary = sanitize_html(data_invest.summary)
+    item.summary_EN = sanitize_html(data_invest.summary_EN)
+    item.description = sanitize_html(data_invest.description)
+    item.description_EN = sanitize_html(data_invest.description_EN)
     item.file = data_invest.file
     item.file_top = data_invest.file_top
     item.category_id = data_invest.category_id
@@ -468,11 +473,22 @@ def _get_invest_data(
     item.hide_date_start_round = data_invest.hide_date_start_round
     item.hide_date_end_round = data_invest.hide_date_end_round
     item.date_end = None
-    item.proposal_to_investors = data_invest.proposal_to_investors
-    item.proposal_to_investors_EN = data_invest.proposal_to_investors_EN
+    item.proposal_to_investors = sanitize_html(data_invest.proposal_to_investors)
+    item.proposal_to_investors_EN = sanitize_html(data_invest.proposal_to_investors_EN)
     item.deploy_state = data_invest.deploy_state
-    item.contract_address = data_invest.contract_address
-    item.total_amount_invested_completed = data_invest.total_amount_invested_completed
+    # Deployment state is a read-only projection of what the backend recorded.
+    # An address is served while a deployment is in progress (when it is already
+    # known) or once it is deployed; a failed attempt never presents one as
+    # usable. Nothing in this payload lets a client set the state.
+    item.contract_address = (
+        data_invest.contract_address
+        if data_invest.deploy_state
+        in (const.DEPLOY_STATUS_DEPLOYING, const.DEPLOY_STATUS_DEPLOYED)
+        else None
+    )
+    item.total_amount_invested_completed = display_minor(
+        data_invest.total_amount_invested_completed, "EUR"
+    )
     item.num_tokens_completed = data_invest.num_tokens_completed
     item.hide_num_tokens = data_invest.hide_num_tokens
     item.hide_time_data = data_invest.hide_time_data
@@ -531,7 +547,9 @@ def _get_invest_data(
         # sold_tokens_phase = _get_num_tokens_in_date(db=db, phase=item.phase, invest_id=item.id, user_id=user_id)
         sold_tokens_phase = _get_num_tokens_in_date(db=db, phase=item.phase, invest_id=item.id)
         item.sold_tokens_phase = sold_tokens_phase['num_tokens']
-        item.sold_tokens_value = sold_tokens_phase['value_tokens']
+        item.sold_tokens_value = display_minor(
+            sold_tokens_phase['value_tokens'], _invest_currency(db, item.id)
+        )
         item.remaining_tokens = item.num_tokens - item.sold_tokens_phase
 
         # se recuperan los tokens que estan esperando la transferencia
@@ -543,9 +561,11 @@ def _get_invest_data(
         # se recuperan las fases del minteo para sacarlo en la info si no esta puesto como oculto
         item.list_mint_phases = []
         if not data_invest.hide_date_start_round and not data_invest.hide_date_end_round and not data_invest.hide_num_tokens and not data_invest.hide_value_round:
-            item.list_mint_phases = db.query(models_invest.InvestMintPhases).filter(models_invest.InvestMintPhases.invest_id == item.id).all()
+            phases = db.query(models_invest.InvestMintPhases).filter(models_invest.InvestMintPhases.invest_id == item.id).all()
+            item.list_mint_phases = []
+            currency = _invest_currency(db, item.id)
             # se recorren las fases y las inversiones para ver cuantos tokens por fase se han vendido mios
-            for mint_phase in item.list_mint_phases:
+            for mint_phase in phases:
                 q = db.query(func.sum(models_user.UsersInvest.num_tokens).label("num_tokens"), func.sum(models_user.UsersInvest.value).label("value"))
                 q = q.filter(models_user.UsersInvest.invest_id == mint_phase.invest_id)
                 q = q.filter(models_user.UsersInvest.phase == mint_phase.phase)
@@ -553,8 +573,16 @@ def _get_invest_data(
                 q = q.filter(models_user.UsersInvest.other_user_id == None)
                 q = q.filter(models_user.UsersInvest.user_id == user_id)
                 q = q.first()
-                mint_phase.num_tokens_mine = q.num_tokens
-                mint_phase.value_tokens_mine = q.value
+                phase_out = {
+                    key: value for key, value in mint_phase.__dict__.items()
+                    if not key.startswith("_sa_")
+                }
+                phase_out["price_fiat"] = display_minor(
+                    mint_phase.price_fiat, mint_phase.symbol_fiat or "EUR"
+                )
+                phase_out["num_tokens_mine"] = q.num_tokens
+                phase_out["value_tokens_mine"] = display_minor(q.value, currency)
+                item.list_mint_phases.append(phase_out)
 
                 # se pone la fecha final del proyecto con la ultima ronda
                 item.date_end = mint_phase.date_end
@@ -573,6 +601,17 @@ def _get_invest_data(
         item.news = db.query(models_invest.InvestNews).filter(models_invest.InvestNews.invest_id == item.id).all()
         item.questions = db.query(models_invest.InvestQuestions).filter(models_invest.InvestQuestions.invest_id == item.id).all()
         item.team = db.query(models_invest.InvestTeam).filter(models_invest.InvestTeam.invest_id == item.id).all()
+        # Same allowlist as the dedicated list endpoints (task 11.3).
+        for row in item.documents:
+            sanitize_loaded(row, ["description"], max_lengths={"description": 200})
+        for row in item.media:
+            sanitize_loaded(row, ["description"], max_lengths={"description": 200})
+        for row in item.news:
+            sanitize_loaded(row, ["summary"], max_lengths={"summary": 1000})
+        for row in item.questions:
+            sanitize_loaded(row, ["comment"], max_lengths={"comment": 5000})
+        for row in item.team:
+            sanitize_loaded(row, ["description"], max_lengths={"description": 2000})
 
     if get_preference_to_by:
         # cogemos si estamos en venta publica, privada etc
@@ -626,6 +665,18 @@ def _get_invest_data(
         item.entry_fee = None
         item.annual_fee = None
     return item
+
+
+def _invest_currency(db: Session, invest_id: int) -> str:
+    currencies = [
+        row[0]
+        for row in db.query(models_user.UsersInvest.currency)
+        .filter(models_user.UsersInvest.invest_id == invest_id)
+        .distinct()
+        .all()
+        if row[0]
+    ]
+    return currencies[0] if len(currencies) == 1 else "EUR"
 
 
 def _get_num_tokens_in_date(

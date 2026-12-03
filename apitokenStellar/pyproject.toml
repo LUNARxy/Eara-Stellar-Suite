@@ -13,10 +13,17 @@ dependencies = [
     "alembic==1.9.2",
     "bcrypt==4.0.1",
     "cachetools==5.3.1",
+    # AES-256-GCM for the per-file KYC envelope (task 11.5). Already pinned in
+    # the constraint block below through python-jose/passlib, so adding it here
+    # changes no resolved version; it only makes the import explicit.
+    "cryptography==46.0.5",
     "fastapi==0.127.0",
     "fastapi-mail==1.6.1",
     "hvac==2.1.0",
     "Jinja2==3.1.6",
+    # HTML allowlist for CMS content (task 11.3). Already pinned in the
+    # constraint block below; adding it here resolves no new version.
+    "lxml==6.0.2",
     "numpy==2.0.0",
     "pandas==2.2.2",
     "passlib==1.7.4",
@@ -49,6 +56,10 @@ dev = [
     "pytest-xdist==3.8.0",
     "safety==3.7.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.uv]
 # This is an application, not a library: there is nothing to build or install.

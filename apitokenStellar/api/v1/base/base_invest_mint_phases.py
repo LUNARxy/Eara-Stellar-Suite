@@ -9,6 +9,7 @@ from api.v1 import const
 from api.v1.base.base import Object
 from api.v1.deps import _get_db
 from api.v1.models import models_invest
+from api.v1.services.money import display_minor
 
 
 def _get_actual_phase(
@@ -32,12 +33,12 @@ def _get_actual_phase(
         aux.phase = phase.phase
         aux.date_start_round = phase.date_start
         aux.date_end_round = phase.date_end
-        aux.price_token = phase.price_fiat
+        aux.price_token = display_minor(phase.price_fiat, phase.symbol_fiat or "EUR")
         aux.pay_with_eth = phase.pay_with_eth
         aux.price_eth_wey = phase.price_eth_wey
         aux.num_tokens = phase.max_tokens
         aux.num_tokens_min_to_buy = int(phase.num_tokens_min_to_buy)
-        aux.value_round = phase.value_round  # phase.max_tokens * decimal.Decimal(phase.price_fiat)
+        aux.value_round = display_minor(phase.value_round, phase.symbol_fiat or "EUR")
         aux.is_private = phase.is_private
     else:
         aux.phase = None
@@ -124,15 +125,15 @@ def _get_actual_phase_or_next(
         aux.phase = phase.phase
         aux.date_start_round = phase.date_start
         aux.date_end_round = phase.date_end
-        aux.price_token = phase.price_fiat
+        aux.price_token = display_minor(phase.price_fiat, phase.symbol_fiat or "EUR")
         aux.pay_with_eth = phase.pay_with_eth
         aux.price_eth_wey = phase.price_eth_wey
         aux.num_tokens = phase.max_tokens
         aux.num_tokens_min_to_buy = int(phase.num_tokens_min_to_buy)
-        aux.value_round = phase.value_round  # phase.max_tokens * decimal.Decimal(phase.price_fiat)
+        aux.value_round = display_minor(phase.value_round, phase.symbol_fiat or "EUR")
         aux.is_private = phase.is_private
         aux.symbol_fiat = phase.symbol_fiat
-        aux.price_fiat = phase.price_fiat
+        aux.price_fiat = display_minor(phase.price_fiat, phase.symbol_fiat or "EUR")
         aux.fee_percent = phase.fee_percent
     else:
         aux.phase = None
@@ -203,7 +204,7 @@ def _get_invest_phases_for_ids_invest(
         aux.date_end = item.date_end
         aux.date_start = item.date_start
         aux.max_tokens = item.max_tokens
-        aux.price_fiat = item.price_fiat
+        aux.price_fiat = display_minor(item.price_fiat, "EUR")
         list_out.append(aux)
     return list_out
 
@@ -229,6 +230,6 @@ def _get_invest_phases(
         aux.date_end = item.date_end
         aux.date_start = item.date_start
         aux.max_tokens = item.max_tokens
-        aux.price_fiat = item.price_fiat
+        aux.price_fiat = display_minor(item.price_fiat, "EUR")
         list_out.append(aux)
     return list_out

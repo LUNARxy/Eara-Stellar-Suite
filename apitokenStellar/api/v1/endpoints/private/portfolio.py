@@ -1,6 +1,6 @@
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File, Query
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, File, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, or_
 from datetime import datetime
@@ -11,11 +11,15 @@ from api.v1 import roles, const
 from api.v1.base.base import _can_access_roles, Object
 
 from api.v1.base.base_invest import _get_users_invest_buy_tokens_value, _get_users_invest_active_group
+from api.v1.services.currency import currency_for
+from api.v1.services.money import display_minor
 from api.v1.base.base_invest_mint_phases import _get_invest_status_calculated, _get_actual_phase_or_next
 from api.v1.base.base_portfolio import _get_user_invest_all_for_activity, _get_all_portfolio_table, \
     _get_count_type_invest
 from api.v1.deps import _get_db
 from api.v1.base.base_login import _get_user_login, UserCurrentLogin
+from api.v1.base.base_user import _user_exist
+from api.v1.services.access import require_invest_access
 from api.v1.models import models_invest
 
 router = APIRouter()
@@ -41,7 +45,12 @@ def read_list_my_invest_active(
     if current_user.role == roles.ROLE_USER:
         user_id = current_user.id
 
-    return _get_users_invest_active_group(db=db,  user_id=user_id, category_id=category_id, only_invest_ids=current_user.invest_ids)
+    items = _get_users_invest_active_group(db=db,  user_id=user_id, category_id=category_id, only_invest_ids=current_user.invest_ids)
+    for item in items:
+        item.value = display_minor(
+            item.value, currency_for(db, user_id=user_id, invest_id=item.id)
+        )
+    return items
 
 
 @router.get("/portfolio_table")
@@ -83,7 +92,12 @@ def read_activity_list(
 
     if invest_id != 0:
         # si hay inversion traemos solo los datos de compras y no devolvemos todos los valores, sino unos pocos
-        data = _get_user_invest_all_for_activity(db=db,  invest_id=invest_id, skip=skip, limit=limit, only_invest_ids=current_user.invest_ids)
+        #
+        # El `invest_id` solo estrecha el resultado dentro de lo que el llamante
+        # ya puede ver: para un inversor el propietario se fuerza al de la
+        # sesión, así que un invest ajeno no devuelve registros de terceros.
+        owner_id = current_user.id if current_user.role == roles.ROLE_USER else user_id
+        data = _get_user_invest_all_for_activity(db=db, user_id=owner_id, invest_id=invest_id, skip=skip, limit=limit, only_invest_ids=current_user.invest_ids)
         if current_user.role == roles.ROLE_USER:
             # si es para el usuario no traemos que otros usuarios han invertido
             for item in data['list']:
@@ -112,6 +126,41 @@ def read_list_count_type_invest(
     if current_user.role == roles.ROLE_USER:
         user_id = current_user.id
     return _get_count_type_invest(db=db,  user_id=user_id)
+
+
+@router.get("/admin/user/{user_id}")
+def read_admin_user_portfolio(
+        *,
+        request: Request,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+
+        user_id: int,
+        invest_id: int = 0,  # 0 = todos los invests del alcance del administrador
+        page: int = Query(1, ge=1),
+        per_page: int = Query(10, ge=10),
+):
+    """Lectura administrativa del portfolio de un inversor.
+
+    Endpoint separado a propósito: el de inversor fuerza el propietario y no
+    admite `user_id`, mientras que este exige rol administrativo y limita el
+    resultado al alcance persistido del administrador (`admin_invest_scope`).
+    Un `invest_id` fuera del alcance responde 404.
+    """
+    _user_exist(db=db, user_id=user_id)
+    if invest_id != 0:
+        require_invest_access(db, current_user, invest_id, request)
+
+    skip = (page - 1) * per_page
+    return _get_user_invest_all_for_activity(
+        db=db,
+        user_id=user_id,
+        invest_id=invest_id,
+        skip=skip,
+        limit=per_page,
+        only_invest_ids=current_user.invest_ids,
+    )
 
 
 @router.get("/last_invest_collected_by_month", summary="Get last invest with chart data")

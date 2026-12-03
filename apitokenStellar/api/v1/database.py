@@ -13,6 +13,10 @@ engine = create_engine(
 
 @event.listens_for(engine, "connect", insert=True)
 def connect(dbapi_connection, connection_record):
+    # `sql_mode` is MySQL/MariaDB-specific. The test harness runs the same
+    # models on SQLite, which rejects this statement, so apply it only there.
+    if engine.dialect.name not in ("mysql", "mariadb"):
+        return
     cursor = dbapi_connection.cursor()
     cursor.execute("SET sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'")
 

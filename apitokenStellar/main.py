@@ -29,154 +29,183 @@ y lo podemos matar con kill -9 PID
 """
 import json
 import logging
-import re
 import time
-from datetime import datetime
+import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from starlette import status
-from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse
 
 import config
-from api.v1.database import engine
-from api.v1.models import models_invest, models_blockchain, models_user, models_governor
+from api.v1.db_revision import assert_database_is_current
+from api.v1.error_envelope import (
+    GENERIC_MESSAGE,
+    VALIDATION_MESSAGE,
+    error_code_from_detail,
+    error_response,
+    field_name,
+    redact,
+    safe_message,
+    submitted_strings,
+)
 from api.v1.router import api_router
+from api.v1.services.uploads import BodySizeLimitMiddleware
 
-# to create database model
-models_invest.Base.metadata.create_all(bind=engine)
-models_blockchain.Base.metadata.create_all(bind=engine)
-models_user.Base.metadata.create_all(bind=engine)
-models_governor.Base.metadata.create_all(bind=engine)
+# Schema is owned by Alembic migrations (compose job `api-migrate`); importing
+# the app must not create tables, and a stale revision must stop startup.
+assert_database_is_current()
 
 app = FastAPI()
 
-origins = [
-    "http://127.0.0.1:8080",
-    "*"
-]
-
+# Exact per-environment allowlist (task 8.4). No wildcard: credentials are only
+# approved for the origins listed in `CORS_ALLOWED_ORIGINS`, and an empty list
+# means no cross-origin access at all. Methods and headers are the minimum this
+# API and the shared client actually use.
 app.add_middleware(
     CORSMiddleware,
-    # allow_origins=origins,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=list(config.settings.CORS_ALLOWED_ORIGINS),
+    allow_credentials=bool(config.settings.CORS_ALLOWED_ORIGINS),
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID"],
+    expose_headers=["X-Request-ID", "Retry-After"],
+    max_age=600,
 )
 
 app.include_router(api_router)
 
-
-@app.middleware("http")
-async def custom_access_log(request: Request, call_next):
-    start_time = time.time()
-    # Leer el cuerpo de la petición (payload)
-    body = await request.body()
-    # Volver a inyectar el cuerpo para que la app lo pueda leer después
-    async def receive():
-        return {"type": "http.request", "body": body}
-    request._receive = receive
-
-    response = await call_next(request)
-    process_time = (time.time() - start_time) * 1000
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    # Serializar headers y query params
-    headers = dict(request.headers)
-    query_params = dict(request.query_params)
-    
-    # Get user from state if available
-    user = getattr(request.state, "user", None)
-    user_data = user.dict() if user and hasattr(user, "dict") else None
-    
-    # Decode request body
-    request_body = None
-    if body:
-        try:
-            body_str = body.decode("utf-8")
-            request_body = obfuscate_sensitive_data(body_str)
-        except UnicodeDecodeError:
-            request_body = "<binary data>"
-
-    log_payload = {
-        "timestamp": now,
-        "client_host": request.client.host,
-        "method": request.method,
-        "path": request.url.path,
-        "http_version": request.scope["http_version"],
-        "status_code": response.status_code,
-        "process_time_ms": process_time,
-        "headers": headers,
-        "query_params": query_params,
-        "referer": request.headers.get("referer", "-"),
-        "user_agent": request.headers.get("user-agent", "-"),
-        "user": user_data,
-        "request_body": request_body
-    }
-    
-    # Send log to local file in background
-    if response.background:
-        response.background.add_task(create_log_entry, log_payload)
-    else:
-        response.background = BackgroundTask(create_log_entry, log_payload)
-
-    return response
-
-def obfuscate_sensitive_data(body_str: str) -> str:
-    SENSITIVE_KEYS = {'password', 'token', 'access_token', 'refresh_access_token', 'client_secret'}
-    
-    # Try parsing as JSON first
-    try:
-        data = json.loads(body_str)
-        if isinstance(data, dict):
-            for key in SENSITIVE_KEYS:
-                if key in data:
-                    data[key] = "******"
-            return json.dumps(data)
-    except json.JSONDecodeError:
-        pass
-    
-    # Fallback to regex for form data or other strings
-    # Looks for key=value patterns where key is in SENSITIVE_KEYS
-    for key in SENSITIVE_KEYS:
-        # 1. Match key=value (URL encoded)
-        pattern_url = f'({key}=)([^&]*)'
-        body_str = re.sub(pattern_url, r'\1******', body_str, flags=re.IGNORECASE)
-
-        # 2. Match multipart/form-data
-        # Busca: name="password" seguido de saltos de linea, el valor, y el siguiente boundary (o final)
-        # Usamos re.DOTALL para que . coincida con saltos de linea si es necesario, pero aqui queremos capturar el valor
-        # El formato es: name="key"\r\n\r\nvalue\r\n------boundary
-        pattern_multipart = f'(name="{key}"\\s*\\r?\\n\\r?\\n)(.*?)(\\r?\\n------)'
-        body_str = re.sub(pattern_multipart, r'\1******\3', body_str, flags=re.IGNORECASE | re.DOTALL)
-        
-    return body_str
+# Body-size admission (task 11.4). Declared `Content-Length` over the limit is
+# answered with 413 before any `receive()` call, so the multipart parser never
+# buffers the body. It is added after CORS, which puts it inside the access log
+# (so a rejection is still recorded) and outside every route. The proxy enforces
+# the same bound one hop earlier — see docs/uploads.md.
+app.add_middleware(BodySizeLimitMiddleware)
 
 
-logging.getLogger().setLevel(logging.INFO)
-new_format = logging.Formatter('[%(asctime)s] %(levelname)s:%(message)s')
-for handler in logging.root.handlers:
-    handler.setFormatter(new_format)
+REQUEST_LOGGER = logging.getLogger("eara.request")
 
 
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    """Uniform envelope for every deliberate error (task 12.5).
 
-# para que el log de error sea un poco mas detallado
+    `detail` is preserved because the two frontends read
+    `error.response.data.detail`; it carries the same fixed translation key as
+    `message` and never a submitted value.
+    """
+    code = error_code_from_detail(exc.detail)
+    request.state.error_code = code
+    message = safe_message(exc.detail)
+    return error_response(
+        request,
+        status_code=exc.status_code,
+        error_code=code,
+        message=message,
+        detail=message,
+        headers=getattr(exc, "headers", None),
+    )
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    date = f"{datetime.today().year}-{datetime.today().month}-{datetime.today().day} {datetime.today().hour}:{datetime.today().minute}.{datetime.today().second}"
-    exc_str = f'{exc}'.replace('\n', ' ').replace('   ', ' ')
-    print(f"date: {date} -> {request}: {exc_str}")
-    content = {'status_code': 10422, 'message': exc_str, 'data': None}
-    tasks = BackgroundTask(create_log_entry,
-                           data={"date: ": date,
-                                 "content": content, "response": exc.errors(), "request": exc.body}
-                           )
-    return JSONResponse(content=content, status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, background=tasks)
+    """Name the field and reason without replaying the submitted value."""
+    request.state.error_code = "validation_error"
+    submitted = submitted_strings(exc.body)
+    safe_errors = []
+    fields = []
+    for error in exc.errors():
+        submitted.extend(submitted_strings(error.get("input")))
+        reason = redact(str(error.get("msg", "")), submitted)
+        loc = list(error.get("loc", []))
+        safe_errors.append(
+            {"loc": loc, "msg": reason, "type": str(error.get("type", ""))}
+        )
+        fields.append({"field": field_name(loc), "reason": reason})
+    # The legacy `data`/`status_code` keys stay for the current frontends; the
+    # envelope keys are what new clients read.
+    return error_response(
+        request,
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        error_code="validation_error",
+        message=VALIDATION_MESSAGE,
+        fields=fields,
+        extra={"status_code": 10422, "data": safe_errors},
+    )
 
 
-def create_log_entry(data):
-    with open("log.txt", mode="a") as log:
-        log.write(f"{data}\n")
+@app.exception_handler(SQLAlchemyError)
+async def database_exception_handler(request: Request, exc: SQLAlchemyError):
+    """A database failure is a generic 503: no SQL, no parameters, no trace."""
+    request.state.error_code = "database_error"
+    return error_response(
+        request,
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        error_code="database_error",
+        message=GENERIC_MESSAGE,
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Last resort: generic 500 with a correlation id, never the exception.
+
+    The traceback is written by `access_log` (which re-raises into Starlette's
+    server-error middleware); this handler only builds the client response.
+    """
+    request.state.error_code = "internal_error"
+    return error_response(
+        request,
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        error_code="internal_error",
+        message=GENERIC_MESSAGE,
+    )
+
+
+@app.middleware("http")
+async def access_log(request: Request, call_next):
+    """Allowlisted request log: no headers, no query string, no body."""
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+    request.state.request_id = request_id
+    started = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        latency_ms = round((time.perf_counter() - started) * 1000, 2)
+        user = getattr(request.state, "user", None)
+        REQUEST_LOGGER.exception(
+            json.dumps(
+                {
+                    "request_id": request_id,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": 500,
+                    "latency_ms": latency_ms,
+                    "user_id": getattr(user, "id", None) if user else None,
+                    "error_code": "unhandled",
+                },
+                separators=(",", ":"),
+            )
+        )
+        raise
+
+    latency_ms = round((time.perf_counter() - started) * 1000, 2)
+    user = getattr(request.state, "user", None)
+    REQUEST_LOGGER.info(
+        json.dumps(
+            {
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "latency_ms": latency_ms,
+                "user_id": getattr(user, "id", None) if user else None,
+                "error_code": getattr(request.state, "error_code", None),
+            },
+            separators=(",", ":"),
+        )
+    )
+    response.headers["X-Request-ID"] = request_id
+    return response

@@ -1,14 +1,13 @@
-import base64
 from fastapi import HTTPException
 from sqlalchemy import asc, literal_column, func, or_, desc
 from sqlalchemy.orm import Session
-from io import BytesIO
-from typing import Any
+from typing import Any, Optional
 from datetime import datetime
 from starlette import status
-from pdf2image import convert_from_path
 
 from api.v1.base.base import _update, _create, Object
+from api.v1.services import kyc_storage
+from api.v1.services.html_sanitizer import plain_text_loaded, to_plain_text
 
 from api.v1.models import models_user
 
@@ -43,7 +42,8 @@ def _user_exist(
 def _get_user_data_all(
         db: Session,
         
-        user_id: int = 0
+        user_id: int = 0,
+        principal: Optional[Any] = None,
 ):
     """
     Devuelve todos los datos personales de un usuario
@@ -113,27 +113,44 @@ def _get_user_data_all(
     # si el kyc no es valido traemos los dos si ya es valido ya no hace falta
     current_user.list_documents = []
     if current_user.kyc_valid != 1:
-        # estas imagenes estan en la carpeta privada por lo que se pasan en base64
+        # KYC documents are ciphertext on a dedicated volume; they are never
+        # inlined in this payload (task 11.5). Each item carries a short-lived
+        # signed URL instead, and /v1/public/kyc/documents/<id> audits the read.
         db_documents = db.query(models_user.UserDataDocuments).filter(models_user.UserDataDocuments.user_id == current_user.id).all()
 
+        requester_id = getattr(principal, "id", None)
+        requester_role = getattr(principal, "role", None)
         for doc in db_documents:
-            try:
-                file_path = f"private/{doc.file}"
-                if doc.document_type == "pdf":
-                    output_path = "/".join(file_path.split("/")[:-1])
-                    output_file = f'{file_path.split("/")[-1]}.jpg'
-                    image = convert_from_path(file_path, 200, output_folder=output_path, output_file=output_file, fmt="jpg", first_page=1, last_page=1)
-                    buffered = BytesIO()
-                    image[0].save(buffered, format="JPEG")
-                    doc.file = base64.b64encode(buffered.getvalue())
-                else:
-                    with open(file_path, "rb") as image_file:
-                        doc.file = base64.b64encode(image_file.read())
+            item = Object()
+            item.id = doc.id
+            item.user_id = doc.user_id
+            item.file_type = doc.file_type
+            item.document_type = doc.document_type
+            item.file = None
+            item.download_url = None
+            item.download_expires_at = None
 
-            except Exception:
-                pass
+            if requester_id is not None and requester_role in ("ROLE_ADMIN", "ROLE_USER"):
+                signed = kyc_storage.build_download_url(
+                    document_id=doc.id,
+                    owner_user_id=doc.user_id,
+                    requester_user_id=requester_id,
+                    requester_role="admin" if requester_role == "ROLE_ADMIN" else "user",
+                )
+                item.download_url = signed["url"]
+                item.download_expires_at = signed["expires_at"]
 
-        current_user.list_documents = db_documents
+            current_user.list_documents.append(item)
+
+    # KYC rejection reasons and bank rejection reasons are plain text, never
+    # markup. Normalizing here covers rows stored before task 11.3 as well.
+    plain_text_loaded(current_user, ["kyc_no_valid_reason", "kyc_no_valid_reason_EN"], max_lengths={"kyc_no_valid_reason": 1000, "kyc_no_valid_reason_EN": 1000})
+    current_user.bank_kyc_no_valid_reason = to_plain_text(
+        getattr(current_user, "bank_kyc_no_valid_reason", None), max_length=200
+    )
+    current_user.bank_kyc_no_valid_reason_EN = to_plain_text(
+        getattr(current_user, "bank_kyc_no_valid_reason_EN", None), max_length=200
+    )
 
     return current_user
 

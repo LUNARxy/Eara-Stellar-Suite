@@ -4,11 +4,29 @@ from alembic import context
 from sqlalchemy import engine_from_config
 from sqlalchemy import pool
 
-from database import Base
+from api.v1.database import Base
+from config import settings
+
+# Importing the model modules registers their tables on Base.metadata. Without
+# them autogenerate compares against an empty schema.
+from api.v1.models import (  # noqa: F401
+    models_blockchain,
+    models_governor,
+    models_invest,
+    models_security,
+    models_user,
+)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
+
+# The database URL comes from the app settings (config.py), which read the
+# environment and .env. alembic.ini is tracked in git and must not hold
+# credentials. Escape '%' because Config.apply interpolates the value.
+config.set_main_option(
+    "sqlalchemy.url", settings.SQLALCHEMY_DATABASE_URL.replace("%", "%%")
+)
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

@@ -3,11 +3,11 @@ import io
 import json
 import logging
 import secrets
-import shutil
 import tempfile
 import uuid  # Add this import at the top with the other imports
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 from typing import Dict, Any
 
 import pandas as pd
@@ -22,7 +22,11 @@ from starlette import status
 import config
 from api.v1 import roles, const
 from api.v1.base.base import _update, _create, _can_access_roles, Object, _delete
-from api.v1.base.base_files import _save_upload_files_user, _create_file_in_folder
+from api.v1.base.base_files import (
+    _save_upload_files_user,
+    _create_file_in_folder,
+    _stream_and_validate_pdf,
+)
 from api.v1.base.base_login import (
     _get_user_login,
     UserCurrentLogin,
@@ -36,8 +40,12 @@ from api.v1.base.base_user import (
     _get_user_data_all,
     _mark_kyc_to_review,
 )
+from api.v1.services import sessions
+from api.v1.services import rate_limit
+from api.v1.services.html_sanitizer import to_plain_text
 
 from api.v1.deps import _get_db
+from api.v1.services.compliance import approve_wallet_compliance
 from api.v1.emails import emails, emails_admin
 from api.v1.models import models_user, models_invest
 
@@ -66,6 +74,7 @@ def read_user(
         db=db,
         
         user_id=user_id,
+        principal=current_user,
     )
 
 
@@ -235,8 +244,10 @@ def read_user_me_kyc_valid(
         )
         data = {
             "kyc_valid": db_user.kyc_valid,
-            "kyc_no_valid_reason": db_user.kyc_no_valid_reason,
-            "kyc_no_valid_reason_EN": db_user.kyc_no_valid_reason_EN,
+            # KYC text is plain text, never markup (task 11.3). Both frontends
+            # also render it with interpolation, so this is the second layer.
+            "kyc_no_valid_reason": to_plain_text(db_user.kyc_no_valid_reason),
+            "kyc_no_valid_reason_EN": to_plain_text(db_user.kyc_no_valid_reason_EN),
         }
     else:
         data = {"kyc_valid": 1}
@@ -340,24 +351,24 @@ def get_image_from_pdf(
     """
     transforma un pdf en una imagen y se lo devuelve
     """
-    destination = tempfile.NamedTemporaryFile()
-    with open(destination.name, "wb") as buffer:
-        shutil.copyfileobj(proof_bank_pdf.file, buffer)
-
-    output_file = tempfile.TemporaryDirectory()
-    output_path = output_file.name
-    image = convert_from_path(
-        destination.name,
-        200,
-        output_folder=output_path,
-        fmt="jpg",
-        first_page=1,
-        last_page=1,
-    )
-    destination.close()
-    buffered = BytesIO()
-    image[0].save(buffered, format="JPEG")
-    return base64.b64encode(buffered.getvalue())
+    # The upload is bounded before poppler sees it: the same size cap and the
+    # same page/pixel/side/ratio/time bounds every stored PDF goes through
+    # (task 11.4). `shutil.copyfileobj` here was the unbounded path: the body
+    # limit alone does not stop a small PDF that declares an enormous page.
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as destination:
+        _stream_and_validate_pdf(proof_bank_pdf, Path(destination.name))
+        with tempfile.TemporaryDirectory() as output_path:
+            image = convert_from_path(
+                destination.name,
+                200,
+                output_folder=output_path,
+                fmt="jpg",
+                first_page=1,
+                last_page=1,
+            )
+            buffered = BytesIO()
+            image[0].save(buffered, format="JPEG")
+            return base64.b64encode(buffered.getvalue())
 
 
 @router.post("/documents_others/{user_id}")
@@ -366,6 +377,7 @@ def create_invest_documents_others(
     db: Session = Depends(_get_db),
     current_user: UserCurrentLogin = Depends(_get_user_login),
     access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+    _rate_limit: None = Depends(rate_limit.kyc_submission_guard),
     user_id: int,
     file: UploadFile = File(...),
     description: str = Form(None, max_length=200),
@@ -391,7 +403,7 @@ def create_invest_documents_others(
     obj.document_type = "document"
     obj.user_id = user_id
     obj.file = file_name
-    obj.description = description
+    obj.description = to_plain_text(description, max_length=200)
 
     return _create(db=db, obj_in=obj, table="users_documents_others")
 
@@ -541,6 +553,15 @@ def update_user_password(
     try:
         db_user.hashed_password = pwd_context.hash(new_password)
         db_user.change_hashed_password = None
+        # A password change invalidates every token and refresh session that
+        # existed before it (task 8.3).
+        db_user.token_version = int(db_user.token_version or 0) + 1
+        sessions.revoke_user_sessions(
+            db,
+            db_user.id,
+            reason=sessions.PASSWORD_CHANGE,
+            commit=False,
+        )
         db.add(db_user)
         db.commit()
         db.refresh(db_user)
@@ -577,6 +598,13 @@ async def update_is_active(
     obj_in = Object()
     obj_in.id = user_id
     obj_in.is_active = is_active
+    if not is_active:
+        # Access tokens stop working through the version check and open refresh
+        # sessions are revoked, so disabling is immediate (task 8.3).
+        db_user.token_version = int(db_user.token_version or 0) + 1
+        sessions.revoke_user_sessions(
+            db, db_user.id, reason=sessions.ACCOUNT_DISABLED, commit=False
+        )
     _update(db, db_obj=db_user, obj_in=obj_in)
 
     return {"ok": True}
@@ -608,35 +636,25 @@ async def update_kyc_status(
             status_code=status.HTTP_404_NOT_FOUND, detail="server.User not found"
         )
 
+    # Approval is a registry write, not an issuer grant. The platform issuer
+    # signs it; the investor's wallet is never added as a trusted issuer.
+    # A chain failure aborts the approval before the DB flag changes.
+    if type_validate == 1 and db_user.wallet_address and config.COMPLIANT_ID_CONTRACT_ID:
+        approve_wallet_compliance(db, user=db_user)
+
     obj_in = Object()
     obj_in.id = user_id
     obj_in.kyc_valid = type_validate
-    obj_in.kyc_no_valid_reason = kyc_no_valid_reason
-    obj_in.kyc_no_valid_reason_EN = kyc_no_valid_reason_EN
+    # KYC rejection reasons are plain text. Markup typed or pasted into the
+    # administrator's textarea is reduced to its text before it is stored, so no
+    # HTML reaches either frontend (task 11.3).
+    obj_in.kyc_no_valid_reason = to_plain_text(kyc_no_valid_reason, max_length=1000)
+    obj_in.kyc_no_valid_reason_EN = to_plain_text(kyc_no_valid_reason_EN, max_length=1000)
+    # A KYC change invalidates older access tokens (task 8.3). Sessions stay
+    # open on purpose: the next refresh re-reads `kyc_valid` from this row, so
+    # the investor is not logged out by an approval or a rejection.
+    db_user.token_version = int(db_user.token_version or 0) + 1
     _update(db, db_obj=db_user, obj_in=obj_in)
-
-    # Si se aprueba el KYC para EARASTELLAR, registrar la wallet como trusted issuer en el contrato
-    if (type_validate == 1):
-        if db_user.wallet_address and config.COMPLIANT_ID_CONTRACT_ID:
-            try:
-                from blockchain.stellar.stellar_utils import add_trusted_issuer
-                from vault.vault_client import get_vault_client
-
-                # La clave de admin del registro global vive en Vault, separada
-                # de la clave de despliegue: puede suspender usuarios, así que no
-                # debe compartir almacén con la que solo paga fees.
-                add_trusted_issuer(
-                    admin_secret_key=get_vault_client().get_platform_compliance_admin(),
-                    contract_id=config.COMPLIANT_ID_CONTRACT_ID,
-                    issuer_public_key=db_user.wallet_address,
-                )
-                logging.info(
-                    f"Trusted issuer added on-chain for user {user_id} (wallet {db_user.wallet_address})"
-                )
-            except Exception as e:
-                logging.error(
-                    f"Failed to add trusted issuer on-chain for user {user_id}: {e}"
-                )
 
     if type_validate == 1:
         await emails.send_email_kyc_ok(
@@ -696,40 +714,14 @@ async def put_wallet(
     user_id: int = None,
     wallet: str = Form(None),
 ):
-    """
-    Se actualiza la información bancaria del usuario
-    """
-    if current_user.role == roles.ROLE_ADMIN:
-        _user_exist(
-            db=db,
-            user_id=user_id,
-            
-        )
-    elif current_user.role == roles.ROLE_USER:
-        user_id = current_user.id
-
-    if not wallet:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="server.Wallet is required"
-        )
-
-    db_user = _get_user_by_id(
-        db=db,
-        user_id=user_id,
-        
+    """Deprecated: a wallet can only change with a signed challenge."""
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail=(
+            "server.Wallet changes require a signed challenge; "
+            "use /v1/private/wallet/binding"
+        ),
     )
-    if not db_user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="server.User not found"
-        )
-
-    db_user.wallet_address = wallet
-    db.add(db_user)
-
-    db.commit()
-    db.refresh(db_user)
-
-    return {"ok": True}
 
 
 @router.put("/{user_id}")
@@ -873,6 +865,7 @@ def upload_kyc_images(
     access: Any = Depends(
         _can_access_roles(roles_can_access=[roles.ROLE_ADMIN, roles.ROLE_USER])
     ),
+    _rate_limit: None = Depends(rate_limit.kyc_submission_guard),
     user_id: int = 0,
     files: str = Form(...),  # 📌 Recibir como string porque viene en FormData
 ):

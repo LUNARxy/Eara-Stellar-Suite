@@ -13,6 +13,8 @@ from api.v1.base.base import _can_access_roles
 from api.v1.deps import _get_db
 from api.v1.base.base_login import _get_user_login, UserCurrentLogin
 from api.v1.models import models_invest, models_user
+from api.v1.services.currency import currency_for as _currency_for
+from api.v1.services.money import display_minor
 
 router = APIRouter()
 
@@ -329,6 +331,11 @@ def _get_list_balance_invest_profits(
         list_final_values_total.append({"date_created": date_end, "value": value})
         value = _profits_value(db=db, category_id=category_id, invest_id=invest_id, user_id=user_id, date_end=date_end, only_invest_ids=only_invest_ids)
         list_profits_total.append({"date_created": date_end, "value": value})
+    currency = _currency_for(db, user_id if user_id != -1 else 0, invest_id if invest_id != -1 else 0)
+    for collection in (list_balance_total, list_final_values_total, list_profits_total):
+        for point in collection:
+            point["value"] = display_minor(point["value"], currency)
+
     return {
         'list_balance': list_balance_total,
         'list_final_values': list_final_values_total,
@@ -381,7 +388,12 @@ def data_percentage_value(
     else:
         percentage = 0
 
-    return {'value': item_last, 'percentage': percentage}
+    return {
+        'value': display_minor(
+            item_last, _currency_for(db, user_id if user_id != -1 else 0, invest_id if invest_id != -1 else 0)
+        ),
+        'percentage': percentage,
+    }
 
 
 @router.get("/data_value_list")

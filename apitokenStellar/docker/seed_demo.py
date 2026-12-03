@@ -17,8 +17,8 @@ missing. Run with `python -m docker.seed_demo`.
 import sys
 from datetime import datetime, timedelta, timezone
 
-from api.v1.database import SessionLocal, engine
-from api.v1.models import models_blockchain, models_governor, models_invest, models_user
+from api.v1.database import SessionLocal
+from api.v1.models import models_invest
 from stellar_sdk import Keypair as StellarKeypair
 
 DEPLOYED = 2
@@ -47,9 +47,6 @@ DEMO_INVESTS = [
 
 
 def main() -> int:
-    for module in (models_invest, models_blockchain, models_user, models_governor):
-        module.Base.metadata.create_all(bind=engine)
-
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     db = SessionLocal()
     created = 0

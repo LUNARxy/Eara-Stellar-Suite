@@ -33,8 +33,8 @@ import sys
 from sqlalchemy import text
 from stellar_sdk import Keypair as StellarKeypair
 
-from api.v1.database import SessionLocal, engine
-from api.v1.models import models_blockchain, models_governor, models_invest, models_user
+from api.v1.database import SessionLocal
+from api.v1.models import models_invest
 from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
 
 
@@ -76,9 +76,6 @@ def _provision(label: str, getter, setter, value: str) -> None:
 
 
 def main() -> int:
-    for module in (models_invest, models_blockchain, models_user, models_governor):
-        module.Base.metadata.create_all(bind=engine)
-
     client = get_vault_client()
 
     # ─── Platform keys ────────────────────────────────────────────────────────

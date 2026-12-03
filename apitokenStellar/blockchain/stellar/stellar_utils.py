@@ -17,11 +17,17 @@ from stellar_sdk import (
     SorobanServer,
     TransactionBuilder,
 )
+from stellar_sdk.client.requests_client import RequestsClient
 from stellar_sdk.exceptions import NotFoundError
 from stellar_sdk.soroban_rpc import GetTransactionStatus
 from stellar_sdk.xdr import ContractEventType
 
-from config import STELLAR_HORIZON_URL, STELLAR_RPC_URL, STELLAR_NETWORK_PASSPHRASE
+from config import (
+    STELLAR_HORIZON_URL,
+    STELLAR_NATIVE_SAC_CONTRACT_ID,
+    STELLAR_NETWORK_PASSPHRASE,
+    STELLAR_RPC_URL,
+)
 
 # Reserva mínima por entrada de la ledger. Es 0.5 XLM desde el protocolo 12 y no
 # es configurable por red, así que se fija aquí en vez de leerla de cada cuenta.
@@ -41,6 +47,37 @@ def _get_horizon_server() -> Server:
 def _get_soroban_server() -> SorobanServer:
     """Retorna un cliente RPC Soroban para la red configurada."""
     return SorobanServer(STELLAR_RPC_URL)
+
+
+class TransactionLookupError(RuntimeError):
+    """The transaction could not be read from the RPC.
+
+    Distinguishes "could not check" from "checked and not found": callers keep
+    the order pending and retry, and never credit on this path.
+    """
+
+
+def fetch_transaction_response(
+    tx_hash: str, *, timeout_seconds: float = 5.0
+) -> Any:
+    """Read one transaction with a short, per-attempt timeout.
+
+    The confirmation worker must not hold a request open while the RPC hangs,
+    so retries are disabled at the client and the caller bounds the number of
+    attempts. Raises `TransactionLookupError` on any RPC failure.
+    """
+    client = RequestsClient(
+        pool_size=1,
+        num_retries=0,
+        request_timeout=int(timeout_seconds),
+        post_timeout=float(timeout_seconds),
+    )
+    try:
+        server = SorobanServer(STELLAR_RPC_URL, client=client)
+        return server.get_transaction(tx_hash)
+    except Exception as exc:
+        logging.warning("Could not read transaction %s: %s", tx_hash, exc)
+        raise TransactionLookupError("transaction lookup failed") from exc
 
 
 # ============================================================================
@@ -74,9 +111,9 @@ def resolve_payment_token_address(token_address: Any) -> str:
     if raw.lower() != NATIVE_ASSET_MARKER:
         return raw
 
-    from stellar_sdk import Asset
-
-    return Asset.native().contract_id(STELLAR_NETWORK_PASSPHRASE)
+    # Derived once at startup from the single network selector, so this path
+    # and the signed preimage can never disagree about which chain they are on.
+    return STELLAR_NATIVE_SAC_CONTRACT_ID
 
 
 # ============================================================================
@@ -550,6 +587,103 @@ def get_user_nonce(caller_public_key: str, contract_id: str) -> int:
         return 0
 
 
+class NonceUnavailableError(RuntimeError):
+    """The on-chain nonce could not be read or parsed.
+
+    The signed-mint path must fail closed on this: signing with a guessed nonce
+    (the v1 `get_user_nonce` returned 0 on any failure) produces a signature
+    the contract rejects, or worse, one that replays. Callers turn this into a
+    `503` and issue no signature.
+    """
+
+
+def get_user_nonce_strict(caller_public_key: str, contract_id: str) -> int:
+    """Read the caller's on-chain nonce, raising instead of guessing.
+
+    Unlike `get_user_nonce`, a failed simulation, a missing result and an
+    unparseable SCVal all raise `NonceUnavailableError`. There is no fallback
+    value: a wrong nonce is indistinguishable from a forgery attempt.
+
+    Raises:
+        NonceUnavailableError: RPC/simulation failure, no result, or the result
+            is not a `u64`.
+    """
+    from stellar_sdk import scval
+    from stellar_sdk.xdr import SCVal
+
+    try:
+        xdr_str = simulate_soroban_call(
+            caller_public_key=caller_public_key,
+            contract_id=contract_id,
+            function_name="get_nonce",
+            args=[scval.to_address(caller_public_key)],
+        )
+    except Exception as exc:
+        raise NonceUnavailableError("nonce simulation failed") from exc
+
+    if xdr_str is None:
+        raise NonceUnavailableError("contract returned no nonce")
+
+    try:
+        sc_val = SCVal.from_xdr(xdr_str)
+        if sc_val.u64 is None:
+            raise ValueError("SCVal is not u64")
+        return int(sc_val.u64.uint64)
+    except Exception as exc:
+        logging.error("Unparseable nonce SCVal from %s: %s", contract_id, xdr_str)
+        raise NonceUnavailableError("unparseable nonce") from exc
+
+
+class BalanceUnavailableError(RuntimeError):
+    """The on-chain token balance could not be read or parsed.
+
+    Reconciliation must never treat "could not check" as "covered": callers
+    record an `unavailable` report and block new custodial positions until a
+    later run succeeds.
+    """
+
+
+def get_token_balance_strict(
+    account_public_key: str, contract_id: str
+) -> int:
+    """Read a LunarXY token balance for an account, raising instead of guessing.
+
+    Read-only simulation: no transaction and no fee. Any simulation failure, a
+    missing result, a non-i128 result or a negative value raises
+    `BalanceUnavailableError`.
+
+    Raises:
+        BalanceUnavailableError: RPC/simulation failure or unparseable result.
+    """
+    from stellar_sdk import scval
+    from stellar_sdk.xdr import SCVal
+
+    try:
+        xdr_str = simulate_soroban_call(
+            caller_public_key=account_public_key,
+            contract_id=contract_id,
+            function_name="balance",
+            args=[scval.to_address(account_public_key)],
+        )
+    except Exception as exc:
+        raise BalanceUnavailableError("balance simulation failed") from exc
+
+    if xdr_str is None:
+        raise BalanceUnavailableError("contract returned no balance")
+
+    try:
+        sc_val = SCVal.from_xdr(xdr_str)
+        if sc_val.i128 is None:
+            raise ValueError("SCVal is not i128")
+        value = sc_val.i128.hi.int64 * (2**64) + sc_val.i128.lo.uint64
+        if value < 0:
+            raise ValueError("negative balance")
+        return int(value)
+    except Exception as exc:
+        logging.error("Unparseable balance SCVal from %s: %s", contract_id, xdr_str)
+        raise BalanceUnavailableError("unparseable balance") from exc
+
+
 def simulate_soroban_call(
     caller_public_key: str,
     contract_id: str,
@@ -837,6 +971,130 @@ def add_trusted_issuer(
         )
 
 
+def remove_trusted_issuer(
+    admin_secret_key: str,
+    contract_id: str,
+    issuer_public_key: str,
+    wait: bool = True,
+    timeout: int = 300,
+) -> Dict[str, Any]:
+    """Revoke a trusted-issuer grant. Only the contract admin can call it.
+
+    Signature: `remove_trusted_issuer(env, admin: Address, issuer: Address)`.
+    Idempotent at the job level: removing an already-removed issuer is reported
+    by the contract as an error, so callers check `get_trusted_issuers` first.
+    """
+    from stellar_sdk import scval
+
+    if not admin_secret_key:
+        raise ValueError("server.La clave secreta del admin no puede estar vacia")
+    if not issuer_public_key or not issuer_public_key.startswith("G"):
+        raise ValueError(
+            f"server.Clave publica del issuer invalida: '{issuer_public_key}'"
+        )
+
+    admin_keypair = Keypair.from_secret(admin_secret_key)
+    args = [
+        scval.to_address(admin_keypair.public_key),
+        scval.to_address(issuer_public_key),
+    ]
+    logging.info(
+        "remove_trusted_issuer: issuer=%s admin=%s",
+        issuer_public_key,
+        admin_keypair.public_key,
+    )
+    if wait:
+        return invoke_and_wait(
+            secret_key=admin_secret_key,
+            contract_id=contract_id,
+            function_name="remove_trusted_issuer",
+            args=args,
+            timeout=timeout,
+        )
+    return invoke_soroban_contract(
+        secret_key=admin_secret_key,
+        contract_id=contract_id,
+        function_name="remove_trusted_issuer",
+        args=args,
+    )
+
+
+def get_trusted_issuers(caller_public_key: str, contract_id: str) -> List[str]:
+    """Read the on-chain trusted-issuer set as StrKey addresses."""
+    from stellar_sdk import Address, scval
+    from stellar_sdk.xdr import SCVal
+
+    xdr_str = simulate_soroban_call(
+        caller_public_key=caller_public_key,
+        contract_id=contract_id,
+        function_name="get_trusted_issuers",
+        args=[],
+    )
+    if xdr_str is None:
+        return []
+    sc_val = SCVal.from_xdr(xdr_str)
+    if sc_val.vec is None:
+        raise ValueError("get_trusted_issuers did not return a vector")
+    return [
+        Address.from_xdr_sc_val(item).address
+        for item in sc_val.vec.sc_vec
+    ]
+
+
+_COMPLIANCE_STATUS_NAMES = ("Unverified", "Verified", "Suspended", "Revoked")
+
+
+def get_compliance_record(
+    caller_public_key: str,
+    contract_id: str,
+    user_public_key: str,
+) -> Optional[Dict[str, Any]]:
+    """Read a user's compliance record, or `None` when it does not exist.
+
+    Returns `{status, level, expires_at, country_code}`. Any RPC/simulation
+    failure other than "user not found" is raised: the maintenance job must not
+    treat an unreadable registry as an empty one.
+    """
+    from stellar_sdk import scval
+    from stellar_sdk.xdr import SCVal
+
+    try:
+        xdr_str = simulate_soroban_call(
+            caller_public_key=caller_public_key,
+            contract_id=contract_id,
+            function_name="get_compliance",
+            args=[scval.to_address(user_public_key)],
+        )
+    except Exception as exc:
+        text = str(exc).lower()
+        if "usernotfound" in text or "user not found" in text:
+            return None
+        raise
+
+    if xdr_str is None:
+        return None
+    sc_val = SCVal.from_xdr(xdr_str)
+    if sc_val.map is None:
+        raise ValueError("get_compliance did not return a map")
+
+    values = {}
+    for entry in sc_val.map.sc_map:
+        if entry.key.sym is None:
+            continue
+        values[entry.key.sym.sc_symbol.decode()] = entry.val
+
+    try:
+        status_index = int(values["status"].u32.uint32)
+        return {
+            "status": _COMPLIANCE_STATUS_NAMES[status_index],
+            "level": int(values["level"].u32.uint32),
+            "expires_at": int(values["expires_at"].u64.uint64),
+            "country_code": values["country_code"].sym.sc_symbol.decode(),
+        }
+    except Exception as exc:
+        raise ValueError("unparseable compliance record") from exc
+
+
 def is_compliant(
     user_public_key: str,
     contract_id: str,
@@ -888,3 +1146,45 @@ def is_compliant(
     except Exception:
         logging.warning(f"No se pudo extraer bool del XDR is_compliant: {xdr_str}")
         return False
+
+
+def check_compliance_with_country(
+    user_public_key: str,
+    contract_id: str,
+    min_level: int = 1,
+) -> bool:
+    """Combined on-chain check: compliant *and* the record's country allows it.
+
+    Invokes `check_compliance_with_country(user, min_level)` on CompliantId,
+    which returns True only when the record is Verified, meets `min_level`, has
+    not expired, and the record's country is not on the registry's restricted
+    list.
+
+    Read-only simulation: no transaction, no fee. Any failure — simulation
+    error, missing result, unparseable XDR — raises, so the signing path can
+    fail closed with a `503` instead of treating "could not check" as "denied"
+    or, worse, "allowed".
+
+    Raises:
+        Exception: If the simulation fails or the result cannot be parsed.
+    """
+    from stellar_sdk import scval
+    from stellar_sdk.xdr import SCVal
+
+    xdr_str = simulate_soroban_call(
+        caller_public_key=user_public_key,
+        contract_id=contract_id,
+        function_name="check_compliance_with_country",
+        args=[
+            scval.to_address(user_public_key),
+            scval.to_uint32(min_level),
+        ],
+    )
+
+    if xdr_str is None:
+        raise ValueError("check_compliance_with_country returned no result")
+
+    sc_val = SCVal.from_xdr(xdr_str)
+    if sc_val.b is None:
+        raise ValueError("check_compliance_with_country did not return a bool")
+    return bool(sc_val.b)

@@ -1,0 +1,320 @@
+"""Signed wallet binding tests (OpenSpec 6.4/6.5)."""
+
+import calendar
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy.exc import IntegrityError
+from stellar_sdk import Keypair
+
+from api.v1 import roles
+from api.v1.base.base_login import _create_access_token
+from api.v1.database import SessionLocal
+from api.v1.models import models_security, models_user
+from api.v1.services import wallet_identity
+from api.v1.services.wallet_identity import bind_wallet, canonical_message, create_challenge
+
+
+def _now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _auth(user_id, email="bind@example.com"):
+    token = _create_access_token(
+        {
+            "id": str(user_id),
+            "role": roles.ROLE_USER,
+            "email": email,
+            "name": "Investor",
+            "kyc_valid": 1,
+            "language": "es",
+        },
+        timedelta(minutes=10),
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def seeded(migrated_database):
+    session = SessionLocal()
+    suffix = uuid.uuid4().hex
+    users = [
+        models_user.User(
+            email=f"bind-{suffix}-{i}@example.com",
+            hashed_password="not-a-real-hash",
+            is_active=True,
+            is_promoter=False,
+            kyc_valid=0,
+            token_version=0,
+        )
+        for i in range(2)
+    ]
+    session.add_all(users)
+    session.commit()
+    ids = {"users": [u.id for u in users], "emails": [u.email for u in users]}
+    session.close()
+    yield ids
+
+    cleanup = SessionLocal()
+    for uid in ids["users"]:
+        cleanup.query(models_security.WalletBindingChallenge).filter(
+            models_security.WalletBindingChallenge.user_id == uid
+        ).delete(synchronize_session=False)
+        cleanup.query(models_security.WalletBindingHistory).filter(
+            models_security.WalletBindingHistory.user_id == uid
+        ).delete(synchronize_session=False)
+        cleanup.query(models_security.WalletBinding).filter(
+            models_security.WalletBinding.user_id == uid
+        ).delete(synchronize_session=False)
+        cleanup.query(models_security.UserSession).filter(
+            models_security.UserSession.user_id == uid
+        ).delete(synchronize_session=False)
+    cleanup.query(models_user.User).filter(
+        models_user.User.id.in_(ids["users"])
+    ).delete(synchronize_session=False)
+    cleanup.commit()
+    cleanup.close()
+
+
+def _sign(keypair, message: str) -> str:
+    return keypair.sign(message.encode("utf-8")).hex()
+
+
+def _bind(db, user, wallet_kp):
+    challenge = create_challenge(db, user=user, wallet=wallet_kp.public_key)
+    return bind_wallet(
+        db,
+        user=user,
+        wallet=challenge["wallet"],
+        nonce=challenge["nonce"],
+        issued_at=challenge["issued_at"],
+        expires_at=challenge["expires_at"],
+        signature=_sign(wallet_kp, challenge["message"]),
+    )
+
+
+def test_valid_signature_binds_wallet(seeded):
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    kp = Keypair.random()
+    result = _bind(db, user, kp)
+
+    assert result["wallet"] == kp.public_key
+    binding = (
+        db.query(models_security.WalletBinding)
+        .filter(models_security.WalletBinding.user_id == user.id)
+        .one()
+    )
+    assert binding.wallet_address == kp.public_key
+    assert user.wallet_address == kp.public_key
+    assert user.kyc_valid == 0
+    assert user.token_version == 1
+    db.close()
+
+
+def test_signature_from_another_key_is_refused(seeded):
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    claimed = Keypair.random()
+    attacker = Keypair.random()
+    challenge = create_challenge(db, user=user, wallet=claimed.public_key)
+
+    with pytest.raises(Exception) as exc:
+        bind_wallet(
+            db,
+            user=user,
+            wallet=claimed.public_key,
+            nonce=challenge["nonce"],
+            issued_at=challenge["issued_at"],
+            expires_at=challenge["expires_at"],
+            signature=_sign(attacker, challenge["message"]),
+        )
+    assert getattr(exc.value, "status_code", None) == 401
+    assert (
+        db.query(models_security.WalletBinding)
+        .filter(models_security.WalletBinding.user_id == user.id)
+        .count()
+        == 0
+    )
+    db.close()
+
+
+def test_expired_challenge_is_refused(seeded):
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    kp = Keypair.random()
+    challenge = create_challenge(db, user=user, wallet=kp.public_key)
+
+    row = (
+        db.query(models_security.WalletBindingChallenge)
+        .filter(models_security.WalletBindingChallenge.nonce == challenge["nonce"])
+        .one()
+    )
+    past = _now() - timedelta(minutes=5)
+    issued_ts = calendar.timegm(past.utctimetuple())
+    expires_ts = calendar.timegm((past + timedelta(minutes=1)).utctimetuple())
+    row.issued_at = past
+    row.expires_at = past + timedelta(minutes=1)
+    db.commit()
+
+    message = canonical_message(
+        wallet_identity.WALLET_BINDING_DOMAIN,
+        user.id,
+        kp.public_key,
+        challenge["nonce"],
+        issued_ts,
+        expires_ts,
+    ).decode()
+    with pytest.raises(Exception) as exc:
+        bind_wallet(
+            db,
+            user=user,
+            wallet=kp.public_key,
+            nonce=challenge["nonce"],
+            issued_at=issued_ts,
+            expires_at=expires_ts,
+            signature=_sign(kp, message),
+        )
+    assert getattr(exc.value, "status_code", None) == 409
+    db.close()
+
+
+def test_challenge_is_single_use(seeded):
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    kp = Keypair.random()
+    challenge = create_challenge(db, user=user, wallet=kp.public_key)
+    signature = _sign(kp, challenge["message"])
+    params = dict(
+        wallet=kp.public_key,
+        nonce=challenge["nonce"],
+        issued_at=challenge["issued_at"],
+        expires_at=challenge["expires_at"],
+        signature=signature,
+    )
+    bind_wallet(db, user=user, **params)
+    with pytest.raises(Exception) as exc:
+        bind_wallet(db, user=user, **params)
+    assert getattr(exc.value, "status_code", None) == 409
+    db.close()
+
+
+def test_rebinding_is_audited_and_resets_kyc(seeded):
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    old = Keypair.random()
+    _bind(db, user, old)
+
+    user.kyc_valid = 1
+    session_row = models_security.UserSession(
+        id=str(uuid.uuid4()),
+        user_id=user.id,
+        token_family=str(uuid.uuid4()),
+        refresh_token_hash=uuid.uuid4().hex + uuid.uuid4().hex,
+        csrf_token_hash=uuid.uuid4().hex,
+        expires_at=_now() + timedelta(days=1),
+    )
+    db.add(session_row)
+    db.commit()
+    token_version = user.token_version
+
+    new = Keypair.random()
+    result = _bind(db, user, new)
+
+    assert result["rebound"] is True
+    assert user.wallet_address == new.public_key
+    assert user.kyc_valid == 0
+    assert user.token_version == token_version + 1
+    assert (
+        db.query(models_security.WalletBinding)
+        .filter(models_security.WalletBinding.user_id == user.id)
+        .count()
+        == 1
+    )
+    history = (
+        db.query(models_security.WalletBindingHistory)
+        .filter(models_security.WalletBindingHistory.user_id == user.id)
+        .one()
+    )
+    assert history.wallet_address == old.public_key
+    assert history.reason == "wallet_rebind"
+    db.refresh(session_row)
+    assert session_row.is_revoked is True
+    assert session_row.revoked_reason == "wallet_rebind"
+    db.close()
+
+
+def test_two_active_wallets_are_impossible(seeded):
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    _bind(db, user, Keypair.random())
+
+    db.add(
+        models_security.WalletBinding(
+            user_id=user.id,
+            wallet_address=Keypair.random().public_key,
+            network="testnet",
+            bound_at=_now(),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+    db.close()
+
+
+def test_wallet_bound_to_another_account_is_refused(seeded):
+    db = SessionLocal()
+    owner = db.get(models_user.User, seeded["users"][1])
+    kp = Keypair.random()
+    _bind(db, owner, kp)
+
+    other = db.get(models_user.User, seeded["users"][0])
+    with pytest.raises(Exception) as exc:
+        create_challenge(db, user=other, wallet=kp.public_key)
+    assert getattr(exc.value, "status_code", None) == 409
+    db.close()
+
+
+def test_endpoints_issue_and_accept_the_challenge(seeded, client):
+    db = SessionLocal()
+    user_id = seeded["users"][0]
+    db.close()
+    kp = Keypair.random()
+    headers = _auth(user_id, seeded["emails"][0])
+
+    challenge = client.post(
+        "/v1/private/wallet/binding/challenge",
+        json={"wallet": kp.public_key},
+        headers=headers,
+    )
+    assert challenge.status_code == 200, challenge.text
+    payload = challenge.json()
+    assert payload["domain"] == wallet_identity.WALLET_BINDING_DOMAIN
+    assert payload["user_id"] == user_id
+    assert payload["wallet"] == kp.public_key
+    assert len(payload["nonce"]) == 64
+
+    response = client.post(
+        "/v1/private/wallet/binding",
+        json={
+            "wallet": payload["wallet"],
+            "nonce": payload["nonce"],
+            "issued_at": payload["issued_at"],
+            "expires_at": payload["expires_at"],
+            "signature": _sign(kp, payload["message"]),
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["wallet"] == kp.public_key
+
+
+def test_direct_wallet_update_is_gone(seeded, client):
+    response = client.put(
+        f"/v1/private/users/wallet/{seeded['users'][0]}",
+        data={"wallet": Keypair.random().public_key},
+        headers=_auth(seeded["users"][0], seeded["emails"][0]),
+    )
+    assert response.status_code == 410

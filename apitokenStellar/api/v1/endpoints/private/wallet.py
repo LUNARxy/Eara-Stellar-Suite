@@ -1,10 +1,13 @@
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import asc, func, or_, desc
 from starlette import status
 from datetime import datetime
+from decimal import Decimal
 
 
 from api.v1 import roles, const
@@ -15,10 +18,68 @@ from api.v1.base.base_user import _get_user_by_id
 from api.v1.base.base_wallet import _get_wallet_value
 from api.v1.emails import emails
 from api.v1.models import models_user, models_invest
+from api.v1.services.idempotency import run_idempotent
+from api.v1.services.money import display_minor, to_minor_http
+from api.v1.services.wallet_ledger import debit
+from api.v1.services.wallet_identity import bind_wallet, create_challenge
 
 from api.v1.deps import _get_db
 
 router = APIRouter()
+
+
+class WalletChallengeRequest(BaseModel):
+    wallet: str
+
+
+class WalletBindRequest(BaseModel):
+    wallet: str
+    nonce: str
+    issued_at: int
+    expires_at: int
+    signature: str
+
+
+@router.post("/binding/challenge")
+def wallet_binding_challenge(
+        payload: WalletChallengeRequest,
+        *,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_USER])),
+):
+    """Issue a single-use challenge to sign with the wallet being bound."""
+    db_user = _get_user_by_id(db=db, user_id=current_user.id)
+    if not db_user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="server.User not found"
+        )
+    return create_challenge(db, user=db_user, wallet=payload.wallet)
+
+
+@router.post("/binding")
+def wallet_binding(
+        payload: WalletBindRequest,
+        *,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_USER])),
+):
+    """Verify the signed challenge and bind/rebind the wallet."""
+    db_user = _get_user_by_id(db=db, user_id=current_user.id)
+    if not db_user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="server.User not found"
+        )
+    return bind_wallet(
+        db,
+        user=db_user,
+        wallet=payload.wallet,
+        nonce=payload.nonce,
+        issued_at=payload.issued_at,
+        expires_at=payload.expires_at,
+        signature=payload.signature,
+    )
 
 
 #########################################################################################################
@@ -34,7 +95,7 @@ def read_wallet_total_balance_user(
     """
     se recuperan el balance total de mi wallet, mi wallet está en la tabla users_invest recuperando los estados
     """
-    return _get_wallet_value(db=db, user_id=current_user.id)
+    return display_minor(_get_wallet_value(db=db, user_id=current_user.id), "EUR")
 
 
 @router.get("/wallet_data_all_users")
@@ -86,7 +147,7 @@ def read_wallet_data_all_users(
             aux.id = item.UsersInvest.id
             aux.user_id = item.UsersInvest.user_id
             aux.user_email = item.User.email
-            aux.value = item.UsersInvest.value
+            aux.value = display_minor(item.UsersInvest.value, item.UsersInvest.currency)
             aux.iban = item.UsersInvest.iban
             aux.type = item.UsersInvest.type
             aux.buy_subtype = item.UsersInvest.buy_subtype
@@ -130,7 +191,7 @@ def read_wallet_data_user(
     for item in list_invest:
         aux = Object()
         aux.id = item.UsersInvest.id
-        aux.value = item.UsersInvest.value
+        aux.value = display_minor(item.UsersInvest.value, item.UsersInvest.currency)
         aux.parent_id = item.UsersInvest.parent_id
         aux.type = item.UsersInvest.type
         aux.iban = item.UsersInvest.iban
@@ -154,40 +215,48 @@ async def save_wallet_refund(
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_USER])),
 
-        value_to_refund: float
+        value_to_refund: Decimal,
+        idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """
     El usuario pide una devolucion de dinero de su wallet y se apunta como reclamado para que desde el admin se haga
     """
 
-    # se recupera el dato de la cuenta bancaria
-    # user_bank = db.query(models_user.UserBankAccount).filter(models_user.UserBankAccount.user_id == current_user.id).first()
-    # if not user_bank:
-        # raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.No se han encontrado datos bancarios")
+    amount_minor = to_minor_http(value_to_refund, "EUR")
 
-    # se mira si nos estamos pasando del maximo que tiene en wallet
-    my_wallet_value = _get_wallet_value(db=db, user_id=current_user.id)
-    # print(f'my_wallet_value {my_wallet_value} value_to_refund {value_to_refund}')
+    def command():
+        # El débito condicional es el que decide: nunca un read-then-write.
+        debit(db, current_user.id, amount_minor)
 
-    if my_wallet_value < value_to_refund:
-        raise HTTPException(status_code=status.HTTP_406_NOT_ACCEPTABLE, detail="server.No se puede retirar más dinero del que hay en la wallet")
+        user_tokens_refund = models_user.UsersInvest(
+            user_id=current_user.id,
+            num_tokens=0,
+            price_token=0,
+            value=amount_minor,
+            currency="EUR",
+            date_created=datetime.now(),
+            type=const.USERS_INVEST_TYPE_DEPOSIT_CLAIM,
+        )
+        db.add(user_tokens_refund)
+        db.commit()
+        db.refresh(user_tokens_refund)
+        return 200, {"ok": True, "user_invest_id": user_tokens_refund.id}
 
-    user_tokens_refund = models_user.UsersInvest(
-        
-        user_id=current_user.id,
-        num_tokens=value_to_refund,
-        price_token=1,
-        value=value_to_refund,
-        date_created=datetime.now(),
-        type=const.USERS_INVEST_TYPE_DEPOSIT_CLAIM,
+    key = idempotency_key or (
+        f"wallet-claim:{current_user.id}:{value_to_refund}:{datetime.now().date().isoformat()}"
     )
-    db.add(user_tokens_refund)
-    db.commit()
+    status_code, body, executed = run_idempotent(
+        db,
+        key=key,
+        command="wallet_refund",
+        payload={"user_id": int(current_user.id), "amount": str(value_to_refund)},
+        fn=command,
+    )
 
-    # se manda email
-    await emails.send_email_profit_claim(current_user.language, current_user.email, str(value_to_refund))
+    if executed:
+        await emails.send_email_profit_claim(current_user.language, current_user.email, str(value_to_refund))
 
-    return {"ok": True}
+    return JSONResponse(status_code=status_code, content=body)
 
 
 @router.post("/wallet_validate_claim/{user_invest_id}/{user_id}")
@@ -198,58 +267,65 @@ async def save_wallet_validate_claim(
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
 
         user_invest_id: int,
-        user_id: int
+        user_id: int,
+        idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     # se valida por parte del administrador que hemos devuelto el dinero reclamado de la wallet
 
-    # se valida que el usuario sea de esta marca blanca
-    db_user = _get_user_by_id(db=db, user_id=user_id)
-    if not db_user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.User not found")
+    def command():
+        # se valida que el usuario sea de esta marca blanca
+        db_user = _get_user_by_id(db=db, user_id=user_id)
+        if not db_user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.User not found")
 
-    # recuperamos mediante el id el valor a devolver
-    q = db.query(models_user.UsersInvest.value)
-    q = q.filter(models_user.UsersInvest.id == user_invest_id)
-    q = q.filter(models_user.UsersInvest.user_id == user_id)
-    user_invest = q.first()
-    if not user_invest:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Unexpected error")
+        # recuperamos mediante el id el valor a devolver
+        q = db.query(models_user.UsersInvest.value, models_user.UsersInvest.currency)
+        q = q.filter(models_user.UsersInvest.id == user_invest_id)
+        q = q.filter(models_user.UsersInvest.user_id == user_id)
+        user_invest = q.first()
+        if not user_invest:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Unexpected error")
 
-    # comprobamos que no se haya validado ya esta transacion con otra
-    q = db.query(models_user.UsersInvest.id)
-    q = q.filter(models_user.UsersInvest.parent_id == user_invest_id)
-    q = q.filter(models_user.UsersInvest.user_id == user_id)
-    user_invest_verified = q.first()
-    if user_invest_verified:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.La transacción ya ha sido validada")
+        # comprobamos que no se haya validado ya esta transacion con otra
+        q = db.query(models_user.UsersInvest.id)
+        q = q.filter(models_user.UsersInvest.parent_id == user_invest_id)
+        q = q.filter(models_user.UsersInvest.user_id == user_id)
+        user_invest_verified = q.first()
+        if user_invest_verified:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.La transacción ya ha sido validada")
 
-    value_to_refund = user_invest.value
-    my_wallet_value = _get_wallet_value(db=db, user_id=user_id, with_claim=False)
-    # print(f'my_wallet_value {my_wallet_value} value_to_refund {value_to_refund}')
+        value_to_refund = user_invest.value
 
-    if my_wallet_value < value_to_refund:
-        raise HTTPException(status_code=status.HTTP_406_NOT_ACCEPTABLE, detail="server.No se puede retirar más dinero del que hay en la wallet")
+        # El claim ya debitó el saldo cuando se solicitó; validar no vuelve a
+        # comprobar fondos ni mueve dinero.
 
-    # se recupera el dato de la cuenta bancaria
-    user_bank = db.query(models_user.UserBankAccount.iban).filter(models_user.UserBankAccount.user_id == user_id).first()
-    if not user_bank:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.No se han encontrado datos bancarios")
+        # se recupera el dato de la cuenta bancaria
+        user_bank = db.query(models_user.UserBankAccount.iban).filter(models_user.UserBankAccount.user_id == user_id).first()
+        if not user_bank:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.No se han encontrado datos bancarios")
 
-    user_tokens_refund = models_user.UsersInvest(
-        
-        user_id=user_id,
-        num_tokens=0,
-        price_token=0,
-        value=value_to_refund,
-        date_created=datetime.now(),
-        type=const.USERS_INVEST_TYPE_DEPOSIT_RECEIVED,
-        parent_id=user_invest_id,
-        iban=user_bank.iban
+        user_tokens_refund = models_user.UsersInvest(
+            user_id=user_id,
+            num_tokens=0,
+            price_token=0,
+            value=value_to_refund,
+            currency=user_invest.currency or "EUR",
+            date_created=datetime.now(),
+            type=const.USERS_INVEST_TYPE_DEPOSIT_RECEIVED,
+            parent_id=user_invest_id,
+            iban=user_bank.iban,
+        )
+        db.add(user_tokens_refund)
+        db.commit()
+        db.refresh(user_tokens_refund)
+        return 200, {"ok": True, "user_invest_id": user_tokens_refund.id}
+
+    key = idempotency_key or f"wallet-claim-validate:{user_invest_id}:{user_id}"
+    status_code, body, _executed = run_idempotent(
+        db,
+        key=key,
+        command="wallet_claim_validate",
+        payload={"user_id": int(user_id), "user_invest_id": int(user_invest_id)},
+        fn=command,
     )
-    db.add(user_tokens_refund)
-    db.commit()
-
-    # email
-    # send_email_refund_wallet_verified(language='es', email=current_user.email, value_to_refund=value_to_refund)
-
-    return {"ok": True}
+    return JSONResponse(status_code=status_code, content=body)

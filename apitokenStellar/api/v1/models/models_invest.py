@@ -1,12 +1,30 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, ForeignKey, Integer, String, SmallInteger, DateTime, Boolean, Text, Float
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    SmallInteger,
+    String,
+    Text,
+)
 
 from api.v1.database import Base
 
 
 class Invest(Base):
     __tablename__ = "invest"
+    __table_args__ = (
+        CheckConstraint(
+            "total_amount_invested_completed IS NULL OR total_amount_invested_completed >= 0",
+            name="ck_invest_total_completed_non_negative",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     slug = Column(String(100), index=True, unique=True, nullable=False)
@@ -66,14 +84,30 @@ class Invest(Base):
     date_created = Column(DateTime, nullable=False, default=datetime.now(timezone.utc))
     date_deleted = Column(DateTime, nullable=True)
 
+    # 0->not_deployed 1->legacy "marked" 2->deployed 3->deploying 4->failed.
+    # The claim transition is a conditional UPDATE; see `deployment-security`.
     deploy_state = Column(SmallInteger, nullable=False, default=0, comment="0->no desplegado 1->marcado para deplegasr 2->desplegado")
+
+    # Deployment evidence recorded by the deploy orchestrator. The signer's
+    # private key stays in Vault; only its public form is stored here.
+    signer_public_key_hex = Column(String(64), nullable=True)
+    wasm_hash = Column(String(64), nullable=True)
+    deploy_claimed_at = Column(DateTime, nullable=True)
+    deployed_at = Column(DateTime, nullable=True)
+    deploy_failed_reason = Column(String(500), nullable=True)
+    # SHA-256 of the claimed deployment request. A retry must present the same
+    # key, so a failed deployment cannot be re-run with different admins or a
+    # different contract name (see `services/deployment.py`).
+    deploy_idempotency_key = Column(String(64), nullable=True)
 
     payment_wallet = Column(String(200), nullable=True)
     blockchain_network = Column(String(50), nullable=True)
 
     token_type = Column(String(length=20), nullable=False, server_default='stellar')
 
-    total_amount_invested_completed = Column(Float, nullable=True, comment="Para proyectos completados sin fases")
+    total_amount_invested_completed = Column(
+        BigInteger, nullable=True, comment="Minor units (EUR cents); completed projects without phases"
+    )
     num_tokens_completed = Column(Integer, nullable=True, comment="Para proyectos completados sin fases")
     num_investors_completed = Column(Integer, nullable=True, comment="Para proyectos completados sin fases")
 
@@ -97,9 +131,12 @@ class InvestProfit(Base):
     entonces para esa fecha, a mi que me sale que tengo, los 20 euros iniciales + (300 el profit/100 los tokens) que sería el total de tokens * mis tokens que son 2
     me tocarían 6 euros sumados a los 20 que tenia pues 26
     """
+    __table_args__ = (
+        CheckConstraint("profit >= 0", name="ck_invest_profit_non_negative"),
+    )
     id = Column(Integer, primary_key=True, autoincrement=True)
     invest_id = Column(Integer, ForeignKey("invest.id"), nullable=False)
-    profit = Column(Float, nullable=False)
+    profit = Column(BigInteger, nullable=False, comment="Minor units (EUR cents)")
     date_profit = Column(DateTime, nullable=False, default=datetime.now(timezone.utc))
 
 
@@ -188,7 +225,9 @@ class InvestMintPhases(Base):
     pay_with_eth = Column(Boolean, nullable=False, default=False)
     mint_address = Column(String(200), nullable=True)
     price_eth_wey = Column(String(100), nullable=False, default=0)
-    price_fiat = Column(Float, nullable=True, default=None)
+    price_fiat = Column(
+        BigInteger, nullable=True, default=None, comment="Minor units of symbol_fiat"
+    )
     symbol_fiat = Column(String(10), nullable=True, default=None)
     num_tokens_min_to_buy = Column(Integer, nullable=False, default=1)
     date_start = Column(DateTime, nullable=False)
@@ -211,3 +250,21 @@ class InvestMintERC20Tokens(Base):
     token_decimals = Column(Integer, nullable=False, default=0)
     token_address = Column(String(200), nullable=True)
     date_created = Column(DateTime, nullable=False, default=datetime.now(timezone.utc))
+
+
+class InvestPhaseQuota(Base):
+    """Materialized sellable quota for one investment phase.
+
+    Orders reserve against `available` with a conditional UPDATE inside their
+    own transaction; `rejected`/`failed` orders release it. The phase's
+    `max_tokens` is the configuration, this row is the running counter.
+    """
+
+    __tablename__ = "invest_phase_quota"
+    __table_args__ = (
+        CheckConstraint("available >= 0", name="ck_invest_phase_quota_non_negative"),
+    )
+
+    invest_id = Column(Integer, ForeignKey("invest.id"), primary_key=True, nullable=False)
+    phase = Column(String(50), primary_key=True, nullable=False)
+    available = Column(Integer, nullable=False, default=0)

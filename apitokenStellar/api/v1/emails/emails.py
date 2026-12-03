@@ -126,53 +126,49 @@ def format_number(number):
     return "{:,.2f}".format(number).replace(",", "_").replace(".", ",").replace("_", ".")
 
 
-async def send_email_user_recovery_pass(language: str,  email: str, new_pass: str):
-    params_email = get_parameters_email()
+async def send_email_password_reset(
+    language: str, email: str, token: str, ttl_minutes: int
+):
+    """Deliver a single-use reset token out of band.
 
-    if language == 'es':
-        subject = params_email['mail_name'] + " - Recupera tu contraseña ahora"
+    The token is not a password: it expires (default 15 minutes), works once
+    and only changes the password through `POST /password_reset/confirm`.
+    """
+    params_email = get_parameters_email()
+    link = params_email["web"] + "reset-password?token=" + token
+
+    if language == "es":
+        subject = params_email["mail_name"] + " - Restablece tu contraseña"
         template = get_header_email(params_email)
         template += """
                     <p>Hola,</p>
-                    <p>Acabas de intentar recuperar tu contraseña.</p>
-                    <p>Hemos creado una contraseña temporal que dura 24 horas.</p>
-                    <p>Por favor, ve a la sección de "Mi cuenta" y cambia la contraseña. Si no la cambias en 24 horas, la contraseña temporal no funcionará y tendrás que volver a solicitar la recuperación de tu contraseña.</p>
-                    <p style="text-align: center;">Contraseña:</p>
-                    <p style="text-align: center;">""" + new_pass + """</p>
-                    <br>
-                    <p style="text-align: center;">       
-                        <a href='""" + params_email['web'] + """login' target="_blank" style="
-                        background-color: """ + params_email['color'] + """; border-color: """ + params_email['color'] + """; border-radius: 25px!important; 
+                    <p>Has solicitado restablecer tu contraseña.</p>
+                    <p>Este enlace caduca en """ + str(ttl_minutes) + """ minutos y solo se puede usar una vez.</p>
+                    <p style="text-align: center;">
+                        <a href='""" + link + """' target="_blank" style="
+                        background-color: """ + params_email['color'] + """; border-color: """ + params_email['color'] + """; border-radius: 25px!important;
                         cursor: pointer; border:0; font-weight: 500; letter-spacing: .02rem;font-family:'Arial,sans-serif';
-                        box-shadow: 0 4px 8px -4px rgba(94,86,105,.42)!important;font-size: 100%;line-height: 1.15;margin: 0;color: #fff; 
-                        text-decoration: none;padding: 10px 20px;">Acceder con la nueva contraseña</a>      
+                        box-shadow: 0 4px 8px -4px rgba(94,86,105,.42)!important;font-size: 100%;line-height: 1.15;margin: 0;color: #fff;
+                        text-decoration: none;padding: 10px 20px;">Restablecer contraseña</a>
                     </p>
-                    <br>
-                    <p>Agradecemos la confianza depositada en nosotros.</p>
-                    <p>Equipo de """ + params_email['mail_name'] + """.</p>
+                    <p>Si no has sido tú, ignora este mensaje: tu contraseña actual sigue siendo válida.</p>
                     """
         template += get_footer_email(params_email, language)
     else:
-        subject = params_email['mail_name'] + " - Recover your password now"
+        subject = params_email["mail_name"] + " - Reset your password"
         template = get_header_email(params_email)
         template += """
                     <p>Hello,</p>
-                    <p>You have just attempted to recover your password.</p>
-                    <p>We have created a temporary password that is valid for 24 hours.</p>
-                    <p>Please go to "My Account" section and change your password. If you don't change it within 24 hours, the temporary password will expire, and you will need to request password recovery again.</p>
-                    <p style="text-align: center;">Password:</p>
-                    <p style="text-align: center;">""" + new_pass + """</p>
-                    <br>
-                    <p style="text-align: center;">       
-                        <a href='""" + params_email['web'] + """login' target="_blank" style="
-                        background-color: """ + params_email['color'] + """; border-color: """ + params_email['color'] + """; border-radius: 25px!important; 
+                    <p>You asked to reset your password.</p>
+                    <p>This link expires in """ + str(ttl_minutes) + """ minutes and works only once.</p>
+                    <p style="text-align: center;">
+                        <a href='""" + link + """' target="_blank" style="
+                        background-color: """ + params_email['color'] + """; border-color: """ + params_email['color'] + """; border-radius: 25px!important;
                         cursor: pointer; border:0; font-weight: 500; letter-spacing: .02rem;font-family:'Arial,sans-serif';
-                        box-shadow: 0 4px 8px -4px rgba(94,86,105,.42)!important;font-size: 100%;line-height: 1.15;margin: 0;color: #fff; 
-                        text-decoration: none;padding: 10px 20px;">Access with the new password</a>      
+                        box-shadow: 0 4px 8px -4px rgba(94,86,105,.42)!important;font-size: 100%;line-height: 1.15;margin: 0;color: #fff;
+                        text-decoration: none;padding: 10px 20px;">Reset password</a>
                     </p>
-                    <br>
-                    <p>Thank you for your trust and confidence in us.</p>
-                    <p>""" + params_email['mail_name'] + """'s team.</p>
+                    <p>If this was not you, ignore this message: your current password still works.</p>
                     """
         template += get_footer_email(params_email, language)
 

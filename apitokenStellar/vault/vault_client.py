@@ -11,6 +11,11 @@ are strict on purpose:
     `SecretBackendError`; falling back to a plaintext column would resurrect a
     key the operator believes is retired.
   - Writes are idempotent (create-or-update), so rotation is just a store.
+  - A denied read is explicit (`SecretPermissionError`) and never falls back to
+    another source. The token is per workload: the API, the seed job and a
+    deployment worker each get their own policy (docker/vault/policies), so a
+    compromise of one cannot read the others' paths. `VAULT_TOKEN_FILE` lets a
+    container take its token from a mounted secret instead of the environment.
 
 Secret naming is path-based, one KV v2 entry per key:
 
@@ -27,6 +32,7 @@ supplies.
 import logging
 import os
 import threading
+from typing import Callable, Tuple
 
 import hvac
 
@@ -57,6 +63,19 @@ class SecretBackendError(Exception):
         super().__init__(f"Vault backend error for secret '{secret_path}': {detail}")
 
 
+class SecretPermissionError(SecretBackendError):
+    """The token authenticates but its policy does not allow this operation.
+
+    Kept as a subclass so every existing `except SecretBackendError` handler
+    still treats it as a hard 503-style failure, while the message names the
+    actual cause. A denied read must never silently fall back to another source
+    (task 12.1).
+    """
+
+    def __init__(self, secret_path: str, detail: str = ""):
+        super().__init__(secret_path, f"permission denied: {detail}".rstrip(": "))
+
+
 class VaultClient:
     """Thin wrapper over hvac with the read/write semantics described above."""
 
@@ -77,7 +96,14 @@ class VaultClient:
         # A token is the simplest way in for local development; userpass is what
         # a real deployment uses. Support both so the same code runs in the dev
         # stack and against a configured Vault.
+        #
+        # `VAULT_TOKEN_FILE` is preferred over `VAULT_TOKEN` in production: a
+        # container gets its token as a mounted secret file instead of an
+        # environment variable, so it never shows up in `docker inspect`, the
+        # process environment or a crash dump.
         token = config.HVAC_TOKEN or os.environ.get("VAULT_TOKEN", "")
+        if not token:
+            token = self._token_from_file(os.environ.get("VAULT_TOKEN_FILE", ""))
         if token:
             client.token = token
         elif config.HVAC_USER and config.HVAC_PASSWORD:
@@ -90,10 +116,33 @@ class VaultClient:
                 raise SecretBackendError("auth", str(exc)) from exc
         else:
             raise SecretBackendError(
-                "auth", "neither HVAC_TOKEN nor HVAC_USER/HVAC_PASSWORD is configured"
+                "auth",
+                "no credential configured: set VAULT_TOKEN, VAULT_TOKEN_FILE "
+                "or HVAC_TOKEN, or HVAC_USER/HVAC_PASSWORD",
             )
 
         return client
+
+    @staticmethod
+    def _token_from_file(path: str) -> str:
+        """Read a Vault token from a mounted secret file (task 12.1).
+
+        A missing or unreadable file is a backend error, not an empty token:
+        falling through to anonymous access would turn a provisioning mistake
+        into an opaque 403 later.
+        """
+        if not path:
+            return ""
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                value = handle.read().strip()
+        except OSError as exc:
+            raise SecretBackendError("auth", f"cannot read VAULT_TOKEN_FILE: {exc}") from exc
+        if not value:
+            # An empty mounted file is a provisioning mistake. Falling through to
+            # anonymous access would surface it as an opaque 403 much later.
+            raise SecretBackendError("auth", "VAULT_TOKEN_FILE is empty")
+        return value
 
     # ─── Paths ────────────────────────────────────────────────────────────────
 
@@ -125,6 +174,48 @@ class VaultClient:
 
     def store_invest_signer(self, invest_id: int, secret: str) -> None:
         self._put(self.invest_signer_path(invest_id), secret)
+
+    def ensure_invest_signer(self, invest_id: int, factory: Callable[[], str]) -> Tuple[str, bool]:
+        """Return `(secret, created)` for the invest signer, creating it once.
+
+        Compare-and-swap, not a blind write: the entry is created only when it
+        is absent (`cas=0`). Two concurrent deploys therefore cannot both mint a
+        key — the loser of the race adopts the winner's secret, which is the only
+        value the contract will ever verify. An existing key is never overwritten:
+        replacing it would silently invalidate the on-chain `signer_key`.
+        """
+        path = self.invest_signer_path(invest_id)
+
+        try:
+            return self._get(path), False
+        except SecretNotFoundError:
+            pass
+
+        candidate = factory()
+        if not candidate:
+            raise ValueError("refusing to store an empty signer secret")
+
+        try:
+            self.client.secrets.kv.v2.create_or_update_secret(
+                path=path,
+                secret={"value": candidate},
+                mount_point=_KV_MOUNT,
+                cas=0,
+            )
+        except (hvac.exceptions.Forbidden, hvac.exceptions.Unauthorized) as exc:
+            logging.error("Vault denied creating %s: %s", path, exc)
+            raise SecretPermissionError(path, str(exc)) from exc
+        except Exception as exc:  # hvac raises bare exceptions
+            # Either the write failed or another writer created the entry first.
+            # Re-read: if a value is there, it is the authoritative one.
+            try:
+                return self._get(path), False
+            except SecretNotFoundError:
+                logging.error("Vault backend error creating %s: %s", path, exc)
+                raise SecretBackendError(path, str(exc)) from exc
+
+        logging.info("Created signer for invest %s in Vault", invest_id)
+        return candidate, True
 
     def get_invest_relayer(self, invest_id: int) -> str:
         """Soroban source account for custodial mints (`user_mint`).
@@ -189,6 +280,11 @@ class VaultClient:
             # expected (provisioning) or fatal (signing without a key).
             logging.debug("Secret %s not found in Vault", secret_path)
             raise SecretNotFoundError(secret_path) from exc
+        except (hvac.exceptions.Forbidden, hvac.exceptions.Unauthorized) as exc:
+            # The token is valid but its policy does not cover this path. This is
+            # a misconfiguration, never a reason to try another source.
+            logging.error("Vault denied reading %s: %s", secret_path, exc)
+            raise SecretPermissionError(secret_path, str(exc)) from exc
         except Exception as exc:
             logging.error("Vault backend error reading %s: %s", secret_path, exc)
             raise SecretBackendError(secret_path, str(exc)) from exc
@@ -209,6 +305,9 @@ class VaultClient:
                 secret={"value": value},
                 mount_point=_KV_MOUNT,
             )
+        except (hvac.exceptions.Forbidden, hvac.exceptions.Unauthorized) as exc:
+            logging.error("Vault denied writing %s: %s", secret_path, exc)
+            raise SecretPermissionError(secret_path, str(exc)) from exc
         except Exception as exc:
             logging.error("Vault backend error writing %s: %s", secret_path, exc)
             raise SecretBackendError(secret_path, str(exc)) from exc

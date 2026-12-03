@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pandas as pd
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File, Query
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, File, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, or_, func
 from sqlalchemy.orm import Session
@@ -13,10 +13,14 @@ from api.v1 import roles, const
 from api.v1.base.base import _update, _create, _delete, _can_access_roles, Object, _get_random_string
 from api.v1.base.base_files import _create_file_in_folder, _delete_file_in_folder
 from api.v1.base.base_invest import _get_invest_list, _get_invest_data, _get_invest_totals_status, _get_users_invest_active_group, _get_users_invest_list_to_close_project
-from api.v1.base.base_login import _get_user_login, UserCurrentLogin
+from api.v1.base.base_login import _get_user_login, UserCurrentLogin, require_invest_scope
 from api.v1.base.base_user import _user_exist
+from api.v1.services.access import require_platform_admin
+from api.v1.services.html_sanitizer import sanitize_html
 
 from api.v1.deps import _get_db
+from api.v1.services.money import display_minor
+from api.v1.services.currency import currency_for
 from api.v1.emails import emails, emails_admin
 from api.v1.models import models_invest, models_user
 from config import STELLAR_NETWORK_PASSPHRASE
@@ -76,6 +80,7 @@ async def read_invest(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int = 0,
         get_status_description: bool = False,
@@ -129,7 +134,17 @@ def read_invest_for_select(
     se recuperan los proyectos de una marca blanca
     """
     q = db.query(models_invest.Invest.id, models_invest.Invest.name)
-    
+
+    # A scoped administrator only sees the invests granted to them. `invest_ids`
+    # is resolved from `admin_invest_scope` on this request.
+    if current_user.invest_ids:
+        only_invest_ids = [
+            int(i.strip())
+            for i in (current_user.invest_ids or "").split(",")
+            if i.strip().isdigit()
+        ] or [-1]
+        q = q.filter(models_invest.Invest.id.in_(only_invest_ids))
+
     list_my_invest = q.all()
 
     list_out = []
@@ -157,7 +172,9 @@ def read_invest_for_select_user(
     """
     _user_exist(db=db, user_id=user_id)
 
-    list_my_invest = _get_users_invest_active_group(db=db, user_id=user_id)
+    list_my_invest = _get_users_invest_active_group(
+        db=db, user_id=user_id, only_invest_ids=current_user.invest_ids
+    )
 
     list_out = []
     for item in list_my_invest:
@@ -177,6 +194,7 @@ def read_invest_white_list(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
 ):
@@ -231,6 +249,7 @@ def read_invest_white_list_total(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
 ):
@@ -259,6 +278,7 @@ def read_invest_totals_pending_verified_and_verified(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
 ):
@@ -303,7 +323,12 @@ def read_invest_totals_pending_verified_and_verified(
             total_invest_pending += 1
 
     # TODO el total_balance_pending  y el total_balance_verified no estan bien calculados, hay que mirar las ventas etc
-    return {'total_invest_pending': total_invest_pending, 'total_balance_pending': total_balance_pending, 'total_invest_verified': total_invest_verified, 'total_balance_verified': total_balance_verified}
+    return {
+        'total_invest_pending': total_invest_pending,
+        'total_balance_pending': display_minor(total_balance_pending, 'EUR'),
+        'total_invest_verified': total_invest_verified,
+        'total_balance_verified': display_minor(total_balance_verified, 'EUR'),
+    }
 
 
 @router.get("/investors_to_close_invest/{invest_id}")
@@ -312,6 +337,7 @@ def read_investors_to_close_invest(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int
 ):
@@ -324,7 +350,11 @@ def read_investors_to_close_invest(
 
     aux = Object()
     aux.is_completed = invest_project.is_completed
-    aux.list_investors = _get_users_invest_list_to_close_project(db=db, invest_id=invest_id)
+    investors = _get_users_invest_list_to_close_project(db=db, invest_id=invest_id)
+    currency = currency_for(db, invest_id=invest_id)
+    for investor in investors:
+        investor.value = display_minor(investor.value, currency)
+    aux.list_investors = investors
     return aux
 
 
@@ -395,6 +425,7 @@ async def close_project(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
 ):
@@ -417,14 +448,42 @@ async def close_project(
         actual_date = datetime.now()
 
         for investor in list_investors:
+            # Un cierre repetido no vuelve a devolver el dinero: la fila
+            # existente es la marca de idempotencia por inversor.
+            already_refunded = (
+                db.query(models_user.UsersInvest.id)
+                .filter(models_user.UsersInvest.user_id == investor.user_id)
+                .filter(models_user.UsersInvest.invest_id == invest_id)
+                .filter(
+                    models_user.UsersInvest.type
+                    == const.USERS_INVEST_TYPE_CLOSE_PROJECT_REFUND
+                )
+                .first()
+            )
+            if already_refunded:
+                continue
             # se guarda la devolucion de la inversion
+            currency = (
+                db.query(models_user.UsersInvest.currency)
+                .filter(models_user.UsersInvest.user_id == investor.user_id)
+                .filter(models_user.UsersInvest.invest_id == invest_id)
+                .filter(models_user.UsersInvest.type == const.USERS_INVEST_TYPE_BUY)
+                .order_by(models_user.UsersInvest.date_created.desc())
+                .limit(1)
+                .scalar()
+            ) or "EUR"
             user_tokens = models_user.UsersInvest(
-                
                 user_id=investor.user_id,
                 invest_id=invest_id,
                 num_tokens=investor.num_tokens,
-                price_token=int(float(investor.value) / float(investor.num_tokens)),
-                value=investor.value,
+                currency=currency,
+                price_token=(
+                    int(investor.value) // int(investor.num_tokens)
+                    if investor.num_tokens
+                    else 0
+                ),
+                value=int(investor.value),
+                fees=0,
                 date_created=actual_date,
                 type=const.USERS_INVEST_TYPE_CLOSE_PROJECT_REFUND,
             )
@@ -462,6 +521,7 @@ async def close_project(
 @router.post("")
 def create_invest(
         *,
+        request: Request,
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
@@ -513,6 +573,10 @@ def create_invest(
         file: UploadFile = File(...),
         file_top: UploadFile = File(...),
 ):
+    # A new invest has no scope yet, so only a global administrator may create
+    # the tenant a future scope would point at.
+    require_platform_admin(db, current_user, request)
+
     slug = _get_random_string(f"invest_{name}")
 
     obj_to_save = Object()
@@ -528,12 +592,14 @@ def create_invest(
 
     obj_to_save.title = title
     obj_to_save.title_EN = title_EN
-    obj_to_save.summary = summary
-    obj_to_save.summary_EN = summary_EN
-    obj_to_save.description = description
-    obj_to_save.description_EN = description_EN
-    obj_to_save.proposal_to_investors = proposal_to_investors
-    obj_to_save.proposal_to_investors_EN = proposal_to_investors_EN
+    # CMS content keeps the formatting allowlist and nothing else (task 11.3).
+    # The same allowlist runs again when the row is served (`base_invest`).
+    obj_to_save.summary = sanitize_html(summary)
+    obj_to_save.summary_EN = sanitize_html(summary_EN)
+    obj_to_save.description = sanitize_html(description)
+    obj_to_save.description_EN = sanitize_html(description_EN)
+    obj_to_save.proposal_to_investors = sanitize_html(proposal_to_investors)
+    obj_to_save.proposal_to_investors_EN = sanitize_html(proposal_to_investors_EN)
 
     obj_to_save.profit_estimated = profit_estimated
     obj_to_save.profit_estimated_description = profit_estimated_description
@@ -586,6 +652,7 @@ def update_invest(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         is_draft: bool = Form(1),
         category_id: int = Form(None),
@@ -653,12 +720,14 @@ def update_invest(
 
     obj_to_save.title = title
     obj_to_save.title_EN = title_EN
-    obj_to_save.summary = summary
-    obj_to_save.summary_EN = summary_EN
-    obj_to_save.description = description
-    obj_to_save.description_EN = description_EN
-    obj_to_save.proposal_to_investors = proposal_to_investors
-    obj_to_save.proposal_to_investors_EN = proposal_to_investors_EN
+    # CMS content keeps the formatting allowlist and nothing else (task 11.3).
+    # The same allowlist runs again when the row is served (`base_invest`).
+    obj_to_save.summary = sanitize_html(summary)
+    obj_to_save.summary_EN = sanitize_html(summary_EN)
+    obj_to_save.description = sanitize_html(description)
+    obj_to_save.description_EN = sanitize_html(description_EN)
+    obj_to_save.proposal_to_investors = sanitize_html(proposal_to_investors)
+    obj_to_save.proposal_to_investors_EN = sanitize_html(proposal_to_investors_EN)
 
     obj_to_save.profit_estimated = profit_estimated
     obj_to_save.profit_estimated_description = profit_estimated_description

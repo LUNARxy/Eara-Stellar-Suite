@@ -119,8 +119,12 @@ SIGNATURE_CONTRACT_STATUS_TOKEN_PAYOUT = 'token_payout'
 SIGNATURE_CONTRACT_STATUS_REVERT = 'revert'
 
 DEPLOY_STATUS_PENDING = 0
+# Legacy: "marked for deployment". No route sets it any more; kept so old rows
+# and the frontends that read the integer keep working.
 DEPLOY_STATUS_MARK_DEPLOYED = 1
 DEPLOY_STATUS_DEPLOYED = 2
+DEPLOY_STATUS_DEPLOYING = 3
+DEPLOY_STATUS_FAILED = 4
 
 BUY_BY_TRANSFER_PROJECT = 0
 BUY_BY_TRANSFER_OTHER_USER = 1

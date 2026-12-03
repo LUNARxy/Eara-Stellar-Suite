@@ -1,8 +1,6 @@
 import base64
 import os
 import secrets
-import shutil
-import magic
 
 from io import BytesIO
 from pathlib import Path
@@ -17,6 +15,7 @@ from jinja2 import Template
 from api.v1 import const
 from api.v1.base.base import _delete, _create, _update, Object
 from api.v1.models import models_user
+from api.v1.services import antivirus, kyc_storage, pdf_inspector, uploads
 
 
 def _delete_all_other_types_images(current_user, db, types_to_delete):
@@ -205,29 +204,86 @@ def _delete_file_if_exists_for_user(current_user, db, file_type):
         _delete_file_if_exists_proof_iban(current_user, db)
 
 
-def _get_document_type(file_aux):
-    file_type = magic.from_file(file_aux, mime=True)
-    if file_type in ['image/jpeg', 'image/png', 'image/gif']:
-        return 'image'
-    elif file_type in ['application/pdf']:
-        return 'pdf'
+def _store_and_save_kyc_file(current_user, db, file, file_type, my_folder, name):
+    """Store a KYC upload encrypted, with no plaintext left behind (task 11.5).
 
+    The upload still goes through the single 11.4 pipeline
+    (`_prepare_upload`: bounded streaming, magic bytes, antivirus, PDF/image
+    bounds) but the plaintext is written to a private work directory and
+    shredded as soon as `kyc_storage` has produced the ciphertext. The row stores
+    the storage key (`kyc/<user>/<uuid>.kyc`), never a filesystem path under
+    `public/`.
 
-def _store_and_save_file(current_user, db, file, file_type, my_folder, name):
-    file_aux_name = _create_file_in_folder(uploaded_file=file, my_folder=my_folder, valid_file_type='both', is_private=True, name=name)
-    file_aux = f'{my_folder}/{file_aux_name}'
-    document_type = _get_document_type(f'private/{file_aux}')
+    `my_folder` is kept in the signature for the existing callers but is no
+    longer used: the destination is decided by `KYC_STORAGE_ROOT` and the user
+    id, so the same call cannot accidentally write outside the encrypted volume.
+
+    Vault Transit being unavailable aborts the upload (`503` via the endpoint):
+    storing the file unencrypted is not an option.
+    """
+    root = kyc_storage.ensure_layout()
+    work_name = f"{name or 'kyc'}-{secrets.token_hex(8)}"
+    plaintext_path, mime = _prepare_upload(
+        uploaded_file=file,
+        work_dir=root / ".tmp",
+        valid_file_type="both",
+        base_name=work_name,
+    )
+
+    try:
+        stored = kyc_storage.store_document(
+            user_id=current_user.id,
+            source=plaintext_path,
+            mime=mime,
+            file_type=file_type,
+        )
+    except kyc_storage.KycStorageUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.KYC storage is unavailable",
+        ) from exc
+    finally:
+        kyc_storage.shred_plaintext(plaintext_path)
 
     obj_in = Object()
     obj_in.user_id = current_user.id
-    obj_in.file = file_aux
+    obj_in.file = stored.key
     obj_in.file_type = file_type
-    obj_in.document_type = document_type
+    obj_in.document_type = stored.document_type
     return _create(db=db, obj_in=obj_in, table='users_data_documents')
 
 
-def _store_and_save_kyc_file(current_user, db, file, file_type, my_folder, name):
-    return _store_and_save_file(current_user, db, file, file_type, my_folder, name)
+def _prepare_upload(
+        uploaded_file: UploadFile,
+        work_dir: Path,
+        valid_file_type: str,
+        base_name: str,
+) -> tuple[Path, str]:
+    """Run the 11.4 pipeline and return `(path, mime)` inside `work_dir`.
+
+    Steps, in order: bounded streaming, magic bytes plus libmagic, antivirus,
+    then PDF bounds or image re-encoding. The returned path is the validated
+    file; the caller decides whether it is published or encrypted and shredded.
+    Every failure removes the partial file.
+    """
+    partial = Path(work_dir) / f"{base_name}.part"
+
+    try:
+        uploads.stream_upload_to_path(uploaded_file, partial)
+        file_type = uploads.validate_magic_bytes(partial, valid_file_type)
+        antivirus.scan_upload(partial)
+
+        if file_type == uploads.PDF:
+            _validate_pdf(partial)
+            final = Path(work_dir) / f"{base_name}.pdf"
+            os.replace(partial, final)
+            return final, file_type
+
+        file_ext = _normalise_image(partial, str(Path(work_dir) / base_name), file_type)
+        return Path(work_dir) / f"{base_name}.{file_ext}", file_type
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 def _create_file_in_folder(
@@ -237,15 +293,29 @@ def _create_file_in_folder(
         is_private: bool = False,
         name: str = ''
 ):
+    """Validate an upload and store it under a random name.
+
+    Everything an uploaded file touches happens in this order (task 11.4):
+
+    1. bounded streaming to `<name>.part` — the size limit is enforced while
+       copying, not after (`uploads.stream_upload_to_path`);
+    2. magic-byte signature, then libmagic confirmation
+       (`uploads.validate_magic_bytes`);
+    3. the antivirus hook, when one is configured (`antivirus.scan_upload`);
+    4. PDF page/pixel/side/ratio/time bounds in an isolated worker
+       (`pdf_inspector.validate_pdf_path`), or the image pixel bound and
+       re-encode;
+    5. only then is the file renamed to its final name.
+
+    On any failure the `.part` file and any half-written output are removed, so
+    a rejected upload leaves nothing on disk. The accepted MIME set and the
+    stored extension are unchanged from before this change.
+
+    KYC files do not go through here any more: `_store_and_save_kyc_file`
+    reuses `_prepare_upload` and then encrypts the validated file.
+    """
     if valid_file_type not in ['image', 'document', 'both']:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid file type")
-
-    # si queremos coger el mismo nombre que nos viene:
-    # file_name_arr = uploaded_file.filename.split('/')
-    # file_name = file_name_arr[len(file_name_arr)-1]
-
-    # extension
-    # file_ext = os.path.splitext(uploaded_file.filename)[-1].lower()
 
     # ponemos un nombre aleatorio al fichero
     file_name_1 = secrets.randbelow(1000000000001)
@@ -255,78 +325,115 @@ def _create_file_in_folder(
     os.makedirs(my_folder, exist_ok=True)
 
     file_name = f"{name}_{file_name_1}_{file_name_2}"
-    file_location = f"{my_folder}{file_name}"
-    destination = Path(file_location)
+
+    final_path, _mime = _prepare_upload(
+        uploaded_file=uploaded_file,
+        work_dir=Path(my_folder),
+        valid_file_type=valid_file_type,
+        base_name=file_name,
+    )
+    return final_path.name
+
+
+
+def _image_max_pixels() -> int:
+    import config
+
+    return max(1, int(config.settings.UPLOAD_IMAGE_MAX_PIXELS))
+
+
+def _validate_pdf(partial: Path) -> None:
+    """Run the bounded PDF inspection and map its outcome to an HTTP error.
+
+    A breached bound and an unreadable file are both the uploader's problem
+    (`422`); a missing poppler, a crashed worker or a full queue is ours (`503`),
+    and it still refuses the file rather than storing something uninspected.
+    """
     try:
-        with destination.open("wb") as buffer:
-            shutil.copyfileobj(uploaded_file.file, buffer)
-    finally:
-        uploaded_file.file.close()
+        pdf_inspector.validate_pdf_path(partial)
+    except (pdf_inspector.PdfLimitExceeded, pdf_inspector.PdfInvalid) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="server.PDF is not acceptable",
+        ) from exc
+    except pdf_inspector.PdfProcessingBusy as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Upload processing is busy",
+            headers={"Retry-After": "5"},
+        ) from exc
+    except pdf_inspector.PdfInspectorUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.PDF processing unavailable",
+        ) from exc
 
-    # se recupera el mime type del fichero para ver si es correcto, sino lo es se borra el fichero y se da error
-    file_type = magic.from_file(file_location, mime=True)
-    # if file_type == 'application/octet-stream':
-    #     file_type = clear_upload_file_parts_headers(file_location)
 
-    # file_type = uploaded_file.content_type
-    if valid_file_type == 'image' and file_type != 'image/jpeg' and file_type != 'image/png' and file_type != 'image/gif':
-        os.unlink(file_location)
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            detail=f"File type {file_type} not allowed. It is allowed (image/jpeg, gif or png)")
-    elif valid_file_type == 'document' and file_type != 'application/pdf':
-        os.unlink(file_location)
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            detail=f"File type {file_type} not allowed. It is allowed (application/pdf)")
-    elif valid_file_type == 'both' and file_type != 'image/jpeg' and file_type != 'image/png' and file_type != 'image/gif' and file_type != 'application/pdf':
-        os.unlink(file_location)
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            detail=f"File type {file_type} not allowed. It is allowed (image/jpeg, gif, png or application/pdf)")
+def _stream_and_validate_pdf(uploaded_file: UploadFile, destination: Path) -> None:
+    """Stream an uploaded PDF to `destination` and apply the stored-file bounds.
 
+    For endpoints that parse a PDF without keeping it (`users.get_image_from_pdf`).
+    Same order as `_create_file_in_folder`: size, magic bytes, antivirus, bounds.
     """
-    file_ext = ''
-    if file_type == 'image/jpeg':
-        file_ext = "jpg"
-    elif file_type == 'image/png':
-        file_ext = "png"
-    elif file_type == 'image/gif':
-        file_ext = "gif"
-    elif file_type == 'application/pdf':
-        file_ext = "pdf"
+    uploads.stream_upload_to_path(uploaded_file, destination)
+    uploads.validate_magic_bytes(destination, "document")
+    antivirus.scan_upload(destination)
+    _validate_pdf(destination)
 
-    os.rename(file_location, f"{file_location}.{file_ext}")
+
+def _normalise_image(partial: Path, file_location: str, file_type: str) -> str:
+    """Bound the decode, downscale and re-encode an image upload.
+
+    `Image.open` reads the header lazily, so the pixel check happens before the
+    full decode and before `thumbnail`, which is the operation that would
+    allocate the bitmap.
     """
+    limit = _image_max_pixels()
+    file_ext = file_type.split("/")[-1]
+    compressed_location = Path(f"{file_location}.{file_ext}")
+    try:
+        with Image.open(partial) as img:
+            width, height = img.size
+            if width * height > limit:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="server.Image dimensions are too large",
+                )
 
-    # Si es una imagen, la comprimimos y redimensionamos
-    if file_type.startswith("image/"):
-        img = Image.open(file_location)
+            # Convertir a modo RGB si es necesario (para evitar problemas con GIF y PNG con transparencias)
+            if img.mode in ("RGBA", "P"):
+                img = img.convert("RGB")
 
-        # Convertir a modo RGB si es necesario (para evitar problemas con GIF y PNG con transparencias)
-        if img.mode in ("RGBA", "P"):
-            img = img.convert("RGB")
+            # Redimensionar si excede el tamaño máximo
+            img.thumbnail((800, 800))
 
-        # Redimensionar si excede el tamaño máximo
-        img.thumbnail((800, 800))
+            if file_ext == "jpeg":
+                img.save(compressed_location, "JPEG", quality=85)
+            elif file_ext == "png":
+                img.save(compressed_location, "PNG", optimize=True)
+            elif file_ext == "gif":
+                img.save(compressed_location, "GIF")
+            else:  # pragma: no cover - the magic-byte allowlist has no others
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="server.Image type is not supported",
+                )
+    except BaseException:
+        compressed_location.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
+        raise
 
-        # Determinar extensión y guardar con compresión
-        file_ext = file_type.split("/")[-1]
-        compressed_location = f"{file_location}.{file_ext}"
-        if file_ext == "jpeg":
-            img.save(compressed_location, "JPEG", quality=85)
-        elif file_ext == "png":
-            img.save(compressed_location, "PNG", optimize=True)
-        elif file_ext == "gif":
-            img.save(compressed_location, "GIF")
-
-        os.unlink(file_location)  # Borrar la imagen original no comprimida
-        os.rename(compressed_location, f"{file_location}.{file_ext}")
-    else:
-        file_ext = "pdf"
-        os.rename(file_location, f"{file_location}.{file_ext}")
-
-    return f"{file_name}.{file_ext}"
+    partial.unlink(missing_ok=True)
+    return file_ext
 
 
 def _delete_file_in_folder(path_file: str, is_public: bool = True):
+    # KYC documents are ciphertext keyed as `kyc/<user>/<uuid>.kyc`; deleting
+    # them means overwrite + unlink and dropping the sidecar, not `os.remove`.
+    if not is_public and kyc_storage.is_encrypted_key(path_file):
+        kyc_storage.delete_document(path_file)
+        return {"ok": True}
+
     try:
         # print(f'se elimina el fichero {path_file}')
         if is_public:
@@ -442,7 +549,9 @@ def _save_upload_file_user_aux(
     elif file_type == const.FILE_TYPE_SELFIE:  # selfie
         _delete_file_if_exists_for_user(user_db, db, file_type)
 
-        _store_and_save_file(user_db, db, file, file_type, my_folder, 'selfie')
+        # The selfie is biometric KYC data, so it is encrypted like every other
+        # KYC document, not written to `private/` in the clear.
+        _store_and_save_kyc_file(user_db, db, file, file_type, my_folder, 'selfie')
     elif file_type in file_types_data.keys():
         if const.FILE_TYPE_PROOF_IBAN == file_type:
             pass

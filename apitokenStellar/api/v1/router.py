@@ -7,6 +7,7 @@ api_router = APIRouter(include_in_schema=False)
 #################################################################################################################
 from api.v1.endpoints.public import (
     public_login,
+    public_kyc,
 )
 from api.v1.endpoints.private import (
     wallet,
@@ -26,11 +27,18 @@ from api.v1.endpoints.private import (
     invest_status_description,
     portfolio_nuevo,
     private_stellar,
+    mint,
+    kyc_documents,
 )
 
 # PARTE PUBLICA DEL API
 api_router.include_router(
     public_login.router, prefix="/v1/public/login", tags=["PUBLIC CREDENTIALS"]
+)
+# Signed-URL reads of KYC documents. The HMAC in the query string is the
+# credential; see api/v1/endpoints/public/public_kyc.py.
+api_router.include_router(
+    public_kyc.router, prefix="/v1/public/kyc", tags=["PUBLIC KYC"]
 )
 
 
@@ -99,4 +107,10 @@ api_router.include_router(
 )
 api_router.include_router(
     private_stellar.router, prefix="/v1/private/stellar", tags=["PRIVATE STELLAR"]
+)
+api_router.include_router(
+    mint.router, prefix="/v1/private/mint", tags=["PRIVATE MINT"]
+)
+api_router.include_router(
+    kyc_documents.router, prefix="/v1/private/kyc", tags=["PRIVATE KYC DOCUMENTS"]
 )

@@ -13,6 +13,8 @@ from api.v1.base.base_invest_mint_phases import _get_actual_phase_or_next, _get_
 from api.v1.base.base_user import _get_profit_percentage_invest_user
 from api.v1.endpoints.private.portfolio_nuevo import _get_list_balance_invest_profits
 from api.v1.models import models_user, models_invest
+from api.v1.services.currency import currency_for as _currency_for
+from api.v1.services.money import display_minor
 
 
 def _get_user_invest_all_for_activity(
@@ -51,11 +53,13 @@ def _get_user_invest_all_for_activity(
         aux = Object()
         aux.id = item.UsersInvest.id
         aux.date_created = item.UsersInvest.date_created
-        aux.price_token = item.UsersInvest.price_token
+        aux.price_token = display_minor(
+            item.UsersInvest.price_token, item.UsersInvest.currency
+        )
         aux.num_tokens = item.UsersInvest.num_tokens
         aux.phase = item.UsersInvest.phase
-        aux.value = item.UsersInvest.value
-        aux.fees = item.UsersInvest.fees
+        aux.value = display_minor(item.UsersInvest.value, item.UsersInvest.currency)
+        aux.fees = display_minor(item.UsersInvest.fees, item.UsersInvest.currency)
         aux.type = item.UsersInvest.type
         aux.buy_subtype = item.UsersInvest.buy_subtype
         aux.tx = item.UsersInvest.tx
@@ -75,7 +79,11 @@ def _get_user_invest_all_for_activity(
                 aux.slug = item.Invest.slug
                 aux.token_abbreviation = item.Invest.token_abbreviation
                 aux.invest_category = item.Invest.category_id
-            aux.signature_documents_id = item.UsersInvest.signature_documents_id
+            # The legacy column is gone from the model; keep the response key so
+            # the client contract does not change, but report it as absent.
+            aux.signature_documents_id = getattr(
+                item.UsersInvest, "signature_documents_id", None
+            )
             # aux.signature_documents_id = item.UsersInvest.signature_documents_id
             # aux.id_invest_user_token_buys_id = item.UsersInvest.other_user_id
             # aux.signature_id = item.UsersInvest.signature_id
@@ -138,7 +146,7 @@ def _get_value_profits_in_date(
     # se recupera, para cada fecha, el valor de los beneficios
 
     # se recuperan las inversiones del usuario que se compraron y vendieron y se reembolsaron para las graficas de balances
-    q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.invest_id, models_user.UsersInvest.type, models_user.UsersInvest.price_token, models_user.UsersInvest.num_tokens,
+    q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.invest_id, models_user.UsersInvest.type, models_user.UsersInvest.price_token, models_user.UsersInvest.currency, models_user.UsersInvest.num_tokens,
                  models_user.UsersInvest.value, models_user.UsersInvest.date_created, models_user.UsersInvest.other_user_id)
     
     q = q.filter(models_user.UsersInvest.date_created <= date_end)
@@ -213,7 +221,9 @@ def _get_value_profits_in_date(
     if total_profit and total_profit.total_value:
         total_profit_value = total_profit.total_value
 
-    return total_sold + total_profit_value
+    return display_minor(
+        total_sold + total_profit_value, _currency_for(db, user_id, invest_id)
+    )
 
 
 def _get_value_tokens_in_date(
@@ -242,7 +252,7 @@ def _get_users_invest_buy(
 ):
     # se recuperan las inversiones del usuario que se compraron en la plataforma o usuarios o ambos
     # aunque se hayan vendido despues tambien van en este listado
-    q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.invest_id, models_user.UsersInvest.phase, models_user.UsersInvest.price_token, models_user.UsersInvest.num_tokens,
+    q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.invest_id, models_user.UsersInvest.phase, models_user.UsersInvest.price_token, models_user.UsersInvest.currency, models_user.UsersInvest.num_tokens,
                  models_user.UsersInvest.value, models_user.UsersInvest.type, models_user.UsersInvest.other_user_id, models_user.UsersInvest.profit_id, models_user.UsersInvest.date_created)
     
 
@@ -268,9 +278,9 @@ def _get_users_invest_buy(
         obj.invest_id = item.invest_id
         obj.phase = item.phase
         obj.type = item.type
-        obj.price_token = item.price_token
+        obj.price_token = display_minor(item.price_token, item.currency)
         obj.num_tokens = item.num_tokens
-        obj.value = item.value
+        obj.value = display_minor(item.value, item.currency)
         obj.date_created = item.date_created
         obj.other_user_id = item.other_user_id
         obj.profit_id = item.profit_id
@@ -288,7 +298,7 @@ def _get_users_invest_refund(
 ):
     # se recuperan las inversiones del usuario que la plataforma le ha devuelto
     q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.user_id, models_user.UsersInvest.invest_id, models_user.UsersInvest.phase, models_user.UsersInvest.price_token,
-                 models_user.UsersInvest.num_tokens,
+                 models_user.UsersInvest.currency, models_user.UsersInvest.num_tokens,
                  models_user.UsersInvest.value, models_user.UsersInvest.type, models_user.UsersInvest.other_user_id, models_user.UsersInvest.date_created)
     
 
@@ -329,9 +339,9 @@ def _get_users_invest_refund(
         obj.invest_id = item.invest_id
         obj.phase = item.phase
         obj.type = item.type
-        obj.price_token = item.price_token
+        obj.price_token = display_minor(item.price_token, item.currency)
         obj.num_tokens = item.num_tokens
-        obj.value = item.value
+        obj.value = display_minor(item.value, item.currency)
         obj.date_created = item.date_created
         obj.other_user_id = item.other_user_id
         list_invest_out.append(obj)
@@ -346,7 +356,7 @@ def _get_users_invest_sold(
         category_id: int = -1,  # para filtrar por categoría de la inversion
 ):
     # se recuperan las inversiones del usuario vendidas
-    q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.invest_id, models_user.UsersInvest.type, models_user.UsersInvest.price_token, models_user.UsersInvest.num_tokens,
+    q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.invest_id, models_user.UsersInvest.type, models_user.UsersInvest.price_token, models_user.UsersInvest.currency, models_user.UsersInvest.num_tokens,
                  models_user.UsersInvest.value, models_user.UsersInvest.date_created)
     
     if user_id != 0:
@@ -365,9 +375,9 @@ def _get_users_invest_sold(
         obj.id = item.id
         obj.invest_id = item.invest_id
         obj.type = item.type
-        obj.price_token = item.price_token
+        obj.price_token = display_minor(item.price_token, item.currency)
         obj.num_tokens = item.num_tokens
-        obj.value = item.value
+        obj.value = display_minor(item.value, item.currency)
         obj.date_created = item.date_created
         list_out.append(obj)
     return list_out
@@ -417,7 +427,9 @@ def _get_invest_data_for_invest_user(
         q = q.filter(models_user.UsersInvest.type == const.USERS_INVEST_TYPE_CLOSE_PROJECT_REFUND)
         refund_value = q.first()
         if refund_value:
-            refund_value = refund_value.value
+            refund_value = display_minor(
+                refund_value.value, _currency_for(db, user_id, item_invest.id)
+            )
 
         obj = Object()
         obj.id = item_invest.id

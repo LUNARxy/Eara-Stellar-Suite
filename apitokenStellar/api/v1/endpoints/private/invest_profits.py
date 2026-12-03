@@ -1,6 +1,7 @@
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File, Query
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile, File, Query
 from sqlalchemy import func, desc, or_
 from sqlalchemy.orm import Session
 from starlette import status
@@ -9,12 +10,19 @@ from datetime import datetime
 from api.v1 import roles, const
 from api.v1.base.base import _can_access_roles, Object
 from api.v1.base.base_invest_profits import _get_list_user_profit_percentage
-from api.v1.base.base_login import _get_user_login, UserCurrentLogin
+from api.v1.base.base_login import (
+    UserCurrentLogin,
+    _get_user_login,
+    require_invest_scope,
+)
 from api.v1.base.base_invest import _get_num_tokens_in_date
+from api.v1.services.access import require_invest_access
 
 from api.v1.deps import _get_db
 from api.v1.emails import emails
 from api.v1.models import models_invest, models_user
+from api.v1.services.money import display_minor, to_minor_http
+from api.v1.services.distributions import create_distribution, process_distribution
 
 router = APIRouter()
 
@@ -25,6 +33,7 @@ def read_invest_profits(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int
 ):
@@ -48,7 +57,7 @@ def read_invest_profits(
         aux = Object()
         aux.id = item.id
         aux.invest_id = item.invest_id
-        aux.profit = item.profit
+        aux.profit = display_minor(item.profit, "EUR")
         aux.date_profit = item.date_profit
         list_profits.append(aux)
 
@@ -82,6 +91,16 @@ def read_invest_profits(
                     aux_user.value = num_tokens
                     list_users_out.append(aux_user)
 
+    if invest_project.category_id == const.INVEST_CATEGORY_ID_INTEREST:
+        for user_out in list_users_out:
+            user_out.value = display_minor(user_out.value, "EUR")
+            if hasattr(user_out, "total_invest"):
+                user_out.total_invest = display_minor(user_out.total_invest, "EUR")
+            if hasattr(user_out, "profit_to_refund"):
+                user_out.profit_to_refund = display_minor(
+                    user_out.profit_to_refund, "EUR"
+                )
+
     return {'is_completed': invest_project.is_completed, 'list_profits': list_profits,
             'list_users': list_users_out, 'profit_percentage': invest_project.profit_estimated,
             'category_id': invest_project.category_id}
@@ -90,15 +109,28 @@ def read_invest_profits(
 @router.get("/list/users/{profit_id}")
 def read_invest_profits(
         *,
+        request: Request,
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
-
+        # No invest in the path: the parent is resolved from the profit row, so
+        # the scope check runs against the invest that actually owns it (9.4).
         profit_id: int
 ):
     """
     Devuelve la lista de beneficios que ya ha recibido cada usuario mediante el profit_id
     """
+    profit = (
+        db.query(models_invest.InvestProfit.invest_id)
+        .filter(models_invest.InvestProfit.id == profit_id)
+        .first()
+    )
+    if not profit:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="server.Profit not found",
+        )
+    require_invest_access(db, current_user, profit.invest_id, request)
     # por cada reparto de beneficios se recuperan los usuarios a los que se le ha hecho el reparto
     q = db.query(models_user.UsersInvest, models_user.User, models_user.UserBankAccount, models_user.UserDataPhysicalPerson)
     q = q.filter(models_user.UsersInvest.profit_id == profit_id)
@@ -131,12 +163,14 @@ def read_invest_profits(
         else:
             aux_user.bic = ""
             aux_user.iban = ""
-        aux_user.value = users.UsersInvest.value
+        aux_user.value = display_minor(users.UsersInvest.value, users.UsersInvest.currency)
 
         # para las retiradas asociadas al beneficio
         for users_profits_to_refund in list_users_profits_to_refund:
             if users.User.id == users_profits_to_refund.user_id:
-                aux_user.profit_to_refund = users_profits_to_refund.value
+                aux_user.profit_to_refund = display_minor(
+                    users_profits_to_refund.value, users_profits_to_refund.currency
+                )
                 break
 
         list_out.append(aux_user)
@@ -150,9 +184,11 @@ async def post_invest_generate_profit(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
-        profit: float,
+        profit: Decimal,
+        period_id: str = Form(None),
 ):
     # se reparten beneficios de la inversion entre los usuarios
 
@@ -170,10 +206,12 @@ async def post_invest_generate_profit(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.El proyecto ya se ha cerrado")
 
     try:
+        profit_minor = to_minor_http(profit, "EUR")
+
         # se guarda el beneficio en la tabla de beneficios
         item_profit = models_invest.InvestProfit(
             invest_id=invest_id,
-            profit=profit,
+            profit=profit_minor,
         )
         db.add(item_profit)
 
@@ -199,33 +237,38 @@ async def post_invest_generate_profit(
                 aux.num_tokens = num_tokens
                 list_users_tokens.append(aux)
 
-        # se divide el beneficio por cada token
-        # profit = math.floor((profit / float(num_tokens_sold_total)) * 100) / 100.0
-        profit = profit / num_tokens_sold_total
-        # print(f'total tokens {num_tokens_sold_total}')
-        # print(f'beneficio por token {profit}')
+        if num_tokens_sold_total <= 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.No tokens to distribute")
 
-        # se recorren los tokens que tenemos comprados y se inserta su beneficio
-        # el beneficio no va a asociado a los id de la tabla invest_users sino que se suma lo comprado menos lo vendido y ese es el valor
-        for item in list_users_tokens:
-            # print(f'valor para el usuario {item.user_id} {round(item.num_tokens * profit, 2)}')
-
-            # se inserta como beneficio
-            user_tokens = models_user.UsersInvest(
-                
-                user_id=item.user_id,
-                invest_id=invest_id,
-                num_tokens=item.num_tokens,
-                price_token=profit,
-                value=item.num_tokens * profit,
-                date_created=datetime.now(),
-                type=const.USERS_INVEST_TYPE_PROFITS,
-                profit_id=item_profit.id,
+        # se divide el beneficio por cada token, en unidades mínimas, con
+        # redondeo explícito half-up y una sola vez.
+        profit = int(
+            (Decimal(profit_minor) / Decimal(num_tokens_sold_total)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
             )
-            db.add(user_tokens)
+        )
 
-        # una vez añadido todos los beneficios a los usuarios se guarda en base de datos
-        db.commit()
+        # Importes calculados una sola vez: el procesamiento no recalcula.
+        items = [
+            {
+                "user_id": item.user_id,
+                "profit": item.num_tokens * profit,
+                "reinvest": 0,
+                "refund": 0,
+            }
+            for item in list_users_tokens
+        ]
+        run = create_distribution(
+            db,
+            invest_id=invest_id,
+            period_id=period_id or f"profit:{invest_id}:{datetime.now().date().isoformat()}",
+            items=items,
+            profit_id=item_profit.id,
+        )
+        process_distribution(db, run.id)
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
         print(e)
         db.rollback()
@@ -244,8 +287,10 @@ async def post_invest_generate_percentage(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
-        invest_id: int
+        invest_id: int,
+        period_id: str = Form(None),
 ):
     # se reparten beneficios de la inversion entre los usuarios
     # se reparten segun el porcentaje puesto en el proyecto en el campo profit_estimated
@@ -281,6 +326,7 @@ async def post_invest_generate_percentage(
         db.flush()  # se pone en la base de datos para que cree el id, todavia no hay commit
 
         # tenemos a cada usuario con su valor para insertarlo
+        items = []
         for item in list_users:
             # primero revisamos el porcentaje que el usuario no quiere sacar y el que si quiere y se resta del beneficio
             q = db.query(models_user.UsersInvestProfitPercentage)
@@ -293,59 +339,39 @@ async def post_invest_generate_percentage(
 
             if profit_percentage_to_refund:
                 profit_percentage_to_refund = profit_percentage_to_refund.profit_percentage
-                value_to_refund = item.value * profit_percentage_to_refund / 100
+                value_to_refund = int(
+                    (
+                        Decimal(int(item.value))
+                        * Decimal(str(profit_percentage_to_refund))
+                        / Decimal(100)
+                    ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+                )
                 # print(f'valor porcentage a devolver {profit_percentage_to_refund}%')
                 # print(f'valor total a devolver {value_to_refund}€')
                 # print(f'valor total a reinvertir {(item.value - value_to_refund)}€')
 
-            # se inserta el beneficio total, no se resta lo devuelto
-            user_tokens = models_user.UsersInvest(
-                
-                user_id=item.user_id,
-                invest_id=invest_id,
-                num_tokens=1,
-                price_token=item.value,
-                value=item.value,
-                date_created=datetime.now(),
-                type=const.USERS_INVEST_TYPE_PROFITS,
-                profit_id=item_profit.id
-            )
-            db.add(user_tokens)
-            db.flush()
-
-            # se inserta el resto como nueva inversión
-            user_tokens_new_invest = models_user.UsersInvest(
-                
-                user_id=item.user_id,
-                invest_id=invest_id,
-                num_tokens=1,
-                price_token=item.value - value_to_refund,
-                value=item.value - value_to_refund,
-                date_created=datetime.now(),
-                type=const.USERS_INVEST_TYPE_BUY,
-                buy_subtype=const.BUY_SUBTYPE_PAYMENT_PROFITS_INVEST,
-                profit_id=item_profit.id
+            items.append(
+                {
+                    "user_id": item.user_id,
+                    "profit": int(item.value),
+                    "reinvest": int(item.value) - value_to_refund,
+                    "refund": value_to_refund,
+                }
             )
 
-            db.add(user_tokens_new_invest)
-
-            # se inserta la devolución de los tokens a la wallet, es un deposito
-            user_tokens_refund = models_user.UsersInvest(
-                
-                user_id=item.user_id,
-                invest_id=invest_id,
-                num_tokens=1,
-                price_token=value_to_refund,
-                value=value_to_refund,
-                date_created=datetime.now(),
-                type=const.USERS_INVEST_TYPE_DEPOSIT,
-                buy_subtype=const.DEPOSIT_SUBTYPE_PROFITS,
-                profit_id=item_profit.id
-            )
-            db.add(user_tokens_refund)
-
+        run = create_distribution(
+            db,
+            invest_id=invest_id,
+            period_id=period_id or f"profit-percentage:{invest_id}:{datetime.now().date().isoformat()}",
+            items=items,
+            profit_id=item_profit.id,
+        )
+        process_distribution(db, run.id)
         # una vez añadido todos los beneficios a los usuarios se guarda en base de datos
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
         print(e)
         db.rollback()

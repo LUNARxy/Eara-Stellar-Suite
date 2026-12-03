@@ -7,9 +7,14 @@ from starlette import status
 from api.v1 import roles
 from api.v1.base.base import _can_access_roles, Object, _delete, _create, _update
 from api.v1.base.base_files import _create_file_in_folder, _delete_file_in_folder
-from api.v1.base.base_login import _get_user_login, UserCurrentLogin
+from api.v1.base.base_login import (
+    UserCurrentLogin,
+    _get_user_login,
+    require_invest_scope,
+)
 from api.v1.deps import _get_db
 from api.v1.models import models_invest
+from api.v1.services.html_sanitizer import sanitize_html, sanitize_loaded
 
 router = APIRouter()
 
@@ -20,16 +25,20 @@ def read_invest_team_list(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int
 ):
     """
     Se recupera el equipo de una inversion
     """
-    return db.query(models_invest.InvestTeam) \
+    team = db.query(models_invest.InvestTeam) \
         .filter(models_invest.InvestTeam.invest_id == invest_id) \
         .filter(models_invest.InvestTeam.invest_id == models_invest.Invest.id) \
         .all()
+    for item in team:
+        sanitize_loaded(item, ["description"], max_lengths={"description": 2000})
+    return team
 
 
 @router.post("/{invest_id}")
@@ -38,6 +47,7 @@ def create_invest_team(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
         name: str = Form(..., max_length=200),
@@ -58,7 +68,7 @@ def create_invest_team(
     obj.invest_id = invest_id
     obj.name = name
     obj.job = job
-    obj.description = description
+    obj.description = sanitize_html(description, max_length=2000)
     obj.url_linked_in = url_linked_in
 
     if file:
@@ -76,6 +86,7 @@ def update_invest_team(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
         team_id: int,
@@ -93,14 +104,19 @@ def update_invest_team(
     if not invest_project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
 
-    invest_team = db.query(models_invest.InvestTeam).filter(models_invest.InvestTeam.id == team_id).first()
+    invest_team = (
+        db.query(models_invest.InvestTeam)
+            .filter(models_invest.InvestTeam.id == team_id)
+            .filter(models_invest.InvestTeam.invest_id == invest_id)
+            .first()
+    )
     if not invest_team:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest team not found")
 
     obj = Object()
     obj.name = name
     obj.job = job
-    obj.description = description
+    obj.description = sanitize_html(description, max_length=2000)
     obj.url_linked_in = url_linked_in
 
     if file:
@@ -120,6 +136,7 @@ def delete_team(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
         team_id: int,
@@ -132,7 +149,12 @@ def delete_team(
     if not invest_project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
 
-    item_db = db.query(models_invest.InvestTeam).filter(models_invest.InvestTeam.id == team_id).first()
+    item_db = (
+        db.query(models_invest.InvestTeam)
+            .filter(models_invest.InvestTeam.id == team_id)
+            .filter(models_invest.InvestTeam.invest_id == invest_id)
+            .first()
+    )
     if not item_db:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.invest team not found")
 

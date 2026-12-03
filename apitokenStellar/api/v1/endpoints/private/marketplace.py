@@ -1,7 +1,19 @@
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_, asc
 from starlette import status
@@ -10,17 +22,41 @@ from datetime import datetime
 from api.v1 import roles, const
 from api.v1.base.base import _can_access_roles, Object
 
-from api.v1.base.base_invest import _get_invest, _get_total_num_tokens_sold_this_round, _get_num_tokens_in_date
+from api.v1.base.base_invest import _get_total_num_tokens_sold_this_round, _get_num_tokens_in_date
 from api.v1.base.base_invest_mint_phases import _get_actual_phase_or_next, _get_actual_phase
-from api.v1.base.base_login import UserCurrentLogin, _get_user_login
-from api.v1.base.base_marketplace import _buy_user_invest_tokens
+from api.v1.base.base_login import (
+    UserCurrentLogin,
+    _get_user_login,
+    require_invest_scope,
+)
 from api.v1.base.base_portfolio import _get_users_invest_refund
 from api.v1.base.base_user import _get_user_by_id
 
 from api.v1.deps import _get_db
-from api.v1.emails import emails
-from api.v1.models import models_user, models_invest
+from api.v1.database import SessionLocal
+from api.v1.models import models_user, models_invest, models_security
+from api.v1.services.confirmations import (
+    normalize_tx_hash,
+    prepare_receipt,
+    process_confirmation,
+    reconcile_by_hash,
+)
+from api.v1.services.fiat_issuance import approve_and_issue
+from api.v1.services.idempotency import run_idempotent
+from api.v1.services.access import require_invest_access
+from api.v1.services.money import display_minor
+from api.v1.services.orders import (
+    CREATED,
+    CRYPTO_KIND,
+    FAILED,
+    FIAT_KIND,
+    attach_proof,
+    create_order,
+    get_order,
+    reject_order,
+)
 from blockchain.nft_utils import MIN_RELAYER_XLM
+from blockchain.stellar.network import current_network_name
 from blockchain.stellar.stellar_utils import get_spendable_xlm_balance
 from config import EARASTELLAR_PROMOTER
 from stellar_sdk.exceptions import NotFoundError
@@ -38,6 +74,7 @@ def read_invest_promoter_contribution_list(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int
 ):
@@ -49,7 +86,7 @@ def read_invest_promoter_contribution_list(
     if not invest_project:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
 
-    q = db.query(models_user.UsersInvest.invest_id, models_user.UsersInvest.num_tokens, models_user.UsersInvest.price_token, models_user.UsersInvest.date_created, models_user.UsersInvest.phase)
+    q = db.query(models_user.UsersInvest.invest_id, models_user.UsersInvest.num_tokens, models_user.UsersInvest.price_token, models_user.UsersInvest.currency, models_user.UsersInvest.date_created, models_user.UsersInvest.phase)
     q = q.filter(models_user.UsersInvest.invest_id == invest_id)
     q = q.filter(models_user.UsersInvest.user_id == EARASTELLAR_PROMOTER)
     list_contributions = q.all()
@@ -59,7 +96,7 @@ def read_invest_promoter_contribution_list(
         aux = Object()
         aux.invest_id = item.invest_id
         aux.num_tokens = item.num_tokens
-        aux.price_token = item.price_token
+        aux.price_token = display_minor(item.price_token, item.currency)
         aux.phase = item.phase
         aux.date_created = item.date_created
         list_contributions_out.append(aux)
@@ -121,6 +158,7 @@ def read_users_investors_projects(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
         refund_type: int = -1  # cuando es -1 es el listado de inversores, cuando es 40 es devoluciones y 42 amortizaciones
@@ -133,7 +171,7 @@ def read_users_investors_projects(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
 
     # se recuperan todos los usuarios que han invertido en el proyecto
-    q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.user_id, models_user.UsersInvest.num_tokens, models_user.UsersInvest.price_token,
+    q = db.query(models_user.UsersInvest.id, models_user.UsersInvest.user_id, models_user.UsersInvest.num_tokens, models_user.UsersInvest.price_token, models_user.UsersInvest.currency,
                  models_user.User.email, models_user.UsersInvest.type, models_user.UsersInvest.parent_id, models_user.UsersInvest.phase)
     q = q.filter(models_user.UsersInvest.invest_id == invest_id)
     q = q.filter(models_user.UsersInvest.user_id == models_user.User.id)
@@ -152,6 +190,7 @@ def read_users_investors_projects(
         aux.user_invest_id = user_invest.id
         aux.value = user_invest.num_tokens * user_invest.price_token
         aux.price_token = user_invest.price_token
+        aux.currency = user_invest.currency
         aux.num_tokens = user_invest.num_tokens
         aux.phase = user_invest.phase
 
@@ -173,9 +212,15 @@ def read_users_investors_projects(
                         user_invest_out.value = user_invest_out.num_tokens * user_invest_out.price_token
 
     # no devolvemos las que tengan 0 tokens
+    list_invest_out = [i for i in list_invest_out if i.num_tokens != 0]
+
     for user_invest_out in list_invest_out:
-        if user_invest_out.num_tokens == 0:
-            list_invest_out.remove(user_invest_out)
+        user_invest_out.value = display_minor(
+            user_invest_out.value, user_invest_out.currency
+        )
+        user_invest_out.price_token = display_minor(
+            user_invest_out.price_token, user_invest_out.currency
+        )
 
     aux = Object()
     aux.list_users_tokens = list_invest_out
@@ -203,6 +248,7 @@ def read_investors_refund_list(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
         refund_type: int = const.USERS_INVEST_TYPE_REFUND,
@@ -231,30 +277,20 @@ def create_invest_promoter_contribution(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
         num_tokens: int,
 ):
-    """
-    aportacion de capital de un promotor, hecha desde el admin, tendra blockchain dependiendo de la plataforma
-    """
-    # comprobamos que exista el invest_id
-    invest_project = db.query(models_invest.Invest).filter(models_invest.Invest.id == invest_id).first()
-    if not invest_project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
+    """Deprecated: direct-mint contribution disabled.
 
-    # si el proyecto ya se ha cerrado error
-    if invest_project.is_completed:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.El proyecto ya se ha cerrado")
-
-    return _buy_user_invest_tokens(
-        db=db,
-        
-        user_id=EARASTELLAR_PROMOTER,
-        invest_id=invest_id,
-        num_tokens=num_tokens,
-        type_buy=const.USERS_INVEST_TYPE_BUY,
-        buy_subtype=const.BUY_SUBTYPE_PAYMENT_TRANSFER,  # como si fuese transferencia
+    It issued tokens without a persisted order, a quote or administrator
+    verification of a payment proof. A replacement promoter flow that goes
+    through the order machine has not been specified yet.
+    """
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="server.Direct promoter contributions are disabled; use the order flow",
     )
 
 
@@ -264,102 +300,24 @@ async def create_invest_user_contribution(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
         user_id: int,
         num_tokens: int,
-        user_invest_parent_id: int,  # si viene este dato distinto de 0 es una compra sin verificar que se va a verificar por el admin
+        user_invest_parent_id: int,
         signature_documents_id: str = None
 ):
-    # aportacion de capital de un usuario, hecha desde el admin
-    # tambien para verificar una transaccion hecha desde el user por transferencia y se verifica desde el admin
+    """Deprecated: direct-mint contribution disabled.
 
-    # comprobamos que exista el invest_id
-    invest_project = db.query(models_invest.Invest).filter(models_invest.Invest.id == invest_id).first()
-    if not invest_project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
-
-    # si el proyecto ya se ha cerrado error
-    if invest_project.is_completed:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.El proyecto ya se ha cerrado")
-
-    date_created = None
-    if user_invest_parent_id != 0:
-        # recuperamos el registro de user_invest_parent_id
-        q = db.query(models_user.UsersInvest)
-        q = q.filter(models_user.UsersInvest.id == user_invest_parent_id)
-        q = q.filter(models_user.UsersInvest.user_id == user_id)
-        q = q.filter(models_user.UsersInvest.invest_id == invest_id)
-        q = q.filter(models_user.UsersInvest.num_tokens == num_tokens)
-        # el padre tiene que ser o sin verificar o rechazado para poder volver a verificarlo
-        q = q.filter(or_(models_user.UsersInvest.type == const.USERS_INVEST_TYPE_BUY_WITHOUT_VERIFIED,
-                         models_user.UsersInvest.type == const.USERS_INVEST_TYPE_BUY_CARD_WITHOUT_VERIFIED,
-                         models_user.UsersInvest.type == const.USERS_INVEST_TYPE_BUY_REJECTED))
-        data_user_invest = q.first()
-        date_created = data_user_invest.date_created
-        if not data_user_invest:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Se ha producido un error inesperado")
-        # se recupera si existe un registro que ya este verificado o rechazado con ese parent_id para no duplicar
-        q = db.query(models_user.UsersInvest)
-        q = q.filter(models_user.UsersInvest.parent_id == user_invest_parent_id)
-        if q.count() > 0:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.La transacción ya se había ejecutado")
-
-    if not signature_documents_id or signature_documents_id == 'null' or signature_documents_id == '0':
-        signature_documents_id = None
-    try:
-        buy = _buy_user_invest_tokens(
-            db=db,
-            
-            user_id=user_id,
-            invest_id=invest_id,
-            num_tokens=num_tokens,
-            type_buy=const.USERS_INVEST_TYPE_BUY,
-            buy_subtype=const.BUY_SUBTYPE_PAYMENT_TRANSFER,  # como si fuese transferencia
-            user_contribution_by_admin=True,
-            date_created=date_created,
-            user_invest_parent_id=user_invest_parent_id,
-            signature_documents_id=signature_documents_id
-        )
-    except:
-        buy = _buy_user_invest_tokens(
-            db=db,
-            
-            user_id=user_id,
-            invest_id=invest_id,
-            num_tokens=num_tokens,
-            type_buy=const.USERS_INVEST_TYPE_BUY,
-            buy_subtype=const.BUY_SUBTYPE_PAYMENT_TRANSFER,  # como si fuese transferencia
-            user_contribution_by_admin=True,
-            date_created=date_created,
-            user_invest_parent_id=user_invest_parent_id,
-            signature_documents_id=signature_documents_id,
-            financing_phase=False
-        )
-
-    # se manda email al usuario
-    db_user = _get_user_by_id(db=db, user_id=user_id)
-    q = db.query(models_user.User.email)
-    q = q.filter(models_user.User.id == user_id)
-    data_email = q.first()
-    q = db.query(models_invest.Invest.name, models_invest.Invest.name_EN, models_invest.Invest.slug)
-    q = q.filter(models_invest.Invest.id == invest_id)
-    data_invest = q.first()
-    name = data_invest.name_EN
-    if db_user.language == 'es':
-        name = data_invest.name
-    await emails.send_email_buy_fiat_without_verified_ok(
-        language=db_user.language,
-        
-        email=data_email.email,
-        project_name=name,
-        token_number=str(num_tokens),
-        token_value=str(num_tokens * buy.price_token),
-        symbol_fiat="EUR"
+    This route minted on behalf of a user without an `invest_order`, a persisted
+    quote or a proof verified against that order. Administrator verification now
+    happens through `POST /buy_tokens/{order_id}/approve`.
+    """
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="server.Direct contributions are disabled; approve a fiat order instead",
     )
-
-    return buy
-
 
 
 @router.post("/user_contribution_refund/{invest_id}/{user_id}/{user_invest_id}")
@@ -368,142 +326,362 @@ async def create_invest_user_contribution_refund(
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+        invest_scope: Any = Depends(require_invest_scope()),
 
         invest_id: int,
         user_id: int,
         user_invest_id: int,
         refund_type: int = const.USERS_INVEST_TYPE_REFUND,
-        num_tokens: int
+        num_tokens: int,
+        idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     # se devuelve la compra de un usuario
 
-    # comprobamos que exista el invest_id
-    invest_project = db.query(models_invest.Invest).filter(models_invest.Invest.id == invest_id).first()
-    if not invest_project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
+    def command():
+        # comprobamos que exista el invest_id
+        invest_project = db.query(models_invest.Invest).filter(models_invest.Invest.id == invest_id).first()
+        if not invest_project:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Invest not found")
 
-    # si el proyecto ya se ha cerrado error
-    if invest_project.is_completed:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.El proyecto ya se ha cerrado")
+        # si el proyecto ya se ha cerrado error
+        if invest_project.is_completed:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.El proyecto ya se ha cerrado")
 
-    # comprobamos que el usuario tenga invertida la cantidad suficiente para poder devolverle y no se haya devuelto ya
+        # se recupera la inversion que se va a devolver
+        q = db.query(models_user.UsersInvest)
+        q = q.filter(models_user.UsersInvest.user_id == user_id)
+        q = q.filter(models_user.UsersInvest.invest_id == invest_id)
+        q = q.filter(models_user.UsersInvest.id == user_invest_id)
+        q = q.filter(models_user.UsersInvest.type == const.USERS_INVEST_TYPE_BUY)
+        invest_to_refund = q.first()
+        if not invest_to_refund:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.No se ha encontrado la inversión")
 
-    # se recupera la inversion que se va a devolver
-    q = db.query(models_user.UsersInvest)
-    q = q.filter(models_user.UsersInvest.user_id == user_id)
-    q = q.filter(models_user.UsersInvest.invest_id == invest_id)
-    q = q.filter(models_user.UsersInvest.id == user_invest_id)
-    q = q.filter(models_user.UsersInvest.type == const.USERS_INVEST_TYPE_BUY)
-    invest_to_refund = q.first()
-    if not invest_to_refund:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.No se ha encontrado la inversión")
+        # comprobamos que no exista ya una devolución sobre esa inversión y que sume ya el total de tokens
+        q = db.query(func.sum(models_user.UsersInvest.num_tokens).label("num_tokens"))
+        q = q.filter(models_user.UsersInvest.user_id == user_id)
+        q = q.filter(models_user.UsersInvest.invest_id == invest_id)
+        q = q.filter(models_user.UsersInvest.parent_id == user_invest_id)
+        q = q.filter(or_(models_user.UsersInvest.type == const.USERS_INVEST_TYPE_REFUND,
+                         models_user.UsersInvest.type == const.USERS_INVEST_TYPE_REFUND_PARTIAL,
+                         models_user.UsersInvest.type == const.USERS_INVEST_TYPE_CLOSE_PROJECT_REFUND))
+        num_tokens_already_refund = q.first().num_tokens
+        if not num_tokens_already_refund:
+            num_tokens_already_refund = 0
+        if num_tokens_already_refund + num_tokens > invest_to_refund.num_tokens:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.La inversión ya se ha devuelto con anterioridad")
 
-    # comprobamos que no exista ya una devolución sobre esa inversión y que sume ya el total de tokens
-    q = db.query(func.sum(models_user.UsersInvest.num_tokens).label("num_tokens"))
-    q = q.filter(models_user.UsersInvest.user_id == user_id)
-    q = q.filter(models_user.UsersInvest.invest_id == invest_id)
-    q = q.filter(models_user.UsersInvest.parent_id == user_invest_id)
-    q = q.filter(or_(models_user.UsersInvest.type == const.USERS_INVEST_TYPE_REFUND,
-                     models_user.UsersInvest.type == const.USERS_INVEST_TYPE_REFUND_PARTIAL,
-                     models_user.UsersInvest.type == const.USERS_INVEST_TYPE_CLOSE_PROJECT_REFUND))
-    num_tokens_already_refund = q.first().num_tokens
-    if not num_tokens_already_refund:
-        num_tokens_already_refund = 0
-    if num_tokens_already_refund + num_tokens > invest_to_refund.num_tokens:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.La inversión ya se ha devuelto con anterioridad")
+        if refund_type != const.USERS_INVEST_TYPE_REFUND and refund_type != const.USERS_INVEST_TYPE_REFUND_PARTIAL:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.El tipo de devolución no es correcto")
 
-    if refund_type != const.USERS_INVEST_TYPE_REFUND and refund_type != const.USERS_INVEST_TYPE_REFUND_PARTIAL:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.El tipo de devolución no es correcto")
-
-    # insertamos el registro de devolución
-    item = models_user.UsersInvest(
-        
-        user_id=user_id,
-        invest_id=invest_id,
-        num_tokens=num_tokens,
-        price_token=invest_to_refund.price_token,
-        value=invest_to_refund.price_token * num_tokens,
-        date_created=datetime.now(),
-        type=refund_type,
-        parent_id=invest_to_refund.id,
-        phase=invest_to_refund.phase
-    )
-    try:
-        # se guarda la devolucion de la compra
+        item = models_user.UsersInvest(
+            user_id=user_id,
+            invest_id=invest_id,
+            num_tokens=num_tokens,
+            currency=invest_to_refund.currency,
+            price_token=invest_to_refund.price_token,
+            value=invest_to_refund.price_token * num_tokens,
+            fees=0,
+            date_created=datetime.now(),
+            type=refund_type,
+            parent_id=invest_to_refund.id,
+            phase=invest_to_refund.phase,
+        )
         db.add(item)
         db.commit()
+        db.refresh(item)
+        return 200, {"ok": True, "user_invest_id": item.id}
 
-    except Exception as e:
-        print(e)
-        db.rollback()
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="server.Unexpected error")
+    key = idempotency_key or (
+        "invest-refund:"
+        f"{user_id}:{invest_id}:{user_invest_id}:{num_tokens}:{refund_type}"
+    )
+    status_code, body, _executed = run_idempotent(
+        db,
+        key=key,
+        command="invest_refund",
+        payload={
+            "user_id": int(user_id),
+            "invest_id": int(invest_id),
+            "user_invest_id": int(user_invest_id),
+            "num_tokens": int(num_tokens),
+            "refund_type": int(refund_type),
+        },
+        fn=command,
+    )
+    return JSONResponse(status_code=status_code, content=body)
 
 
 @router.post("/buy_tokens")
 async def buy_tokens(
         *,
+        request: Request,
         db: Session = Depends(_get_db),
         current_user: UserCurrentLogin = Depends(_get_user_login),
         access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN, roles.ROLE_USER])),
 
         invest_id: int = Form(..., ge=1),
         num_tokens: int = Form(..., ge=1),
-        type_buy: int = Form(...),  # 0-> wallet virtual 1->transferencia 2->tarjeta pero sin verificar
+        type_buy: int = Form(...),  # 0-> wallet virtual 1->transferencia 2->tarjeta
         signature_documents_id: int = Form(0, ge=0)
 ):
-    """
-    Compras de los usuarios a la plataforma
-    """
-    # se comprueba que exista la inversion
-    invest = _get_invest(db=db,  invest_id=invest_id)
+    """Create a fiat purchase order in `pending_payment`.
 
-    if invest.is_paused:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="server.el proyecto esta en pausa")
+    This route used to mint immediately. It now records the order and returns
+    it; tokens are issued only after the investor uploads a payment proof and
+    an administrator approves the order. `type_buy` is kept as the payment
+    method recorded on the order for the administrator's verification.
+    """
+    # Investors only buy for themselves; an administrator account reaching this
+    # route is limited to the invests granted to it.
+    if current_user.role == roles.ROLE_ADMIN:
+        require_invest_access(db, current_user, invest_id, request)
 
-    if not signature_documents_id:
-        signature_documents_id = None
-    item_buy = _buy_user_invest_tokens(
-        db=db,
-        
-        user_id=current_user.id,
+    order, _residual = create_order(
+        db,
+        user_id=int(current_user.id),
         invest_id=invest_id,
         num_tokens=num_tokens,
-        type_buy=const.USERS_INVEST_TYPE_BUY,
-        buy_subtype=type_buy,
-        signature_documents_id=signature_documents_id
+        kind=FIAT_KIND,
+    )
+    db.commit()
+    db.refresh(order)
+
+    return {
+        "order_id": order.id,
+        "status": order.status,
+        "amount": int(order.amount),
+        "unit_price": int(order.unit_price),
+        "total_payment": int(order.total_payment),
+        "payment_token": order.payment_token,
+        "treasury": order.treasury_address,
+        "network": order.network,
+        "phase": order.phase,
+        "payment_method": int(type_buy),
+    }
+
+
+@router.get("/buy_tokens/{order_id}")
+def read_order(
+        *,
+        request: Request,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN, roles.ROLE_USER])),
+
+        order_id: str,
+):
+    """Read one order. Owners and administrators only; foreign orders are 404.
+
+    An administrator is additionally limited to the invests granted to them, so
+    the order is resolved to its parent invest before anything is returned.
+    """
+    order = get_order(db, order_id)
+    if current_user.role != roles.ROLE_ADMIN:
+        if int(order.user_id) != int(current_user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="server.Order not found")
+    else:
+        require_invest_access(db, current_user, order.invest_id, request)
+
+    receipt = (
+        db.query(models_security.PaymentReceipt)
+        .filter(models_security.PaymentReceipt.order_id == str(order.id))
+        .first()
     )
 
-    db_user = _get_user_by_id(db=db,  user_id=current_user.id)
+    return {
+        "order_id": order.id,
+        "kind": order.kind,
+        "status": order.status,
+        "amount": int(order.amount),
+        "unit_price": int(order.unit_price),
+        "total_payment": int(order.total_payment),
+        "payment_token": order.payment_token,
+        "treasury": order.treasury_address,
+        "network": order.network,
+        "wallet": order.wallet_address,
+        "phase": order.phase,
+        "proof_uploaded": bool(order.proof_file),
+        "verified_at": order.verified_at,
+        "receipt_status": receipt.status if receipt else None,
+        "tx_hash": receipt.tx_hash if receipt else None,
+        "credited": bool(receipt and receipt.status == "paid"),
+    }
 
-    q = db.query(models_invest.Invest.name, models_invest.Invest.name_EN, models_invest.Invest.slug)
-    q = q.filter(models_invest.Invest.id == invest_id)
-    data_invest = q.first()
-    name = data_invest.name_EN
-    if db_user.language == 'es':
-        name = data_invest.name
 
-    await emails.send_email_buy_fiat_without_verified_ok(
-        language=db_user.language,
-        
-        email=db_user.email,
-        project_name=name,
-        token_number=str(item_buy.num_tokens),
-        token_value=str(item_buy.num_tokens * item_buy.price_token),
-        symbol_fiat="EUR"
-    )
+class ConfirmRequest(BaseModel):
+    tx_hash: str
 
-    if type_buy == 1:  # si es por transferencia se devuelven los datos del IBAN
-        name_bank = ''
-        beneficiary = ''
-        iban = ''
-        swift = ''
-        return {
-            'user_invest_id': item_buy.id,
-            'name_bank': name_bank,
-            'beneficiary': beneficiary,
-            'iban': iban,
-            'swift': swift,
-            'concept': f"{current_user.id}-earastellar-{item_buy.id}"
+
+class ReconcileRequest(BaseModel):
+    tx_hash: str
+
+
+def _run_confirmation(order_id: str, tx_hash: str) -> None:
+    """Background confirmation with its own session and a bounded attempt."""
+    db = SessionLocal()
+    try:
+        process_confirmation(db, order_id=order_id, tx_hash=tx_hash)
+    except Exception:
+        logging.exception("Background confirmation failed for order %s", order_id)
+    finally:
+        db.close()
+
+
+@router.post("/buy_tokens/{order_id}/confirm", status_code=status.HTTP_202_ACCEPTED)
+def confirm_order(
+        *,
+        db: Session = Depends(_get_db),
+        background_tasks: BackgroundTasks,
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_USER])),
+
+        order_id: str,
+        payload: ConfirmRequest,
+):
+    """Accept a transaction hash and confirm asynchronously.
+
+    The hash format is validated synchronously; everything else happens in the
+    background and the client polls `GET /buy_tokens/{order_id}`.
+    """
+    order = get_order(db, order_id)
+    if int(order.user_id) != int(current_user.id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="server.Order not found"
+        )
+    if order.kind != CRYPTO_KIND:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Only crypto orders are confirmed this way",
+        )
+    if order.status == FAILED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Order has already failed",
+        )
+    if order.status == CREATED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Order has no mint authorization",
+        )
+
+    tx_hash = normalize_tx_hash(payload.tx_hash)
+
+    def command():
+        receipt = prepare_receipt(db, order, tx_hash)
+        background_tasks.add_task(_run_confirmation, order.id, tx_hash)
+        return status.HTTP_202_ACCEPTED, {
+            "order_id": order.id,
+            "status": order.status,
+            "receipt_status": receipt.status,
+            "tx_hash": tx_hash,
         }
 
-    return {"ok": True}
+    status_code, body, _executed = run_idempotent(
+        db,
+        key=f"crypto-confirm:{order.id}:{tx_hash}",
+        command="crypto_confirm",
+        payload={
+            "order_id": order.id,
+            "tx_hash": tx_hash,
+            "user_id": int(current_user.id),
+        },
+        fn=command,
+    )
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.post("/buy_tokens/reconcile")
+def reconcile_transaction(
+        *,
+        request: Request,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+
+        payload: ReconcileRequest,
+):
+    """Re-run confirmation for a hash the backend already recorded.
+
+    The scope check runs against the invest of the receipt's order *before* any
+    confirmation work happens.
+    """
+    normalized = normalize_tx_hash(payload.tx_hash)
+    receipt = (
+        db.query(models_security.PaymentReceipt)
+        .filter(models_security.PaymentReceipt.network == current_network_name())
+        .filter(models_security.PaymentReceipt.tx_hash == normalized)
+        .first()
+    )
+    if not receipt:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="server.No backend receipt for this transaction hash",
+        )
+    receipt_order = get_order(db, receipt.order_id)
+    require_invest_access(db, current_user, receipt_order.invest_id, request)
+
+    result = reconcile_by_hash(db, normalized)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="server.No backend receipt for this transaction hash",
+        )
+    return result
+
+
+@router.post("/buy_tokens/{order_id}/proof")
+def upload_payment_proof(
+        *,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_USER])),
+
+        order_id: str,
+        file: UploadFile = File(...),
+):
+    """Attach the fiat payment proof to a `pending_payment` order."""
+    order = get_order(db, order_id)
+    order = attach_proof(
+        db, order=order, upload=file, user_id=int(current_user.id)
+    )
+    return {
+        "order_id": order.id,
+        "status": order.status,
+        "proof_uploaded": True,
+    }
+
+
+@router.post("/buy_tokens/{order_id}/approve")
+def approve_payment(
+        *,
+        request: Request,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+
+        order_id: str,
+):
+    """Verify the proof, mint the tokens and confirm the order."""
+    order = get_order(db, order_id)
+    require_invest_access(db, current_user, order.invest_id, request)
+    return approve_and_issue(db, order_id=order_id, admin_id=int(current_user.id))
+
+
+@router.post("/buy_tokens/{order_id}/reject")
+def reject_payment(
+        *,
+        request: Request,
+        db: Session = Depends(_get_db),
+        current_user: UserCurrentLogin = Depends(_get_user_login),
+        access: Any = Depends(_can_access_roles(roles_can_access=[roles.ROLE_ADMIN])),
+
+        order_id: str,
+        reason: str = Form(None, max_length=500),
+):
+    pending = get_order(db, order_id)
+    require_invest_access(db, current_user, pending.invest_id, request)
+    order = reject_order(
+        db, order_id=order_id, admin_id=int(current_user.id), reason=reason
+    )
+    return {"order_id": order.id, "status": order.status}

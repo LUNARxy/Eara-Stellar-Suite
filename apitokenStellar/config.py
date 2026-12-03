@@ -1,7 +1,75 @@
-from typing import List, Union
+from typing import Any, Dict, List, Optional, Union
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Cross-origin access for local development only. The two Vue apps are served
+# from these ports by `vue.config.js` (admin 8081, investor 8082) and 8080 is
+# the documented default. An explicit list is required in every other
+# environment; see `CORS_ALLOWED_ORIGINS` below.
+DEVELOPMENT_CORS_ORIGINS = [
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
+    "http://localhost:8081",
+    "http://127.0.0.1:8081",
+    "http://localhost:8082",
+    "http://127.0.0.1:8082",
+]
+
+# Single source of truth for every network-dependent value (OpenSpec 12.3).
+#
+# `STELLAR_NETWORK` selects one row; endpoints, passphrase, the Compliance
+# registry and the native Stellar Asset Contract are derived from that row. Do
+# not add a second, independent setting for any of these values: the previous
+# defaults mixed mainnet Horizon with a testnet RPC endpoint, which produced
+# signatures that failed on-chain with no clear error.
+#
+# Contract addresses are part of the table on purpose. The global registry is
+# deployed per network, so it is a property of the network, not a free-form
+# override. `None` means "no registry deployed on this network yet"; selecting
+# that network fails closed at the operation that needs it instead of silently
+# writing to another chain's registry.
+STELLAR_NETWORKS: Dict[str, Dict[str, Any]] = {
+    "testnet": {
+        "horizon_url": "https://horizon-testnet.stellar.org",
+        "rpc_url": "https://soroban-testnet.stellar.org",
+        "network_passphrase": "Test SDF Network ; September 2015",
+        "compliant_id_contract_id": (
+            "CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC"
+        ),
+    },
+    "mainnet": {
+        "horizon_url": "https://horizon.stellar.org",
+        # SDF does not run a public Soroban RPC for mainnet; this is the
+        # community endpoint the ecosystem documents. Mainnet is not a
+        # supported deployment target yet and has no registry in the table.
+        "rpc_url": "https://mainnet.sorobanrpc.com",
+        "network_passphrase": "Public Global Stellar Network ; September 2015",
+        "compliant_id_contract_id": None,
+    },
+    "futurenet": {
+        "horizon_url": "https://horizon-futurenet.stellar.org",
+        "rpc_url": "https://rpc-futurenet.stellar.org",
+        "network_passphrase": "Test SDF Future Network ; October 2022",
+        "compliant_id_contract_id": None,
+    },
+}
+
+# Development keeps a safe default so a checkout starts without extra setup.
+# Production must name its network explicitly; the validator below enforces it.
+DEFAULT_STELLAR_NETWORK = "testnet"
+
+
+def _native_sac_contract_id(passphrase: str) -> str:
+    """Address of the native XLM Stellar Asset Contract for a network.
+
+    Derived from the passphrase because the native asset has no configured
+    address; `native` in the database is only a marker. Keeping the derivation
+    here means the selector, the signing path and the SAC cannot disagree.
+    """
+    from stellar_sdk import Asset
+
+    return Asset.native().contract_id(passphrase)
 
 
 class Settings(BaseSettings):
@@ -9,6 +77,7 @@ class Settings(BaseSettings):
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
 
+    ENVIRONMENT: str = "development"
     IS_DEVELOPMENT_ENVIROMENT: bool = True
     DEV_EMAILS: List[str] = [""]
 
@@ -23,12 +92,18 @@ class Settings(BaseSettings):
 
     SLUG_PORJECT_RESIGN: str = ""
 
-    STELLAR_HORIZON_URL: str = "https://horizon.stellar.org"
-    STELLAR_RPC_URL: str = "https://soroban-testnet.stellar.org"
-    STELLAR_NETWORK_PASSPHRASE: str = "Public Global Stellar Network ; September 2015"
-    COMPLIANT_ID_CONTRACT_ID: str = (
-        "CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC"
-    )
+    # --- Stellar network selector (OpenSpec 12.3) ----------------------------
+    # `STELLAR_NETWORK` is the only network input. The four legacy variables
+    # below are accepted for backwards compatibility but are not independent:
+    # when present they must agree with the selected table row, and the table
+    # value is what the application actually uses.
+    STELLAR_NETWORK: Optional[str] = None
+    STELLAR_HORIZON_URL: Optional[str] = None
+    STELLAR_RPC_URL: Optional[str] = None
+    STELLAR_NETWORK_PASSPHRASE: Optional[str] = None
+    COMPLIANT_ID_CONTRACT_ID: Optional[str] = None
+    # Derived from the selector at startup; never configure it directly.
+    STELLAR_NATIVE_SAC_CONTRACT_ID: str = ""
 
     # The Stellar signing keys are NOT environment variables: they live in Vault
     # (see vault/vault_client.py). Keeping them here as well would mean two
@@ -36,13 +111,247 @@ class Settings(BaseSettings):
 
     JWT_SECRET_KEY: str
 
+    # --- Session transport (OpenSpec `session-security`, tasks 8.1-8.4) -------
+    # Access tokens are short-lived and stay in client memory; the refresh
+    # token rotates on every use and travels only in an HttpOnly cookie.
+    AUTH_ACCESS_TOKEN_EXPIRE_MINUTES: int = 10
+    AUTH_REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
+    AUTH_REFRESH_COOKIE_NAME: str = "eara_refresh"
+    AUTH_CSRF_COOKIE_NAME: str = "eara_csrf"
+    AUTH_COOKIE_PATH: str = "/v1/public/login"
+    AUTH_COOKIE_DOMAIN: Optional[str] = None
+    # None keeps the Secure flag on outside development, where the stack is
+    # served over plain http. Set it explicitly to override either way.
+    AUTH_COOKIE_SECURE: Optional[bool] = None
+    AUTH_COOKIE_SAMESITE: str = "lax"
+
+    # Exact per-environment origin allowlist. Empty means "no cross-origin
+    # access", which is the only safe default outside development.
+    CORS_ALLOWED_ORIGINS: List[str] = []
+
+    # --- Authentication throttling and password reset (task 8.5) -------------
+    # In-process counters (no Redis in this stack): one failure window per
+    # process, with the proxy limit as the independent second layer. See
+    # docs/rate-limits.md before changing these.
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: int = 900
+    AUTH_LOGIN_ACCOUNT_FAILURES: int = 5
+    AUTH_LOGIN_IP_FAILURES: int = 20
+    AUTH_BACKOFF_BASE_SECONDS: int = 30
+    AUTH_BACKOFF_MAX_SECONDS: int = 900
+    AUTH_REGISTER_ATTEMPTS: int = 10
+    AUTH_RESET_REQUEST_ACCOUNT_ATTEMPTS: int = 5
+    AUTH_RESET_REQUEST_IP_ATTEMPTS: int = 20
+    AUTH_RESET_CONFIRM_IP_ATTEMPTS: int = 20
+    AUTH_KYC_SUBMISSION_ATTEMPTS: int = 20
+    AUTH_RESET_TOKEN_TTL_MINUTES: int = 15
+
     LOCK_FILE: str = ""
     LOCK_FILE_KYC: str = ""
+
+    # --- Upload admission and PDF bounds (task 11.4) -------------------------
+    # `MAX_UPLOAD_BYTES` mirrors `client_max_body_size` in the edge proxy: the
+    # proxy is the outer wall, the application answers JSON `413` just below it.
+    # If you change one, change both (see docs/uploads.md).
+    MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024
+    # Pillow decode bound for images, checked from the header before decoding.
+    UPLOAD_IMAGE_MAX_PIXELS: int = 40_000_000
+    # PDF bounds. Page/pixel/side/ratio are measured by `pdfinfo` in an isolated
+    # worker; the timeout bounds the worker itself. See services/pdf_inspector.py.
+    UPLOAD_PDF_MAX_PAGES: int = 50
+    UPLOAD_PDF_MAX_PIXELS: int = 120_000_000
+    UPLOAD_PDF_MAX_PAGE_SIDE_POINTS: int = 14_400
+    UPLOAD_PDF_MAX_EXPANSION_RATIO: float = 100_000.0
+    UPLOAD_PDF_RENDER_DPI: int = 200
+    UPLOAD_PDF_TIMEOUT_SECONDS: float = 15.0
+    UPLOAD_PDF_WORKER_MEMORY_BYTES: int = 512 * 1024 * 1024
+    # Worker slots and how long an upload waits for one before being refused.
+    UPLOAD_PDF_CONCURRENCY: int = 2
+    UPLOAD_PDF_QUEUE_TIMEOUT_SECONDS: float = 5.0
+
+    # --- Antivirus hook (task 11.6) ------------------------------------------
+    # Empty means "no scanner configured". `ANTIVIRUS_REQUIRED` turns a missing
+    # or broken scanner into a refused upload instead of an unscanned one; set
+    # both in every environment beyond a single-developer local stack. See
+    # docs/uploads.md for when scanning is mandatory.
+    ANTIVIRUS_COMMAND: str = ""
+    ANTIVIRUS_REQUIRED: bool = False
+    ANTIVIRUS_TIMEOUT_SECONDS: float = 60.0
+
+    # --- KYC document protection (task 11.5) ---------------------------------
+    # KYC files are envelope-encrypted with a Vault Transit data key and stored
+    # under their own root, never under `public/`. The root is mounted as a
+    # separate volume in docker-compose and is created with mode 0700.
+    # `KYC_TRANSIT_KEY_NAME` is the Transit key the data keys are wrapped with;
+    # the app refuses to operate when Vault cannot answer (fail closed).
+    KYC_STORAGE_ROOT: str = "private/kyc"
+    KYC_TRANSIT_MOUNT: str = "transit"
+    KYC_TRANSIT_KEY_NAME: str = "eara-kyc-documents"
+    # Signed download URLs: short-lived by contract. The ceiling is enforced so
+    # a misconfiguration cannot mint a long-lived link.
+    KYC_SIGNED_URL_TTL_SECONDS: int = 300
+    # Retention window for a KYC file. Purged by `services.kyc_retention`.
+    KYC_RETENTION_DAYS: int = 1825
 
     AWS_ENDPOINT_URL: str = (
         "http://localhost:4566" if IS_DEVELOPMENT_ENVIROMENT else None
     )
     AWS_REGION_NAME: str = "us-east-1"
+
+    @field_validator("ENVIRONMENT", mode="before")
+    @classmethod
+    def normalize_environment(cls, v):
+        value = str(v or "development").strip().lower()
+        if value not in {"development", "test", "production"}:
+            raise ValueError(
+                "ENVIRONMENT must be one of development, test or production"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def resolve_stellar_network(self):
+        """Derive every network-dependent value from `STELLAR_NETWORK`.
+
+        The legacy variables are validated so a configuration that names one
+        network but carries another network's endpoint, passphrase or contract
+        fails loudly at startup instead of producing invalid signatures. The
+        effective values always come from the table, never from the overrides.
+        """
+        name = str(self.STELLAR_NETWORK or "").strip().lower()
+        if not name:
+            if self.ENVIRONMENT == "production":
+                raise ValueError(
+                    "STELLAR_NETWORK must be set explicitly in production"
+                )
+            name = DEFAULT_STELLAR_NETWORK
+        if name not in STELLAR_NETWORKS:
+            raise ValueError(
+                "STELLAR_NETWORK must be one of "
+                + ", ".join(sorted(STELLAR_NETWORKS))
+            )
+
+        row = STELLAR_NETWORKS[name]
+        for field_name, expected in (
+            ("STELLAR_HORIZON_URL", row["horizon_url"]),
+            ("STELLAR_RPC_URL", row["rpc_url"]),
+            ("STELLAR_NETWORK_PASSPHRASE", row["network_passphrase"]),
+            ("COMPLIANT_ID_CONTRACT_ID", row["compliant_id_contract_id"]),
+        ):
+            provided = getattr(self, field_name)
+            if provided is None or str(provided).strip() == "":
+                continue
+            if str(provided).strip() != (expected or ""):
+                raise ValueError(
+                    f"{field_name} conflicts with STELLAR_NETWORK={name}; "
+                    "derive it from the selector instead of setting it"
+                )
+
+        self.STELLAR_NETWORK = name
+        self.STELLAR_HORIZON_URL = row["horizon_url"]
+        self.STELLAR_RPC_URL = row["rpc_url"]
+        self.STELLAR_NETWORK_PASSPHRASE = row["network_passphrase"]
+        self.COMPLIANT_ID_CONTRACT_ID = row["compliant_id_contract_id"] or ""
+        self.STELLAR_NATIVE_SAC_CONTRACT_ID = _native_sac_contract_id(
+            row["network_passphrase"]
+        )
+        return self
+
+    @model_validator(mode="after")
+    def reject_weak_production_secrets(self):
+        if self.ENVIRONMENT != "production":
+            return self
+        if self.IS_DEVELOPMENT_ENVIROMENT:
+            raise ValueError(
+                "IS_DEVELOPMENT_ENVIROMENT must be false when ENVIRONMENT=production"
+            )
+
+        secret = str(self.JWT_SECRET_KEY or "")
+        if len(secret) < 32:
+            raise ValueError(
+                "JWT_SECRET_KEY is too short for production (minimum 32 characters)"
+            )
+        lowered = secret.lower()
+        for marker in (
+            "test",
+            "dev",
+            "changeme",
+            "change-me",
+            "password",
+            "secret",
+            "admin",
+            "0123456789abcdef",
+        ):
+            if marker in lowered:
+                raise ValueError(
+                    "JWT_SECRET_KEY looks like a development or test secret"
+                )
+
+        database_url = str(self.SQLALCHEMY_DATABASE_URL or "")
+        for marker in ("eara-app-dev", "eara-migrate-dev", ":root@", "password"):
+            if marker in database_url:
+                raise ValueError(
+                    "SQLALCHEMY_DATABASE_URL uses a development database credential"
+                )
+
+        if self.HVAC_TOKEN and "dev" in self.HVAC_TOKEN.lower():
+            raise ValueError("HVAC_TOKEN looks like a development token")
+        return self
+
+    @field_validator("CORS_ALLOWED_ORIGINS", mode="before")
+    @classmethod
+    def assemble_cors_origins(cls, v) -> List[str]:
+        if v is None or v == "":
+            return []
+        if isinstance(v, str):
+            import json
+
+            try:
+                parsed = json.loads(v)
+            except json.JSONDecodeError:
+                parsed = [item.strip() for item in v.split(",")]
+            v = [parsed] if isinstance(parsed, str) else parsed
+        origins: List[str] = []
+        for origin in v:
+            origin = str(origin).strip().rstrip("/")
+            if not origin:
+                continue
+            if origin == "*":
+                raise ValueError(
+                    "CORS_ALLOWED_ORIGINS must list explicit origins, not '*'"
+                )
+            origins.append(origin)
+        return origins
+
+    @field_validator("KYC_SIGNED_URL_TTL_SECONDS")
+    @classmethod
+    def validate_kyc_signed_url_ttl(cls, v):
+        ttl = int(v)
+        if ttl < 30:
+            raise ValueError("KYC_SIGNED_URL_TTL_SECONDS must be at least 30 seconds")
+        if ttl > 900:
+            raise ValueError("KYC_SIGNED_URL_TTL_SECONDS must not exceed 900 seconds")
+        return ttl
+
+    @field_validator("KYC_RETENTION_DAYS")
+    @classmethod
+    def validate_kyc_retention_days(cls, v):
+        days = int(v)
+        if days < 1:
+            raise ValueError("KYC_RETENTION_DAYS must be at least 1 day")
+        return days
+
+    @field_validator("AUTH_COOKIE_SAMESITE", mode="before")
+    @classmethod
+    def normalize_samesite(cls, v):
+        value = str(v or "lax").strip().lower()
+        if value not in {"lax", "strict", "none"}:
+            raise ValueError("AUTH_COOKIE_SAMESITE must be lax, strict or none")
+        return value
+
+    @model_validator(mode="after")
+    def apply_development_defaults(self):
+        if not self.CORS_ALLOWED_ORIGINS and self.ENVIRONMENT == "development":
+            self.CORS_ALLOWED_ORIGINS = list(DEVELOPMENT_CORS_ORIGINS)
+        return self
 
     @field_validator("DEV_EMAILS", mode="before")
     @classmethod
@@ -62,6 +371,7 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # Mantener compatibilidad con el resto del código que importa variables directas de config
+ENVIRONMENT = settings.ENVIRONMENT
 IS_DEVELOPMENT_ENVIROMENT = settings.IS_DEVELOPMENT_ENVIROMENT
 DEV_EMAILS = settings.DEV_EMAILS
 SQLALCHEMY_DATABASE_URL = settings.SQLALCHEMY_DATABASE_URL
@@ -71,15 +381,34 @@ HVAC_PASSWORD = settings.HVAC_PASSWORD
 HVAC_TOKEN = settings.HVAC_TOKEN
 SLUG_PORJECT_RESIGN = settings.SLUG_PORJECT_RESIGN
 
+STELLAR_NETWORK = settings.STELLAR_NETWORK
 STELLAR_HORIZON_URL = settings.STELLAR_HORIZON_URL
 STELLAR_RPC_URL = settings.STELLAR_RPC_URL
 STELLAR_NETWORK_PASSPHRASE = settings.STELLAR_NETWORK_PASSPHRASE
+STELLAR_NATIVE_SAC_CONTRACT_ID = settings.STELLAR_NATIVE_SAC_CONTRACT_ID
 COMPLIANT_ID_CONTRACT_ID = settings.COMPLIANT_ID_CONTRACT_ID
 
 JWT_SECRET_KEY = settings.JWT_SECRET_KEY
 
+AUTH_ACCESS_TOKEN_EXPIRE_MINUTES = settings.AUTH_ACCESS_TOKEN_EXPIRE_MINUTES
+AUTH_REFRESH_TOKEN_EXPIRE_MINUTES = settings.AUTH_REFRESH_TOKEN_EXPIRE_MINUTES
+AUTH_REFRESH_COOKIE_NAME = settings.AUTH_REFRESH_COOKIE_NAME
+AUTH_CSRF_COOKIE_NAME = settings.AUTH_CSRF_COOKIE_NAME
+AUTH_COOKIE_PATH = settings.AUTH_COOKIE_PATH
+AUTH_COOKIE_DOMAIN = settings.AUTH_COOKIE_DOMAIN
+AUTH_COOKIE_SECURE = settings.AUTH_COOKIE_SECURE
+AUTH_COOKIE_SAMESITE = settings.AUTH_COOKIE_SAMESITE
+CORS_ALLOWED_ORIGINS = settings.CORS_ALLOWED_ORIGINS
+
 LOCK_FILE = settings.LOCK_FILE
 LOCK_FILE_KYC = settings.LOCK_FILE_KYC
+
+MAX_UPLOAD_BYTES = settings.MAX_UPLOAD_BYTES
+UPLOAD_PDF_MAX_PAGES = settings.UPLOAD_PDF_MAX_PAGES
+UPLOAD_PDF_TIMEOUT_SECONDS = settings.UPLOAD_PDF_TIMEOUT_SECONDS
+
+ANTIVIRUS_COMMAND = settings.ANTIVIRUS_COMMAND
+ANTIVIRUS_REQUIRED = settings.ANTIVIRUS_REQUIRED
 
 EARASTELLAR_PROMOTER = 17
 

@@ -1,4 +1,5 @@
 import calendar
+from decimal import Decimal, ROUND_HALF_UP
 from collections import defaultdict
 
 from sqlalchemy import asc, literal_column, func, or_, desc
@@ -11,11 +12,11 @@ from api.v1.models import models_user
 
 
 def _get_value_profit_percentage(
-        invest_value: float,
-        profit_percentage: float,
+        invest_value: int,
+        profit_percentage,
         investment_date: datetime,
         profit_day: int
-):
+) -> int:
     # se calcula el beneficio obtenido de cada inversion en la fecha del profit_day desde que se hizo la inversion
 
     # Get the current month and year from the system
@@ -25,7 +26,9 @@ def _get_value_profit_percentage(
     profit_day = profit_day - 1
 
     # Calculate the full monthly profit
-    monthly_profit = invest_value * (profit_percentage / 100)
+    monthly_profit = (
+        Decimal(int(invest_value)) * Decimal(str(profit_percentage)) / Decimal(100)
+    )
 
     # Get the number of days in the current month
     days_in_current_month = calendar.monthrange(current_year, current_month)[1]
@@ -54,10 +57,8 @@ def _get_value_profit_percentage(
         # Total profit: full month + extra days
         proportional_profit = full_month_profit + extra_days_profit
 
-    if proportional_profit > monthly_profit:
-        return monthly_profit
-    else:
-        return proportional_profit
+    result = monthly_profit if proportional_profit > monthly_profit else proportional_profit
+    return int(result.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def _get_list_user_profit_percentage(
@@ -164,7 +165,13 @@ def _get_list_user_profit_percentage(
             if profit_percentage:
                 profit_percentage_to_refund = profit_percentage.profit_percentage
                 # print(f'valor porcentage a devolver {profit_percentage_to_refund}')
-                value_to_refund = aux_user.value * profit_percentage_to_refund / 100
+                value_to_refund = int(
+                    (
+                        Decimal(int(aux_user.value))
+                        * Decimal(str(profit_percentage_to_refund))
+                        / Decimal(100)
+                    ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+                )
             aux_user.profit_to_refund = value_to_refund
             aux_user.profit_percentage_to_refund = profit_percentage_to_refund
 

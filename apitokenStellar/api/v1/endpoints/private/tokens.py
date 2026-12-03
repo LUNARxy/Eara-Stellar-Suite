@@ -1,36 +1,28 @@
-from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from starlette import status
 
-from api.v1 import const, roles
+from api.v1 import roles
 from api.v1.base.base import _can_access_roles
 from api.v1.base.base_invest import (
-    _get_invest,
     _get_invest_by_id_obligatory,
     _get_invest_by_slug_obligatory,
 )
-from api.v1.base.base_invest_mint_phases import _get_actual_phase_or_next
-from api.v1.base.base_login import UserCurrentLogin, _get_user_login
-from api.v1.base.base_marketplace import _buy_user_invest_tokens
+from api.v1.base.base_login import (
+    UserCurrentLogin,
+    _get_user_login,
+    require_invest_scope,
+)
 from api.v1.base.base_user import _get_user_by_id
 
 from api.v1.deps import _get_db
-from api.v1.emails import emails, emails_admin
 from api.v1.models import models_invest
-from blockchain.nft_utils import get_api_crypto_fiat_price
-from blockchain.stellar.stellar_keypair import (
-    sign_user_mint_with_token,
-    get_public_key as stellar_get_public_key,
-)
-from blockchain.stellar.stellar_utils import (
-    wait_for_soroban_transaction,
-    get_user_nonce,
-    resolve_payment_token_address,
-)
-from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
+from api.v1.services.orders import CRYPTO_KIND, create_order
+from api.v1.services.quotes import create_quote
+from api.v1.services.access import require_invest_access
+from api.v1.services.signed_mint import sign_quote
 
 router = APIRouter()
 
@@ -43,6 +35,7 @@ def get_contract_address(
     access: Any = Depends(
         _can_access_roles(roles_can_access=[roles.ROLE_ADMIN, roles.ROLE_USER])
     ),
+    invest_scope: Any = Depends(require_invest_scope()),
     invest_id: int,
 ):
     invest = _get_invest_by_id_obligatory(
@@ -68,42 +61,23 @@ def mint_signature_token_stellar(
     access: Any = Depends(
         _can_access_roles(roles_can_access=[roles.ROLE_ADMIN, roles.ROLE_USER])
     ),
+    invest_scope: Any = Depends(require_invest_scope()),
     invest_id: str = "",
     address: str,
     amount: int,
 ):
+    """Issue a v2 self-service mint authorization for the caller's own wallet.
+
+    Creates a crypto order and a persisted, single-use quote, then signs the
+    237-byte tag-2 preimage with the investor's wallet as `caller`. The contract
+    credits the caller, so the minted tokens belong to the paying wallet. No
+    custodial position is created: custody exists only for the fiat flow.
+
+    The client submits the transaction itself with the returned arguments:
+    `user_mint_with_token(caller, amount, payment_token, treasury,
+    total_payment, quote_id, nonce, expires_at, signature)`.
     """
-    Genera la firma off-chain para que el usuario pueda invocar user_mint_with_token
-    en el contrato Soroban LunarXY desde su propia wallet Stellar.
-
-    El backend NO envía ninguna transacción. El frontend recibe los parámetros
-    y la firma, construye la tx Soroban y la firma con la wallet del usuario
-    (Freighter, xBull, etc.).
-
-    Parámetros:
-        invest_id: ID del proyecto de inversión
-        address:   Dirección pública Stellar del usuario (G...)
-        amount:    Tokens a mintear (enteros, decimals=0)
-
-    Respuesta:
-        amount:         Tokens a mintear
-        payment_amount: Precio calculado en unidades base del token de pago (i128)
-        nonce:          Nonce on-chain actual del usuario (anti-replay)
-        uid:            user_id del usuario en la BD
-        signature:      Firma Ed25519 del backend en hex (128 chars = 64 bytes)
-        payment_token:  Contract ID del token de pago (C...)
-        contract:       Contract ID del contrato LunarXY (C...)
-    """
-    if current_user.kyc_valid != 1:
-        raise HTTPException(
-            status_code=status.HTTP_406_NOT_ACCEPTABLE,
-            detail="server.The user does not have a valid kyc",
-        )
-
-    db_user = _get_user_by_id(
-        db=db,
-        user_id=current_user.id,
-    )
+    db_user = _get_user_by_id(db=db, user_id=current_user.id)
     if not db_user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="server.User not found"
@@ -115,111 +89,61 @@ def mint_signature_token_stellar(
             detail="server.The address is not valid",
         )
 
-    invest = _get_invest(
-        db=db,
-        invest_id=invest_id,
+    order, residual = create_order(
+        db,
+        user_id=int(current_user.id),
+        invest_id=int(invest_id),
+        num_tokens=amount,
+        kind=CRYPTO_KIND,
     )
 
-    phase = _get_actual_phase_or_next(db=db, invest_id=invest_id)
-    if not phase.phase:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="server.InvestMintPhases not found",
-        )
-
-    # Calcular el precio en unidades del token de pago a partir del precio fiat de la fase
-    q = db.query(models_invest.InvestMintERC20Tokens)
-    q = q.filter(models_invest.InvestMintERC20Tokens.invest_id == invest_id)
-    q = q.filter(models_invest.InvestMintERC20Tokens.token_symbol == "XLM")
-    tokens_data = q.first()
-    if not tokens_data:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="server.InvestMintERC20Tokens not found",
-        )
-
-    try:
-        price_token_fiat = get_api_crypto_fiat_price(
-            phase.symbol_fiat, tokens_data.token_symbol
-        )
-    except RuntimeError:
-        # Sin precio no hay importe que firmar: la compra falla de forma
-        # controlada en lugar de firmar un importe inventado.
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="server.Price feed unavailable",
-        )
-    price_token_unit = int(
-        (phase.price_fiat * price_token_fiat) * (10**tokens_data.token_decimals)
+    invest = (
+        db.query(models_invest.Invest)
+        .filter(models_invest.Invest.id == int(order.invest_id))
+        .first()
     )
-    if phase.fee_percent > 0:
-        price_token_unit = int(price_token_unit * (1 + (phase.fee_percent / 100)))
 
-    # Obtener el nonce on-chain actual del usuario (llamada read-only, sin tx)
-    try:
-        nonce = get_user_nonce(
-            caller_public_key=address, contract_id=str(invest.contract_address)
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="server.Error al consultar el nonce on-chain",
-        )
+    quote = create_quote(
+        db, order=order, wallet_address=address, rounding_residual=residual
+    )
+    # The signature is the authorization; the order moves to `submitted` in the
+    # same commit that consumes the quote.
+    order.status = "submitted"
 
-    # El XLM nativo se guarda como 'native': `user_mint_with_token` hace
-    # `transfer_from` sobre el token de pago, así que hay que pasar la address
-    # del Stellar Asset Contract de XLM, no el marcador.
-    payment_token_address = resolve_payment_token_address(tokens_data.token_address)
-
-    # Firmar el mensaje con el layout exacto que espera el contrato Soroban:
-    #   SHA-256( amount(16 LE) | price(16 LE) | nonce(8 LE) | uid(8 LE) | contract_addr_xdr )
-    # La clave es la del invest, no la de la fase: el contrato guarda una única
-    # SignerKey, así que todas las fases de un invest comparten firmante.
-    # Vive en Vault y se lee en modo estricto: sin clave no se firma nada.
-    try:
-        signer_secret = get_vault_client().get_invest_signer(invest.id)
-    except SecretNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="server.Invest signer key not provisioned in Vault",
-        ) from exc
-    except SecretBackendError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="server.Vault is unreachable",
-        ) from exc
-
-    try:
-        sig_bytes = sign_user_mint_with_token(
-            secret_key=str(signer_secret),
-            contract_id=str(invest.contract_address),
-            amount=amount,
-            payment_amount=price_token_unit,
-            nonce=nonce,
-            uid=current_user.id,
-            payment_token_id=payment_token_address,
-        )
-        signer_public_key = stellar_get_public_key(str(signer_secret))
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="server.Error al firmar el mensaje Stellar",
-        )
+    signed = sign_quote(
+        db,
+        quote=quote,
+        order=order,
+        invest=invest,
+        user=db_user,
+        wallet_address=address,
+    )
 
     return {
-        "amount": amount,
-        "payment_amount": price_token_unit,
-        "nonce": nonce,
-        "uid": current_user.id,
-        "signature": sig_bytes.hex(),
-        "payment_token": payment_token_address,
-        "contract": str(invest.contract_address),
+        "order_id": order.id,
+        "quote_id": signed["quote_id"],
+        "amount": signed["amount"],
+        "payment_amount": signed["total_payment"],
+        "total_payment": signed["total_payment"],
+        "nonce": signed["nonce"],
+        "expires_at": signed["expires_at"],
+        "uid": int(current_user.id),
+        "signature": signed["signature"],
+        "signer_public_key": signed["signer_public_key"],
+        "payment_token": signed["payment_token"],
+        "treasury": signed["treasury"],
+        "contract": signed["contract"],
+        "caller": signed["caller"],
+        "network": signed["network"],
+        "network_id": signed["network_id"],
+        "function": signed["function"],
     }
 
 
 @router.get("/phase_tokens_data/{invest_slug}")
 def phase_tokens_data(
     *,
+    request: Request,
     db: Session = Depends(_get_db),
     current_user: UserCurrentLogin = Depends(_get_user_login),
     access: Any = Depends(
@@ -231,6 +155,9 @@ def phase_tokens_data(
         db=db,
         slug=invest_slug,
     )
+    # The route names the invest by slug, so the scope check resolves it here
+    # instead of in the dependency (which reads an `invest_id` path parameter).
+    require_invest_access(db, current_user, invest.id, request)
     q = db.query(models_invest.InvestMintERC20Tokens).filter(
         models_invest.InvestMintERC20Tokens.invest_id == invest.id
     )
@@ -256,51 +183,17 @@ async def check_transaction(
     tx_hash: str,
     signature_documents_id: int = 0,
 ):
-    invest = _get_invest(
-        db=db,
-        invest_id=invest_id,
-        status_invest=const.INVEST_STATUS_FINANCING_PHASE,
+    """Deprecated: unverified event-amount credit.
+
+    It credited whatever `amount` the event carried, without checking the
+    transaction against the order. Confirmation now happens through
+    `POST /v1/private/marketplace/buy_tokens/{order_id}/confirm`, which verifies
+    the invocation and enforces hash and order uniqueness.
+    """
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail=(
+            "server.Unverified transaction credit is disabled; "
+            "confirm the order with its transaction hash"
+        ),
     )
-
-    receipt = wait_for_soroban_transaction(tx_hash)
-    if not receipt.get("status"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="server.fallo al realizar el mint de los tokens",
-        )
-
-    # Para Stellar el hash es un string opaco — lo usamos directamente como mint_tx
-    num_tokens = receipt.get("amount", 0)
-    mint_tx = tx_hash
-
-    if not signature_documents_id:
-        signature_documents_id = None
-
-    buy = _buy_user_invest_tokens(
-        db=db,
-        user_id=current_user.id,
-        invest_id=invest.id,
-        num_tokens=num_tokens,
-        type_buy=const.USERS_INVEST_TYPE_BUY,
-        buy_subtype=const.BUY_SUBTYPE_PAYMENT_CRYPTO,
-        mint_tx=mint_tx,
-        signature_documents_id=signature_documents_id,
-    )
-
-    await emails.send_email_buy_fiat_without_verified_ok(
-        language=current_user.language,
-        email=current_user.email,
-        project_name=invest.name,
-        token_number=str(num_tokens),
-        token_value=str(num_tokens * buy.price_token),
-        symbol_fiat="EUR",
-    )
-
-    # se manda email al admin
-    await emails_admin.admin_send_email_user_buy_crypto(
-        email=current_user.email,
-        invest_id=invest.id,
-        project_name=invest.name,
-        num_tokens=num_tokens,
-    )
-    return {"status": "ok"}

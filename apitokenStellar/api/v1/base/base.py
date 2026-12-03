@@ -35,10 +35,22 @@ def _get_access_dependency_aux(
         roles_can_access: List
 ):
     # se recupera el rol del usuario del token
-    payload = jwt.decode(token, deps.SECRET_KEY, algorithms=[deps.ALGORITHM])
+    try:
+        payload = jwt.decode(token, deps.SECRET_KEY, algorithms=[deps.ALGORITHM])
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    # Un token de refresco no es una credencial de acceso.
+    if payload.get("token_use") != "access":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     user_role: str = payload.get("role")
-    # print(f'ROL USER: {user_role}')
-    # print(f'roles_can_access {roles_can_access}')
     if user_role not in roles_can_access:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The function is not found")
 

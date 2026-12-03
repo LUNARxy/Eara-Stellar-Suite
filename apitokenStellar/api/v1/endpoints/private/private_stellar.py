@@ -53,19 +53,7 @@ def get_is_trusted_issuer(
             detail="server.Error querying Stellar contract",
         )
 
-    if result:
-        user = (
-            db.query(models_user.User).filter(models_user.User.wallet_address == wallet).first()
-        )
-        if user:
-            if user.kyc_valid != 1:
-                obj_in = Object()
-                obj_in.kyc_valid = 1
-                _update(db=db, db_obj=user, obj_in=obj_in)
-                logging.info(f"KYC set to valid for user {user.id} (wallet {wallet})")
-        else:
-            logging.warning(f"Trusted issuer wallet {wallet} has no associated user")
-
+    # Issuer authority is not KYC state: this read never flips `kyc_valid`.
     return IsTrustedIssuerResponse(wallet=wallet, is_trusted_issuer=result)
 
 

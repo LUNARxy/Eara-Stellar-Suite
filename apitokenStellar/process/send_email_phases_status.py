@@ -115,11 +115,7 @@ logging.info("")
 logging.info("-------------------------------------------------")
 logging.info("Starting process to send email phases status")
 
-models_invest.Base.metadata.create_all(bind=engine)
-models_user.Base.metadata.create_all(bind=engine)
-
 session = sessionmaker(bind=engine)
-# models_invest.Base.metadata.create_all(bind=engine)
 db = session()
 
 loop = asyncio.get_event_loop()

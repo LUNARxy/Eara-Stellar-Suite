@@ -13,13 +13,15 @@ conserva autoridad sobre el contrato creado.
 
 import logging
 import os
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
 
-from stellar_sdk import Keypair, SorobanServer
-from stellar_sdk import scval
+from stellar_sdk import Address, Keypair, Network, SorobanServer, StrKey
+from stellar_sdk import scval, xdr
 from stellar_sdk.contract import ContractClient
+from stellar_sdk.utils import sha256
 
 from config import STELLAR_NETWORK_PASSPHRASE, STELLAR_RPC_URL
 from vault.vault_client import get_vault_client
@@ -71,7 +73,8 @@ def deploy_lunarxy_contract(
     name: str,
     symbol: str,
     wasm: Optional[bytes] = None,
-) -> str:
+    salt: Optional[bytes] = None,
+) -> "DeploymentResult":
     """
     Despliega una instancia del contrato LunarXY y devuelve su contract id.
 
@@ -87,9 +90,13 @@ def deploy_lunarxy_contract(
         name: Nombre del token.
         symbol: Símbolo del token.
         wasm: Wasm ya cargado; si se omite se lee del disco.
+        salt: Salt determinista de 32 bytes. El caller lo deriva del invest y
+            de la idempotency key, de modo que un reintento apunta al mismo
+            contract id en vez de crear otro. Sin salt, el SDK usa uno aleatorio.
 
     Returns:
-        El contract id (C...) de la instancia creada.
+        `DeploymentResult` con el contract id (C...) y el hash del wasm que la
+        red devolvió al subirlo.
     """
     if not 3 <= len(admins) <= 10:
         raise ValueError("The contract requires between 3 and 10 admins")
@@ -97,6 +104,8 @@ def deploy_lunarxy_contract(
         raise ValueError("Admins must not be repeated")
     if not 1 <= threshold <= len(admins):
         raise ValueError("Threshold must be between 1 and the number of admins")
+    if salt is not None and len(salt) != 32:
+        raise ValueError("salt must be 32 bytes long")
 
     if wasm is None:
         wasm = load_lunarxy_wasm()
@@ -131,8 +140,98 @@ def deploy_lunarxy_contract(
         signer=signer,
         soroban_server=server,
         constructor_args=constructor_args,
+        salt=salt,
         network_passphrase=STELLAR_NETWORK_PASSPHRASE,
     )
 
     logging.info("LunarXY contract deployed at %s", contract_id)
-    return contract_id
+    return DeploymentResult(contract_id=contract_id, wasm_hash=bytes(wasm_id).hex())
+
+
+def deploy_source_address() -> str:
+    """Public address of the platform deploy account (pays fees, holds no power)."""
+    return Keypair.from_secret(get_vault_client().get_platform_deploy()).public_key
+
+
+def derive_contract_id(
+    source_address: str, salt: bytes, network_passphrase: str = STELLAR_NETWORK_PASSPHRASE
+) -> str:
+    """Contract id a `create_contract` from `source_address` with `salt` produces.
+
+    Soroban derives the id from the network, the source account and the salt, so
+    it is known *before* the transaction is sent. Recording it lets a retry or
+    the reconciler recognise a contract that was created on-chain while the
+    backend was interrupted, instead of deploying a second one.
+    """
+    if len(salt) != 32:
+        raise ValueError("salt must be 32 bytes long")
+
+    preimage = xdr.HashIDPreimage(
+        xdr.EnvelopeType.ENVELOPE_TYPE_CONTRACT_ID,
+        contract_id=xdr.HashIDPreimageContractID(
+            network_id=xdr.Hash(Network(network_passphrase).network_id()),
+            contract_id_preimage=xdr.ContractIDPreimage(
+                xdr.ContractIDPreimageType.CONTRACT_ID_PREIMAGE_FROM_ADDRESS,
+                from_address=xdr.ContractIDPreimageFromAddress(
+                    address=Address(source_address).to_xdr_sc_address(),
+                    salt=xdr.Uint256(salt),
+                ),
+            ),
+        ),
+    )
+    return StrKey.encode_contract(sha256(preimage.to_xdr_bytes()))
+
+
+def wasm_hash_from_instance_entry(entry) -> Optional[str]:
+    """WASM hash of the contract instance in a `get_contract_data` result.
+
+    Returns None when the instance is a Stellar Asset Contract (no wasm) or the
+    entry does not hold a contract instance. Pure: no RPC, so it is testable.
+    """
+    try:
+        data = entry.xdr.data
+        if data.type != xdr.LedgerEntryType.CONTRACT_DATA:
+            return None
+        val = data.contract_data.val
+        if val.type != xdr.SCValType.SCV_CONTRACT_INSTANCE:
+            return None
+        executable = val.instance.executable
+        if executable.type != xdr.ContractExecutableType.CONTRACT_EXECUTABLE_WASM:
+            return None
+        return bytes(executable.wasm_hash.hash).hex()
+    except (AttributeError, TypeError):
+        return None
+
+
+def read_contract_wasm_hash(contract_id: str) -> Optional[str]:
+    """WASM hash currently deployed at `contract_id`, or None when it is absent.
+
+    Raises `ContractProbeError` when the RPC cannot answer: "could not check"
+    must never be reported as "does not exist", because the reconciler would
+    then mark a healthy deployment failed.
+    """
+    server = SorobanServer(STELLAR_RPC_URL)
+    try:
+        entry = server.get_contract_data(
+            contract_id=contract_id,
+            key=xdr.SCVal(xdr.SCValType.SCV_LEDGER_KEY_CONTRACT_INSTANCE),
+        )
+    except Exception as exc:
+        raise ContractProbeError(contract_id) from exc
+    if entry is None:
+        return None
+    return wasm_hash_from_instance_entry(entry)
+
+
+class ContractProbeError(RuntimeError):
+    """The chain could not be read; the recorded evidence was not disproved."""
+
+    def __init__(self, contract_id: str):
+        self.contract_id = contract_id
+        super().__init__(f"could not read contract {contract_id} from the Soroban RPC")
+
+
+@dataclass(frozen=True)
+class DeploymentResult:
+    contract_id: str
+    wasm_hash: str

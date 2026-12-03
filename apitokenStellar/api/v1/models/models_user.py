@@ -1,6 +1,18 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, DateTime, SmallInteger, Text, Float
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    SmallInteger,
+    String,
+    Text,
+)
 
 from api.v1.database import Base
 
@@ -12,6 +24,18 @@ class UserAdmin(Base):
     user = Column(String(50), nullable=False, index=True, unique=True)
     hashed_password = Column(String(200), nullable=False)
     date_created = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # `ROLE_SUPERADMIN` is global; `ROLE_PROJECT_ADMIN` acts only on the invests
+    # granted in `admin_invest_scope`. The default keeps the existing bootstrap
+    # administrator global: there is no admin-registration flow, and the first
+    # account must be able to reach the console. Any other creation path has to
+    # set this column explicitly, and an unknown value fails closed as a scoped
+    # administrator (see `api/v1/services/access.py`).
+    role = Column(
+        String(30),
+        nullable=False,
+        default="ROLE_SUPERADMIN",
+        server_default="ROLE_SUPERADMIN",
+    )
 
 
 class User(Base):
@@ -34,6 +58,9 @@ class User(Base):
     file_profile = Column(String(200), nullable=True)
 
     wallet_address = Column(String(200), nullable=True)
+    # Incremented on password, role, KYC or wallet changes so access tokens
+    # carrying an older value are rejected. See `session-security`.
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     is_promoter = Column(Boolean, nullable=False, default=False)
     is_active = Column(Boolean, nullable=False, default=False)
     active_token = Column(String(100), nullable=True)
@@ -171,7 +198,7 @@ class UserTickets(Base):
 class UserBankAccount(Base):
     __tablename__ = "users_bank_account"
 
-    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True, nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True, nullable=False)
     bic = Column(String(12), nullable=False)
     iban = Column(String(34), nullable=False)
     bank_country = Column(String(255), nullable=True)
@@ -191,13 +218,21 @@ class UserBankAccount(Base):
 class UsersInvest(Base):
     # inversiones de los usuarios
     __tablename__ = "users_invest"
+    __table_args__ = (
+        CheckConstraint("price_token >= 0", name="ck_users_invest_price_non_negative"),
+        CheckConstraint("value >= 0", name="ck_users_invest_value_non_negative"),
+        CheckConstraint("fees >= 0", name="ck_users_invest_fees_non_negative"),
+        CheckConstraint("currency IN ('EUR', 'XLM')", name="ck_users_invest_currency"),
+    )
     id = Column(Integer, primary_key=True, autoincrement=True)
     
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     invest_id = Column(Integer, ForeignKey("invest.id"), nullable=True)
     num_tokens = Column(Integer, nullable=False)
-    price_token = Column(Float, nullable=False)
-    value = Column(Float, nullable=False)
+    # Minor units: cents for EUR, stroops for XLM. See `api/v1/services/money.py`.
+    currency = Column(String(8), nullable=False, default="EUR", server_default="EUR")
+    price_token = Column(BigInteger, nullable=False)
+    value = Column(BigInteger, nullable=False)
     other_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     date_created = Column(DateTime, nullable=False, default=datetime.utcnow)
     type = Column(SmallInteger, nullable=False, index=True)
@@ -209,7 +244,7 @@ class UsersInvest(Base):
     iban = Column(String(50), nullable=True, comment="numero de cuenta al que se le ha devuelto")
     date_upload_pdf_signature = Column(DateTime, nullable=True, comment="fecha de firma del pdf del contrato de compra de tokens")
     buy_subtype = Column(SmallInteger, nullable=True, comment="0->wallet virtual 1->Transferencia 2->tarjeta 3->Cripto")
-    fees = Column(Float, nullable=False, default=0, comment="dato de las fees cobradas al comprar el token")
+    fees = Column(BigInteger, nullable=False, default=0, comment="minor units of currency")
     date_modified = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
