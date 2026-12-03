@@ -15,6 +15,8 @@ be deployed together.
    before signing, and rebuilds the review from that fresh read.
 3. **Compare.** `verifyProposalReview()` aborts, and nothing is signed, when:
    - the proposal is gone (`missing`),
+   - a recovery or registry proposal reports no execution window (`window-unavailable`, which
+     identifies a pre-D-10 contract),
    - it is past `expiresAt` (`expired`),
    - the contract did not return a digest (`digest-unavailable`),
    - the contract digest differs from the digest computed from the displayed values
@@ -48,12 +50,30 @@ sha256( "LXY-GOV" | layout_version:u8 (1) | kind:u8 | body... )
 | seizure | 6 | target Address, destination Address, amount i128 |
 | payment_token | 7 | action u32 (1 add, 2 remove), token Address |
 | signer_rotation | 8 | `new_signer` BytesN\<32\> |
-| recovery | 9 | kind u32 (1 burn, 2 sweep), target Address, amount i128 |
+| recovery | 9 | kind u32 (1 burn, 2 sweep), target Address, amount i128, execute_after u64, expires_at u64 |
 | compliance_registry | 10 | new_registry Address |
 
 `proposer` and `approvals` are excluded on purpose: approvals are appended as a proposal advances, so
 the digest has to stay stable across them. The domain separator and the kind byte keep digests of
 different proposal families apart.
+
+`LAYOUT_VERSION` remains `1`. The kind-9 body gained its two trailing `u64` fields with D-10 without
+bumping the shared version byte: bumping it would change every digest, including an open signer
+rotation (kind 8) whose approvals are already being collected. Kinds 1–8 and 10 are byte-for-byte
+unchanged, so a pending rotation keeps its digest; only recovery (kind 9) is new.
+
+The console implements the new kind-9 body: `RecoveryProposal.executeAfter` / `expiresAt` are hashed
+after the amount, so an approval covers the exact window the action can run in. The shared golden
+vector is the burn of 1000 on `GAAAA…WHF` with a 72 h timelock and 7-day validity, which both sides
+pin:
+
+```text
+09b56a348a0bdfb734388d77363f409289b103b68ed674e169b4154f0e09cb17
+```
+
+`ComplianceRegistryProposal` also carries the window, but kind 10 does **not** bind it; the contract
+revalidates timelock and expiry at execution, so an open registry proposal keeps its digest. The
+console shows the window and gates the new `execute_compliance_registry` on it.
 
 Golden vectors are pinned on both sides — `test::test_golden_proposal_digests` in the contract and
 `tests/governanceGuard.test.ts` in the console. A change to either implementation without the other
@@ -62,13 +82,20 @@ fails one of those tests.
 ## Deployment consequence
 
 Approvals gained a `proposal_hash: BytesN<32>` argument and the contract gained ten
-`get_*_proposal_hash` view functions. The ABI therefore changed:
+`get_*_proposal_hash` view functions. D-10 then added
+`execute_compliance_registry(caller, proposal_hash)`, a timelock/expiry window on recovery and
+registry proposals, and the two `u64` fields to digest kind 9. The ABI therefore changed again:
 
-- **Do not** deploy the new console against an already-deployed contract: the digest read fails, the
-  console reports `digest-unavailable` and refuses to sign (fail-closed, no loss), and an approval
-  built with the new argument would not match the old entry point.
-- **Do not** upgrade the contract while keeping the old console: the old console sends approvals
-  without the digest and they are rejected.
+- **Do not** deploy the new console against an already-deployed contract: the kind-9 digest the
+  console computes no longer matches the contract's stored proposal, so a recovery approval is
+  rejected with `proposal hash mismatch`; and a recovery or registry proposal that reports no
+  execution window is refused before signing (`window-unavailable`), because that identifies a
+  contract that predates D-10. For the registry this matters even though kind 10 is unchanged: the
+  old contract applies the change at threshold, so the window check is what keeps the new console
+  from authorising it. All of it is fail-closed — nothing is signed into effect and nothing is lost.
+- **Do not** upgrade the contract while keeping the old console: the old console signs recovery
+  approvals with the old kind-9 body (rejected), and it still believes a registry approval applies
+  itself, so it never calls `execute_compliance_registry` and the registry never changes.
 
 Deploy both together. Redeploying the console requires no rebuild-time contract address for LunarXY
 (the console resolves the contract per invest at runtime); the constraint is on the pair of versions,
@@ -78,10 +105,12 @@ The compliance registry is the same kind of pair, with a fixed order. A LunarXY 
 contract has no registry until the committee executes a `compliance_registry` proposal (digest kind
 10). Until then every `transfer`, `transfer_from`, `user_mint` and `user_mint_with_token` fails
 closed. Deploy the Compliant-ID contract first and record its address, then propose, approve and
-execute `propose_compliance_registry` / `approve_compliance_registry` on the token. The proposal
-probes `is_compliant` on the proposed address, so proposing an address that is not yet a live
-registry is rejected; a single administrator cannot make the change unless the token's threshold is
-1. See `docs/deployment-lifecycle.md` and `docs/compliance-model.md`.
+execute `propose_compliance_registry` / `approve_compliance_registry` / `execute_compliance_registry`
+on the token. The proposal probes `is_compliant` on the proposed address, so proposing an address
+that is not yet a live registry is rejected; a single administrator cannot make the change unless the
+token's threshold is 1. The change is timelocked exactly like an upgrade (72 h by default,
+`get_governance_timelock`) and expires after 7 days: reaching the threshold only records the last
+approval. See `docs/deployment-lifecycle.md` and `docs/compliance-model.md`.
 
 Trusted-issuer management on that registry is driven from the same console
 (`CompliantIdAdminGovernance.vue`, reached from *Compliant-ID Registry*). Adding or removing an
@@ -161,11 +190,21 @@ as a pair.
 ## Timelock and expiry
 
 The console reads `execute_after` and `expires_at` from each proposal, shows the remaining time and
-disables approval once the proposal is past its expiry. The contract now stores both fields: reaching
-the threshold records the last approval but does not execute, and an administrator must call
-`execute_upgrade` / `execute_signer_rotation` inside the window. If a proposal from an older contract
-version has no timing fields, `ProposalTiming` is null and the console states plainly that no
-timelock or expiry is configured. Do not sign against such a contract; it predates task 13.5.
+disables approval once the proposal is past its expiry. The contract stores both fields on upgrades,
+signer rotations, recovery actions (`RecoveryProposal`) and compliance-registry changes
+(`ComplianceRegistryProposal`): reaching the threshold records the last approval but does not
+execute, and an administrator must call `execute_upgrade` / `execute_signer_rotation` /
+`execute_recovery` / `execute_compliance_registry` inside the window. The window is the governance
+timelock (`get_governance_timelock()`, 72 h by default) followed by 7 days of validity. If a proposal
+from an older contract version has no timing fields, `ProposalTiming` is null and the console states
+plainly that no timelock or expiry is configured. Do not sign against such a contract; it predates
+task 13.5. Recovery is stricter: kind 9 binds the window, so against a pre-D-10 contract the console's
+digest cannot match and the guard refuses the approval (`digest-unavailable` or `proposal hash
+mismatch`).
+
+Any proposal that is past `expires_at` authorizes nothing and a fresh proposal may replace it without
+waiting for a cancel, so an operator who missed the window re-proposes instead of asking the old
+proposer to clean up.
 
 Signer rotation is the only way to replace the mint signer: the single-admin entry point no longer
 exists, and `scripts/set-signer-key.sh` drives propose / approve / execute against the digest read
@@ -178,8 +217,9 @@ cd superWebAdminStellar
 yarn test:governance   # tsc -p tsconfig.test.json && node --test .test-dist/tests/
 ```
 
-The suite covers the digest layout and its golden vectors, a changed proposal hash, a display that no
-longer matches the fresh read, a proposal that disappeared, a missing contract digest, and an expired
-proposal. `tests/compliantIdGovernance.test.ts` adds the same coverage for the Compliant-ID issuer
-digest (CID-GOV kind 5) and its approval/execution gate. `make verify` runs it with the contract
-suite.
+The suite covers the digest layout and its golden vectors (including the kind-9 recovery window),
+recovery and registry window state, execution readiness (threshold, timelock, expiry), a changed
+proposal hash, a display that no longer matches the fresh read, a proposal that disappeared, a
+missing contract digest, and an expired proposal. `tests/compliantIdGovernance.test.ts` adds the same
+coverage for the Compliant-ID issuer digest (CID-GOV kind 5) and its approval/execution gate.
+`make verify` runs it with the contract suite.

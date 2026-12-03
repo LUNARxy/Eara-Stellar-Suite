@@ -384,11 +384,14 @@ epoch, the entry-point contract, the fail-closed matrix — are in
 2. **Propose the registry on the token.** Any current administrator calls
    `propose_compliance_registry(proposer, new_registry)`. The call probes `is_compliant` on the new
    address, so the registry must already exist and answer; proposing a placeholder fails.
-3. **Approve and execute.** Read the digest with `get_compliance_registry_proposal_hash`, collect
-   approvals with `approve_compliance_registry(approver, proposal_hash)` until the threshold is
-   reached, and the change executes. The digest is kind 10 in the layout documented in
+3. **Approve, then execute after the timelock.** Read the digest with
+   `get_compliance_proposal_hash`, collect approvals with
+   `approve_compliance_registry(approver, proposal_hash)` until the threshold is reached, wait out the
+   governance timelock (72 h by default) and call
+   `execute_compliance_registry(caller, proposal_hash)` inside the 7-day window. Reaching the
+   threshold does not apply the change. The digest is kind 10 in the layout documented in
    `docs/governance-console.md`. One administrator cannot change the registry unless the token's
-   threshold is 1.
+   threshold is 1, and even then not before the timelock.
 
 **Fail-closed until the registry is set.** `transfer`, `transfer_from`, `user_mint` and
 `user_mint_with_token` call the stored registry before touching any balance. No registry configured,

@@ -287,8 +287,10 @@ cd apitokenStellar
 uv run python -c "import config; print(config.STELLAR_NATIVE_SAC_CONTRACT_ID)"
 ```
 
-Propose and threshold-approve the compliance registry on the token (digest from
-`get_compliance_proposal_hash`):
+Propose, threshold-approve and execute the compliance registry change on the token (digest from
+`get_compliance_proposal_hash`). The change only lands when `execute_compliance_registry` runs inside
+`[execute_after, expires_at]`, so the rehearsal must advance the ledger clock or wait out the
+timelock; on a 0-second timelock test deployment the execute call can follow the approval directly:
 
 ```bash
 stellar contract invoke --id <C...> --source admin1 --network testnet -- \
@@ -298,6 +300,9 @@ stellar contract invoke --id <C...> --network testnet -- get_compliance_proposal
 
 stellar contract invoke --id <C...> --source admin2 --network testnet -- \
   approve_compliance_registry --approver <ADMIN2_G...> --proposal_hash <DIGEST_HEX>
+
+stellar contract invoke --id <C...> --source admin1 --network testnet -- \
+  execute_compliance_registry --caller <ADMIN1_G...> --proposal_hash <DIGEST_HEX>
 ```
 
 Propose and threshold-approve the payment token (digest from
@@ -628,6 +633,7 @@ Attach or link the artefacts; redact secrets.
 - [ ] Mint while paused fails.
 - [ ] Before the registry proposal executes, a mint fails closed (`compliance registry not configured`).
 - [ ] `propose_compliance_registry` against an address that does not answer `is_compliant` fails.
+- [ ] A registry change approved to the threshold is not applied before `execute_after` and cannot be executed after `expires_at`.
 - [ ] Crypto mint with a payment token not on the allowlist is rejected.
 - [ ] Crypto confirm for a fiat order is `409`.
 - [ ] Confirm with a malformed hash is `422`.

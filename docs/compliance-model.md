@@ -275,9 +275,10 @@ consumes no nonce, moves no balance, burns nothing and mints nothing.
 The M-of-N recovery actions (`execute_recovery` burn and sweep) are **not** gated by the registry.
 They are the emergency route: a committee-approved burn must remain possible when the registry is
 paused, unreachable or has already suspended the target, which is often why the recovery is needed.
-They already require the administrator threshold, the committee epoch and the reviewed proposal
-digest, and the ordinary `burn` / `burn_from` paths stay closed. Do not extend the compliance check
-into recovery without revisiting that tradeoff.
+They already require the administrator threshold, the committee epoch, a reviewed proposal digest and
+the same 72 h timelock / 7-day expiry as the other token proposals, and the ordinary `burn` /
+`burn_from` paths stay closed. Do not extend the compliance check into recovery without revisiting
+that tradeoff.
 
 ### 5.3 Fail-closed matrix
 
@@ -303,26 +304,32 @@ they all call the same `compliance::require_compliant` helper, so there is one d
 ### 5.4 Changing the registry address
 
 Entry points on the token: `propose_compliance_registry(proposer, new_registry)`,
-`approve_compliance_registry(approver, proposal_hash)`, `cancel_compliance_registry(caller)`,
+`approve_compliance_registry(approver, proposal_hash)`,
+`execute_compliance_registry(caller, proposal_hash)`, `cancel_compliance_registry(caller)`,
 `get_compliance_proposal()`, `get_compliance_proposal_hash()`.
 
-- One shared proposal. Proposing while one is open panics.
+- One shared proposal. Proposing while one is open panics; an expired proposal authorizes nothing and
+  a new one may replace it without a cancel.
 - Any current administrator may propose; the proposer's approval is recorded immediately.
 - `propose` and the execution path both probe the proposed contract by calling `is_compliant` on it
   with this token's own address as the subject (level 1). An address that does not answer is rejected,
   so a typo cannot freeze every movement; a live address that answers `false` is accepted, because the
   proposer may simply not be compliant.
 - The digest is layout kind **10** (`new_registry Address`), recomputed and compared before every
-  approval.
+  approval and again before execution.
 - `committee_epoch` and `threshold_snapshot` are re-checked at approval and at execution
-  (`GovernanceChanged` otherwise).
-- **There is no timelock on this proposal.** It executes automatically when the approval count reaches
-  the threshold snapshot; `get_compliance_proposal()` returns `None` once applied. With a committee
-  configured at `threshold = 1`, a single administrator can change the registry — the guarantee is
-  "the threshold configured on this token", not "always more than one person". Deploy with a threshold
-  above 1 for the documented property to hold.
-- Emits `ComplianceProposalCreated`, `ComplianceProposalApproved`, `ComplianceRegistryChanged`
-  (old, new, approvals) and `ComplianceProposalCancelled`.
+  (`governance committee changed` / `governance threshold changed` otherwise).
+- **The change is timelocked and expiring, and reaching the threshold only records the last
+  approval.** `execute_compliance_registry` applies it between `execute_after` (proposal time + the
+  governance timelock, 72 h by default) and `expires_at` (proposal time + 7 days); before the window
+  it panics `registry change timelock not elapsed`, after it `registry change proposal expired`.
+  Execution refuses fewer approvals than the snapshot, and revalidates that the address is still
+  different from the configured one and still answers `is_compliant`. With a committee configured at
+  `threshold = 1`, a single administrator can still change the registry after the timelock — the
+  guarantee is "the threshold configured on this token plus a 72 h review window", not "always more
+  than one person". Deploy with a threshold above 1 for the documented property to hold.
+- Emits `ComplianceProposalCreated` (with the window), `ComplianceProposalApproved`,
+  `ComplianceRegistryChanged` (old, new, approvals) and `ComplianceProposalCancelled`.
 
 ## 6. Deployment order and the fail-closed window
 
@@ -337,7 +344,11 @@ The order is fixed, and it is the risky part of a rollout:
    registry where the platform issuer is missing fails closed with a 409 pointing at the governance.
 3. **Propose the registry on the token** with `propose_compliance_registry`. This fails if the address
    does not answer `is_compliant`.
-4. **Approve until the threshold is reached.** The change executes on the last approval.
+4. **Approve until the threshold is reached, wait out the 72 h timelock, then execute.** Neither the
+   last approval nor the threshold applies the change: `execute_compliance_registry` does, inside the
+   `[execute_after, expires_at]` window. The console does not offer that call yet (see
+   `docs/governance-console.md`); read `get_compliance_proposal_hash` back from the contract and sign
+   the call directly.
 
 Until step 4 completes, **every** `transfer`, `transfer_from`, `user_mint` and `user_mint_with_token`
 on that token fails closed. This matters most when upgrading a live token: the new code has no
@@ -360,7 +371,9 @@ otherwise:
    machine covers **administrators, pause, upgrade, rotation and trusted issuers** on the registry, and
    the **registry address** on the token. A compromised administrator key can therefore restrict a
    country without a second approval. Rotating the committee (rotation proposal) is the mitigation.
-2. **Registry change is not timelocked** (token side), unlike the registry's own proposals.
+2. **Registry changes require M-of-N plus a 72 h review window**, and recovery likewise; a committee
+   at `threshold = 1` is still one person's signature, and the window is a delay, not a second
+   reviewer.
 3. **`threshold = 1` is accepted by the constructor.** The "one administrator cannot change it"
    property assumes a threshold above 1.
 4. **The token's compliance floor is compiled in** (`MIN_COMPLIANCE_LEVEL = 1`); raising it requires a

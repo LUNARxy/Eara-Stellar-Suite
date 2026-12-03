@@ -55,11 +55,11 @@ run; D-07 records it.
 | 15 | Structured allowlisted logs | data-protection: logs record only allowlisted fields; client-api-contract: no sensitive console output | 7.3, 12.6 | partially_implemented | `tests/test_request_logging.py` (3), `superWeb*/tests/logging.test.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`; `docker-compose.yml` and `docker-compose.prod.yml` (`json-file` rotation on every service), `docs/log-retention.md`; DP-08...DP-10, CAC-11, CAC-12 | D-06 |
 | 16 | Upload and PDF limits | data-protection: uploads and PDF processing are bounded | 11.4, 11.6 | implemented | `tests/test_uploads.py` (20), `tests/test_antivirus.py` (13), `tests/test_config_startup.py::test_production_requires_the_antivirus_flag`, `::test_production_requires_an_antivirus_command`; DP-11...DP-14, DP-19, DP-20 | — (D-04 resolved) |
 | 17 | Deploy is single-flight | deployment-security: contract deployment is single-flight and recoverable; invest-contract-registry: read-only projection | 10.1-10.4 | implemented | `tests/test_deployment.py` (13); DS-07...DS-10, ICR-01...ICR-05 | — |
-| 18 | Payments go to treasury; residue only through M-of-N sweep | signed-mint-quote: payments settle in the treasury; token-governance: sweep is a governed recovery | 3.5, 3.6, 13.9 | implemented | lunarxy-token `test_payment_routed_to_treasury`, `test_treasury_balance_delta_exact`, `test_sweep_residue_executes_with_threshold_and_event`; SMQ-12...SMQ-16 | D-10 |
+| 18 | Payments go to treasury; residue only through M-of-N sweep | signed-mint-quote: payments settle in the treasury; token-governance: sweep is a governed recovery | 3.5, 3.6, 13.9 | implemented | lunarxy-token `test_payment_routed_to_treasury`, `test_treasury_balance_delta_exact`, `test_sweep_residue_executes_with_threshold_and_event`, `test_recovery_before_the_timelock_is_refused`, `test_expired_recovery_is_refused_and_can_be_replaced`; SMQ-12...SMQ-16 | — (D-10 resolved) |
 | 19 | Compliant-ID governance | compliance-registry: the registry is governed by M-of-N administrators | 14.1 | implemented | compliant-id `test_single_admin_cannot_change_registry`, `test_admin_change_timelocked_and_emitted`, `test_lost_administrator_recovery`, `test_issuer_change_adds_after_threshold_and_emits`, `test_issuer_change_requires_threshold`, `test_issuer_change_timelocked`, `test_issuer_change_stale_committee_rejected`, `test_issuer_change_revalidated_at_execution`; CR-04...CR-06, CR-18...CR-20 | — (D-12 resolved) |
 | 20 | Issuer- and epoch-scoped certificates | compliance-registry: certificates are scoped to issuer and epoch | 14.2, 14.3 | implemented | compliant-id `test_removed_issuer_certificate_ignored`, `test_epoch_advance_invalidates_certificates`; CR-07, CR-08 | — |
 | 21 | On-chain compliance is authoritative | compliance-registry: on-chain compliance is authoritative and fails closed; country participates | 3.7, 6.6, 14.4 | implemented | `tests/test_compliance.py` (6), `tests/test_signing.py::test_compliance_lookup_failure_returns_503`, lunarxy-token `test_registry_unreachable_denies_movement`; CR-09...CR-12, SMQ-21, SMQ-22 | D-08 |
-| 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`, `test_burn_by_non_compliant_holder_refused`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`; CR-13...CR-17 | D-10 |
+| 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`, `test_registry_change_executes_once_and_requires_an_admin`, `test_registry_change_expires`, `test_registry_change_stale_committee_rejected`, `test_registry_change_revalidates_the_target_at_execution`, `test_burn_by_non_compliant_holder_refused`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`; CR-13...CR-17 | — (D-10 resolved) |
 | 23 | Financial idempotency | financial-ledger: every financial command carries an idempotency key; quota is reserved conditionally | 4.5, 5.3-5.5 | implemented | `tests/test_idempotency.py` (8), `tests/test_quota.py` (5), `tests/test_distributions.py` (5); FL-07...FL-13, PL-11 | — |
 | 24 | Alembic repaired with a baseline | deployment-security: schema changes run as versioned migrations before the API starts | 2.1-2.5 | implemented | `apitokenStellar/alembic/env.py`, `alembic/versions/` (14 revisions, baseline `64669b809089`), `api/v1/db_revision.py`, `main.py:59`, `docker/mysql/init/01-database-users.sh`; DS-11...DS-14 | — |
 | 25 | One network selector | stellar-network-config: one selector derives every network-dependent value | 12.3, 3.6 | implemented | `apitokenStellar/config.py:32-56`, `tests/test_network_config.py` (5); SNC-01...SNC-04 | D-08 |
@@ -67,7 +67,7 @@ run; D-07 records it.
 | 27 | Client quote-binding validation | signed-mint-quote: the client validates the quote before signing; governance-console: re-read before signing | 10.5, 12.4 | partially_implemented | `superWebStellar/src/services/stellar/purchaseAuthorization.ts` (`assertSignatureMatchesOrder`, called from `PaymentView.vue:565-571`) and `superWebStellar/tests/purchaseAuthorization.test.ts` (SMQ-17); `superWebAdminStellar/tests/governanceGuard.test.ts` (console re-read and hash binding); backend refuses a substituted treasury or token (`tests/test_signing.py:623,643`) | SMQ-18 typed confirmation (D-13 resolved) |
 | 28 | Await on-chain confirmation | purchase-lifecycle: confirmation requires both on-chain and backend evidence | 4.6, 4.7 | implemented | `tests/test_receipts.py::test_successful_confirmation_credits_once`, `::test_success_without_a_consumed_quote_stays_uncredited`, `::test_on_chain_failure_marks_the_order_failed`; PL-15...PL-17 | test gap for PL-14 (manual) |
 | 29 | Upgrade timelock | token-governance: upgrades are timelocked, expiring and auditable | 13.5 | implemented | lunarxy-token `test_upgrade_before_window_rejected`, `test_expired_upgrade_rejected`, `test_emergency_pause_independent_of_upgrade`; TG-11...TG-13 | — |
-| 30 | Global pause coverage | token-governance: global pause covers every value-moving entry point | 13.6 | implemented | lunarxy-token `test_user_mint_blocked_when_paused`, `test_governance_still_available_while_paused`, `test_recovery_burn_while_paused`; TG-14...TG-16 | D-10 |
+| 30 | Global pause coverage | token-governance: global pause covers every value-moving entry point | 13.6 | implemented | lunarxy-token `test_user_mint_blocked_when_paused`, `test_governance_still_available_while_paused`, `test_recovery_burn_while_paused`, `test_recovery_requires_the_whole_threshold`; TG-14...TG-16 | — (D-10 resolved) |
 | 31 | Execution-time invariant revalidation | token-governance: execution revalidates invariants against current state | 13.4 | implemented | lunarxy-token `test_threshold_change_invalidates_open_approvals`, `test_execution_rechecks_preconditions`, `test_concurrent_governance_changes_serialized`; TG-08...TG-10 | — |
 | 32 | Payment-token allowlist and balance delta | signed-mint-quote: only allowlisted payment tokens are accepted | 3.5 | implemented | lunarxy-token `test_non_allowlisted_token_rejected`, `test_fee_on_transfer_shortfall_rejected`, `test_treasury_balance_delta_exact`; SMQ-14...SMQ-16 | — |
 | 33 | Portfolio IDOR | access-control: investor portfolio access is bound to the authenticated investor | 9.3 | implemented | `tests/test_access_control.py::test_investor_portfolio_ignores_foreign_user_filter`, `::test_invest_filter_does_not_widen_portfolio`, `::test_admin_portfolio_endpoint_requires_scope`; AC-07...AC-09 | — |
@@ -91,8 +91,8 @@ run; D-07 records it.
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
 **Counts:** 51 decisions — 49 `implemented`, 2 `partially_implemented` (15, 27),
-0 `deferred`, 0 `blocked`. Five deviations remain open (D-03, D-06…D-08, D-10); D-01, D-02,
-D-04, D-05, D-09, D-11, D-12 and D-13 are kept below as resolved history and are not counted. D-06 is
+0 `deferred`, 0 `blocked`. Four deviations remain open (D-03, D-06…D-08); D-01, D-02,
+D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are kept below as resolved history and are not counted. D-06 is
 mitigated in the compose configuration and documented, but it is still counted because at-rest
 encryption remains a host/collector requirement rather than a repository control. No decision is
 marked `blocked` because none of the 51 depends on the 15.3 rehearsal for its implementation: every
@@ -102,8 +102,8 @@ acceptance gate, and its absence is recorded as D-07.
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Five are open
-(D-03, D-06…D-08, D-10); D-01, D-02, D-04, D-05, D-09, D-11, D-12 and D-13 are retained below as
+planned follow-up. Line numbers are from the files at the time of this appendix. Four are open
+(D-03, D-06…D-08); D-01, D-02, D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are retained below as
 resolved history and are excluded from that count. D-06 has been reduced to its host-side remainder
 but stays open until that remainder is a verified deployment control, not a checklist item.
 
@@ -312,16 +312,63 @@ but stays open until that remainder is a verified deployment control, not a chec
   standard Ed25519 key generation never produces one. The gate removes the malformed and low-order
   values that break or weaken verification, not every non-standard key.
 
-### D-10 — Recovery has no timelock or expiry; the token's registry change auto-executes
+### D-10 — (resolved 2026-12-03) Recovery had no timelock or expiry; the token's registry change auto-executed
 
-- **Decisions:** 18, 22, 30. **Status:** recorded design limitation.
-- **Evidence:** `recovery.rs:73-81` — `RecoveryProposal` carries no `execute_after` or
-  `expires_at`; approval at threshold executes. `compliance.rs:174` and `:205` call
-  `maybe_execute_registry_proposal`, and `:233-242` applies the change as soon as the approval count
-  reaches the snapshot. `docs/compliance-model.md:301-305` states it and notes that with
-  `threshold = 1` a single administrator can change the registry.
-- **Impact:** the pause-independent recovery path is fast by design but has no review window, and a
-  registry change has no timelock at all. Deploying with a threshold above 1 is the only mitigation.
+- **Decisions:** 18, 22, 30. **Status:** resolved. This entry is not counted among the four open
+  deviations.
+- **Was:** `RecoveryProposal` carried no `execute_after` or `expires_at`, so the last approval that
+  reached the threshold executed the burn or sweep on its own, with no review window.
+  `compliance.rs` called `maybe_execute_registry_proposal` from both `propose_*` and `approve_*` and
+  applied the new registry address as soon as the approval count reached the snapshot, so a registry
+  change had no timelock at all; with `threshold = 1` a single administrator could change it.
+- **Now:** both proposals carry a review window and neither commits on threshold.
+  - `RecoveryProposal` and `ComplianceRegistryProposal` gained trailing `execute_after` (proposal
+    time + `get_governance_timelock()`, 72 h by default) and `expires_at` (proposal time +
+    `PROPOSAL_VALIDITY`, 7 days). `propose_recovery_burn` / `propose_sweep` and
+    `propose_compliance_registry` set them and emit them on `RecoveryProposalCreated` /
+    `ComplianceProposalCreated`; `get_recovery_proposal` and `get_compliance_proposal` return them.
+  - `approve_*` only appends the approval. `execute_recovery` refuses before `execute_after`
+    (`recovery timelock not elapsed`), after `expires_at` (`recovery proposal expired`), with fewer
+    approvals than the snapshot, or when the committee epoch or threshold changed; it keeps the
+    balance/destination revalidation and the reentrancy guard, and removes the proposal, so a second
+    execution of the same digest finds nothing.
+  - The registry change is now applied by the new `execute_compliance_registry(caller, proposal_hash)`
+    entry point, which revalidates the committee, the digest (kind 10), the threshold, the timelock,
+    the expiry and the target (still different from the configured registry, still answering
+    `is_compliant`) immediately before writing, then emits `ComplianceRegistryChanged`.
+    `maybe_execute_registry_proposal` is gone; `get_compliance_registry` is unchanged.
+  - An expired proposal authorizes nothing and a new one may replace it without waiting for a
+    cancel, exactly as `propose_upgrade` already did for upgrades.
+  - The kind-9 digest now binds `execute_after` and `expires_at`, so an approver's signature covers
+    the window they reviewed. `LAYOUT_VERSION` stays `1` on purpose: it is shared, and bumping it
+    would invalidate a pending signer rotation (kind 8) and every other live digest. Kinds 1–8 and
+    10 are byte-for-byte unchanged; kind 9 is new, and a golden vector is pinned in
+    `test_golden_proposal_digests` (`09b56a34…`, derived independently from the SCVal XDR layout and
+    cross-checked against the kinds 6, 7 and 10 vectors). Kind 10 keeps its body, so the console's
+    registry digest still matches.
+- **Evidence:** lunarxy-token `test_recovery_burn_while_paused`,
+  `test_recovery_burn_available_while_not_paused`, `test_recovery_before_the_timelock_is_refused`,
+  `test_expired_recovery_is_refused_and_can_be_replaced`, `test_recovery_requires_the_whole_threshold`,
+  `test_recovery_stale_committee_is_refused`, `test_recovery_executes_exactly_once`,
+  `test_recovery_approval_binds_to_the_reviewed_digest` (also rejects a shifted window),
+  `test_sweep_residue_executes_with_threshold_and_event`, `test_recovery_reentrant_execution_rejected`,
+  `test_registry_address_change_requires_threshold`,
+  `test_registry_change_requires_the_whole_threshold`, `test_registry_change_expires`,
+  `test_registry_change_executes_once_and_requires_an_admin`,
+  `test_registry_change_stale_committee_rejected`,
+  `test_registry_change_revalidates_the_target_at_execution`,
+  `test_registry_change_approval_binds_to_the_digest`; `docs/governance-console.md`,
+  `docs/compliance-model.md` §5.4.
+- **Residual:** none from the console side as of the D-10 console update: `proposalDigest.ts`
+  reproduces the new kind-9 body (`09b56a34…`), the recovery and registry panels show the window,
+  and `execute_compliance_registry` is wired through the same re-read + digest guard as the other
+  executes. Against a pre-D-10 contract it fails closed: kind 9 mismatches (`proposal hash
+  mismatch`) and a recovery/registry proposal without a window is refused before signing
+  (`window-unavailable`), which is what prevents the old registry contract's auto-execute at
+  threshold from being authorised. Deploy the console and contract as a pair. The structs gained
+  trailing fields, so an active recovery or registry proposal stored by the previous code cannot
+  decode after an upgrade: cancel any open proposal before upgrading a live contract, the same rule
+  the earlier proposal-struct changes already carry.
 
 ### D-11 — (resolved 2026-12-03) `burn` and `burn_from` did not consult the compliance registry
 
