@@ -401,6 +401,32 @@ stops until step 3 executes. That is deliberate; there is no bypass and adding a
 unchecked" path would defeat the control. Do not create new holder positions between the upgrade and
 the executed registry proposal.
 
+### Launch sequence: two 72 h windows in parallel
+
+A fresh launch has two independent timelocked changes:
+
+1. **Registry issuer** — deploy Compliant-ID with its constructor (5 administrators, threshold 3 under
+   the mainnet profile; see [`compliance-model.md`](compliance-model.md) §2.6), then propose → approve
+   → execute the platform issuer grant (72 h).
+2. **Token registry** — deploy the token, which has no registry at construction, then propose → approve
+   → execute the registry address on the token (72 h).
+
+They can run concurrently. The token's registry proposal needs the registry contract to exist and
+answer `is_compliant`; it does not need the platform issuer to be trusted first, because a live
+registry that answers `false` for the token's own address is accepted at proposal time (see
+[`compliance-model.md`](compliance-model.md) §5.4). So the critical path is one 72 h window plus the
+execution, not two sequential windows.
+
+The token is **inert on purpose** for that window: from its deployment (or upgrade) until
+`execute_compliance_registry` succeeds, every `transfer`, `transfer_from`, `user_mint` and
+`user_mint_with_token` fails closed with `compliance registry not configured`. Plan the launch so no
+holder position is created or moved in that window; the treasury is not exempt.
+
+No registry is added to the constructor to shorten the window. Passing the address at construction
+would apply it without the committee review and the 72 h delay the proposal exists to provide, and it
+would change the ABI. The accepted cost is the inert window; running the issuer proposal in parallel
+is what keeps it off the critical path.
+
 ## 10. What not to do
 
 - **Do not redeploy automatically.** Reconciliation reports; it never deploys. A retry is an explicit

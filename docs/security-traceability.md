@@ -7,6 +7,14 @@ Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is
 suite, so it covers the governance expiry/supersede fixes, the custodial-delivery MySQL and
 idempotency fixes, and every earlier closure in this appendix.
 
+Two product decisions were taken after that review and are recorded here without changing the
+51-decision counts: **F2 is decided as option B** — the token constructor keeps no registry argument,
+the first registry configuration stays an M-of-N proposal plus the 72 h timelock plus an explicit
+execute, the ABI does not change, and a fresh token is inert on purpose until the registry is
+configured; and **mainnet is deferred by product** — D-08 stays open and mitigated in code, **not
+resolved**, and no RPC provider or registry is chosen now. The testnet rehearsal (D-07) remains
+pending and blocked.
+
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
 that delivered it, its current state, the concrete evidence in the tree, and any deviation. It exists
@@ -97,8 +105,9 @@ counted. D-06 is resolved because at-rest encryption stopped being a checklist i
 executable, host-independent test and a mandatory production gate, and it was verified PASS on the
 deployment host (see that entry for the evidence). Its host-side limits are recorded there rather
 than hidden. D-08 is mitigated
-in code (mainnet fails closed at startup) and still counted because no mainnet registry or reviewed
-RPC endpoint has been deployed. No decision is
+in code (mainnet fails closed at startup) and stays open because mainnet is deferred by product: no
+mainnet registry and no reviewed RPC endpoint have been chosen. F2 is a recorded product decision
+(option B), not one of the D-xx entries, so it does not change this count. No decision is
 marked `blocked` because none of the 51 depends on the 15.3 rehearsal for its implementation: every
 one has contract, unit or integration evidence in the tree. The rehearsal is the system-level
 acceptance gate, and its absence is recorded as D-07.
@@ -111,8 +120,9 @@ planned follow-up. Line numbers are from the files at the time of this appendix.
 as resolved history and are excluded from that count. D-06 closed when at-rest encryption stopped
 being a checklist item and became an executable host check with a mandatory production gate; its
 remaining host-side limits are stated in the entry, not deferred silently. D-08 is mitigated in code
-— a mainnet process cannot start without an explicit RPC and registry — but stays open until those
-deployments exist and are reviewed.
+— a mainnet process cannot start without an explicit RPC and registry — but stays open because
+mainnet is deferred by product, not because the guard rail is in doubt: no deployment or RPC choice
+has been made, so it is not resolved.
 
 ### D-01 — Custodial delivery to the investor wallet is not implemented
 
@@ -308,10 +318,11 @@ deployments exist and are reviewed.
 
 ### D-07 — Task 15.3 (testnet rehearsal) is blocked
 
-- **Decisions:** none directly; it is the system-level gate. **Status:** blocked.
+- **Decisions:** none directly; it is the system-level gate. **Status:** blocked (still pending).
 - **Evidence:** `docs/testnet-rehearsal.md:3-6` — "Status: BLOCKED — not executed", with the step
   script, evidence requirements and the blocker list; `openspec/changes/security-hardening/tasks.md`
-  leaves 15.3 unchecked.
+  leaves 15.3 unchecked. Nothing in the F2 or mainnet decision round changes this: no rehearsal has
+  been scheduled.
 - **Impact:** no decision is `blocked` by it because each has contract or integration evidence, but the
   whole stack has never been exercised against a real network in one run. Any claim about end-to-end
   behaviour (deploy, bind, KYC, fiat and crypto purchase, governance, pause) is currently backed by
@@ -319,8 +330,9 @@ deployments exist and are reviewed.
 
 ### D-08 — Mainnet had a community RPC default and no Compliant-ID registry
 
-- **Decisions:** 21, 22, 25. **Status:** mitigated in code (fail-closed); the mainnet deployments are
-  still prerequisites, so this entry stays open.
+- **Decisions:** 21, 22, 25. **Status:** deferred by product; mitigated in code
+  (fail-closed) and still open — **not resolved**. Mainnet is not planned for the near future, so no
+  RPC provider and no mainnet registry are chosen now.
 - **Was:** `apitokenStellar/config.py` held `rpc_url = "https://mainnet.sorobanrpc.com"` for mainnet
   ("SDF does not run a public Soroban RPC for mainnet") and `compliant_id_contract_id = None`.
   Selecting mainnet therefore started successfully against a third-party endpoint the project does
@@ -351,6 +363,14 @@ deployments exist and are reviewed.
   `test_testnet_still_starts_with_no_extra_configuration`, plus the existing SNC-01…SNC-04 tests.
   `docs/stellar-network.md` §1, §3, §4 and §5, `docs/environments.md`,
   `apitokenStellar/.env.example`.
+- **Product decision:** mainnet is deferred, not dropped. The guard rail stays in force —
+  a mainnet process still cannot start without an explicit RPC and registry — but choosing a provider
+  and deploying the registry are out of scope for the near term, so this entry stays open and is not
+  reclassified as resolved. Alchemy is a **verified candidate** for the RPC, not a decision: it has
+  supported Stellar/Soroban RPC since April 2026, and the endpoint, uptime claim and SOC 2 status are
+  recorded in [`stellar-network.md`](stellar-network.md) §5.1. The mainnet governance profile (5
+  administrators, threshold 3, five distinct people) is recorded in
+  [`compliance-model.md`](compliance-model.md) §2.6.
 - **Impact, still open:** this is a guard rail, not mainnet readiness. A mainnet Compliant-ID registry
   with its own committee and a registered platform issuer must be deployed before the backend can be
   pointed at mainnet; the RPC endpoint must be chosen from a provider the project has a relationship
@@ -584,14 +604,16 @@ above.
 |---|---|---|
 | M-1 | A delivery whose on-chain submission outcome is unknown stays `delivering` and needs manual reconciliation; it is deliberately not retried blindly | Open; documented in `docs/local-test-plan.md` §6.5 and `docs/purchase-flow.md` |
 | M-4 | Rate limiting uses Redis with `maxmemory-policy noeviction`; if Redis is unavailable the limiter fails closed rather than degrading, and the cardinality of keys is accepted as an operational bound | Accepted for this release; the policy is documented in `docs/rate-limits.md` |
-| F2 | A fresh deployment has no compliance registry, so every transfer and mint fails closed until a full M-of-N proposal plus the 72 h timelock completes; the constructor deliberately does not accept a registry address | Open product decision; documented rather than fixed because changing the constructor ABI would bypass the review window (see `test_registry_bootstrap_end_to_end`) |
+| F2 | A fresh deployment has no compliance registry, so every transfer and mint fails closed until a full M-of-N proposal plus the 72 h timelock completes; the constructor deliberately does not accept a registry address | **Decided (option B): keep the timelock.** The constructor keeps no registry argument and the ABI does not change. The token is inert on purpose until the registry proposal executes; the launch sequence runs the registry proposal in parallel with the platform-issuer proposal (also 72 h), so the critical path stays at one 72 h window. See [`deployment-lifecycle.md`](deployment-lifecycle.md) §9 and [`compliance-model.md`](compliance-model.md) §6 |
 | F3 | An upgrade can execute while other proposal families are open; the contract does not force a clean slot, and the proposal structs document that open proposals must be cancelled before upgrading a live contract | Open; unenforced operational precondition |
 | F8 | The proposal digest binds the layout and values but not the network or contract address, so the same digest can be replayed against a different deployment | Not exploitable on-chain: an approval still needs the committee's signatures and the proposal must exist in that contract's storage |
 | F9 | `execute_compliance_registry` has no reentrancy guard, unlike `execute_recovery`; it calls the proposed registry (`is_compliant` probe) before writing, so a hostile registry could re-enter | Open; the change requires M-of-N approval, but the guard is missing |
 | L-2/L-4/L-5/L-6 | Remaining low-severity review notes (defensive depth and cleanup items) | Open; none changes behaviour or leaks data |
 
-D-07 (the 15.3 testnet rehearsal has not run) and D-08 (mainnet mitigated in code, pending the
-deployments) remain open as recorded above. D-03 and D-06 are resolved (see above).
+D-07 (the 15.3 testnet rehearsal has not run) and D-08 (mainnet deferred by product, mitigated in
+code, pending the deployments) remain open as recorded above. F2 is decided (option B) and is no
+longer an open question, although the behaviour it describes — a fresh token is inert until the
+registry proposal executes — is unchanged. D-03 and D-06 are resolved (see above).
 
 ## Coverage gaps that are not deviations
 

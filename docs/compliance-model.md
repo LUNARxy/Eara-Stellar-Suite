@@ -152,6 +152,33 @@ Events cover every step: `AdminProposalCreated` / `AdminProposalApproved`, `Admi
 events and `TrustedIssuerAdded` / `TrustedIssuerRemoved` / `CountryRestricted` / `CountryUnrestricted`.
 Record writes emit `ComplianceUpdated`.
 
+### 2.6 Mainnet governance profile (product decision)
+
+Mainnet is deferred (D-08, see [`security-traceability.md`](security-traceability.md)), but the
+governance profile to apply when it is configured is decided:
+
+| Parameter | Value |
+|---|---|
+| Administrators | 5 |
+| Threshold | 3 |
+| People | five distinct individuals, one key each |
+
+- **Bootstrap uses the constructor.** The registry is deployed with
+  `__constructor(admins, threshold)`, so the five addresses and threshold `3` are set in the
+  deployment transaction. There is no single-admin bootstrap and no post-deploy initialise call. The
+  constructor bound is 3–5 distinct administrators (§2.1), so 5 is the maximum the contract accepts.
+- **Every later change is governed.** Adding, removing or rotating an administrator, upgrading the
+  WASM and adding or removing a trusted issuer all require the M-of-N threshold plus the 72 h
+  timelock and the 7-day proposal window (§2.2, §2.3). Pause stays immediate but still needs the
+  threshold. Restricted-country changes remain single-administrator (§7).
+- **The token should use the same 5/3 profile** unless separate committees are decided for the token
+  and the registry. The token constructor accepts 3–10 administrators and a threshold of
+  `1..=admins.len()`, so 5/3 is inside both contracts' bounds. A token committee at `threshold = 1`
+  still lets one person change the registry after the timelock (§5.4); the 5/3 profile is what makes
+  the "one administrator cannot change it" property real.
+- This is a profile, not a roster: the five people, their key custody and the deployment date are
+  operational decisions and are deliberately not recorded here.
+
 ## 3. The certificate
 
 `set_compliance` stores one `UserComplianceRecord` per wallet:

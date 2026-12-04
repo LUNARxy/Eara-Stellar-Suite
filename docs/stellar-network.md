@@ -110,7 +110,8 @@ including no mainnet process that starts and later discovers it has no registry.
 
 `mainnet` is in the table so the selector can name every network the code knows. As of D-08 the
 backend refuses to start on it without an explicit, coherent configuration, but that is a guard rail,
-not a launch approval:
+not a launch approval. Mainnet is deferred by product: the guard rail stays in force,
+and no RPC provider or registry is chosen now.
 
 - **The RPC must be named by the operator.** `STELLAR_RPC_URL` is required and must be an `http(s)`
   endpoint that is not the testnet or futurenet RPC. A production deployment should use an RPC
@@ -126,6 +127,25 @@ not a launch approval:
 
 Until those points are completed and the testnet rehearsal (D-07) has run, `testnet` remains the only
 end-to-end target. Do not describe mainnet as supported because the startup checks pass.
+
+### 5.1 Mainnet RPC providers
+
+Mainnet is deferred, so no provider is selected. When one is picked, that is an operational decision,
+not a code default:
+
+- **The endpoint must be explicit.** `STELLAR_RPC_URL` is required, must be an `http(s)://` URL and
+  is not in the table (§1, §4). Use `https://` for a real deployment. There is no community fallback
+  and no provider name compiled into the code.
+- **Alchemy is a verified candidate, not a decision.** It has offered Stellar/Soroban RPC since April
+  2026 at `https://stellar-mainnet.g.alchemy.com/v2/<api-key>`, over RPC and WebSocket, with a
+  declared 99.99% uptime and SOC 2 Type II. Third-party comparisons list no dedicated Stellar clusters,
+  so throughput and isolation are unproven until measured against this workload. Using it would still
+  require an account, a reviewed contract and the terms that go with it.
+- **Never hardcode an API key.** The key is part of the URL, so `STELLAR_RPC_URL` is a secret: supply
+  it through the process environment (or the deployment secret store), never in a committed `.env`, an
+  image layer, a script or a document. Rotating the key means rotating that variable, not editing code.
+- A provider change is configuration only. It does not affect the passphrase, the native SAC or the
+  registry address, which the selector derives independently.
 
 ## 6. What the selector does not cover
 
