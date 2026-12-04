@@ -14,7 +14,7 @@ here too** (and the test-matrix row that pins it).
 | Container logs | `json-file` with `max-size`/`max-file` on every compose service; 14-day host window, 90-day collector window | `docker-compose.yml`, `docker-compose.prod.yml` | [log-retention.md](log-retention.md) |
 | CMS HTML | Allowlist on write, sanitized again on serve and on render; no `style` attribute, no `<style>` | `services/html_sanitizer.py`, `SafeHtml.vue` | [content-sanitization.md](content-sanitization.md) |
 | KYC text | Plain text, never bound to an HTML sink | `to_plain_text` + `{{ }}` interpolation | [content-sanitization.md](content-sanitization.md) |
-| CSP | `script-src 'self'`; inline allowance only in `style-src-attr` | `csp.config.js` + `<meta>` in `public/index.html` | [content-sanitization.md](content-sanitization.md#content-security-policy) |
+| CSP | `script-src 'self'`; `style-src-attr 'none'`; no `'unsafe-inline'` anywhere | `csp.config.js` + `<meta>` in `public/index.html` | [content-sanitization.md](content-sanitization.md#content-security-policy) |
 | Uploads | 10 MiB body, magic bytes, isolated PDF worker, bounded concurrency | `BodySizeLimitMiddleware`, `services/uploads.py`, `services/pdf_inspector.py` | [uploads.md](uploads.md) |
 | Antivirus | Pluggable hook; required and configured in production at startup | `services/antivirus.py`, `config.py` | [uploads.md](uploads.md#antivirus) |
 | KYC documents | Envelope-encrypted per file, `0600`/`0700`, no static route | `services/kyc_storage.py`, `vault/transit.py` | [kyc-protection.md](kyc-protection.md) |
@@ -91,12 +91,14 @@ is normalized to plain text and rendered with `{{ }}`. Only the tags/attributes 
 `on*` are never allowed, and dropped active elements take their content with them.
 
 The CSP is delivered as a `<meta http-equiv>` built by `csp.config.js` in both apps:
-`script-src 'self'`, `style-src 'self'`, `style-src-elem 'self'`, `style-src-attr 'unsafe-inline'`,
-`object-src 'none'`, `frame-src 'none'`, `base-uri 'self'`, `form-action 'self'`. The single
-`'unsafe-inline'` is scoped to style attributes and accepted with a recorded residual risk (CSS-only
-injection; no script execution) because 445 static `style=` attributes, 20 `:style` bindings, 48
-imperative writes and 54 Materialize CSSOM writes depend on it. See
-[content-sanitization.md](content-sanitization.md#accepted-decision-style-src-attr-unsafe-inline).
+`script-src 'self'`, `style-src 'self'`, `style-src-elem 'self'`, `style-src-attr 'none'`,
+`object-src 'none'`, `frame-src 'none'`, `base-uri 'self'`, `form-action 'self'`. There is no
+`'unsafe-inline'` in any directive. `style-src-attr` governs style attributes *parsed from markup*,
+which is the `v-html` locale surface; both apps keep it free of `style=` and a static gate
+(`tests/cspStyleSurface.test.ts`) enforces that. The 428 static `style="..."` template attributes,
+20 `:style` bindings (now object form) and 48 imperative `.style.*` writes are applied through the
+CSSOM, which CSP does not intercept, so they are maintainability/SSR debt rather than a CSP surface.
+See [content-sanitization.md](content-sanitization.md#resolved-d-03-style-src-attr-none).
 `frame-ancestors` is not expressible in a meta policy; the API/proxy example in
 `docker/proxy/nginx.conf` carries it and the API's own `default-src 'none'` header.
 

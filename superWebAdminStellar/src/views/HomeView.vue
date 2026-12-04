@@ -199,7 +199,7 @@
                     <div class="col s5">
                       <p class="text-right pt-3">{{ myFormatNumber(item.total_balance) }}{{VUE_APP_WHITE_LABEL_CURRENCY}} - {{ myFormatNumber(item.percentage) }}% ({{ myFormatNumber(item.value_round) }}{{VUE_APP_WHITE_LABEL_CURRENCY}})</p>
                       <div class="col s12 padding-0 mb-0 meter">
-                        <span :style="'width: '+item.percentage+'%'"></span>
+                        <span :style="{ width: item.percentage + '%' }"></span>
                       </div>
                     </div>
                   </div>

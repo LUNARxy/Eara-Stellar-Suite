@@ -106,7 +106,7 @@ Built by `csp.config.js`, injected into `public/index.html` as
 ```
 default-src 'self';
 script-src 'self';
-style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline';
+style-src 'self'; style-src-elem 'self'; style-src-attr 'none';
 img-src 'self' data: blob: https://api.example.com;
 font-src 'self' data:;
 connect-src 'self' https://api.example.com https://horizon-testnet.stellar.org https://soroban-testnet.stellar.org;
@@ -120,7 +120,7 @@ Per-directive rationale:
 | Directive | Why |
 |---|---|
 | `script-src 'self'` | no inline script, no `eval`. The two inline `<script>` bootstraps (service-worker registration, an empty `beforeinstallprompt` listener) moved to `src/main.ts` / `src/services/serviceWorker.ts` so this could hold. |
-| `style-src 'self'` + `style-src-attr 'unsafe-inline'` | see below. |
+| `style-src 'self'` + `style-src-attr 'none'` | inline `<style>` elements stay `'self'`; style attributes parsed from markup are blocked. Template `style="..."` attributes and `:style` bindings are applied through the CSSOM, which this directive does not govern, so the UI is unaffected. See below. |
 | `img-src … data: blob:` | the admin file picker previews with `URL.createObjectURL` (`blob:`); CMS images come from the API or the white-label host. |
 | `connect-src` | API plus Horizon/RPC, which the Stellar SDK calls from the browser. No wildcard; origins come from the same `VUE_APP_*` values the client uses. |
 | `object-src`/`frame-src 'none'` | no plugin or frame surface. |
@@ -133,44 +133,58 @@ Development builds additionally get `'unsafe-eval'` (Vue CLI eval source maps),
 `yarn build` exercise the production policy.
 
 `tests/csp.test.ts` (both apps) asserts the production policy has no
-`unsafe-inline`/`unsafe-eval` in `script-src`, that the inline allowance exists
-only for style attributes, that `index.html` has no inline script or style
-attribute, and that it carries the meta tag.
+`unsafe-inline`/`unsafe-eval` in `script-src`, that `style-src-attr` is `'none'`
+with no `'unsafe-inline'` anywhere, that `index.html` has no inline script or
+style attribute, and that it carries the meta tag.
 
-## Accepted decision: `style-src-attr 'unsafe-inline'`
+## Resolved (D-03): `style-src-attr 'none'`
 
-The acceptance criterion is a CSP with no inline script allowance. That is met, and **not** met for
-style attributes: the exception is deliberate and was explicitly accepted (option A below) rather
-than waived silently. Scripts stay policy-only, the inline allowance is scoped to style attributes,
-`<style>` elements stay `'self'`, and the residual risk is carried knowingly. The exit plan (option
-B) is a separate change.
+Both apps now emit `style-src 'self'; style-src-elem 'self'; style-src-attr 'none'`, with no
+`'unsafe-inline'` in any directive. The earlier "accepted decision" rested on a false premise:
+`style-src-attr` only governs style attributes *parsed from markup*. It does not govern CSSOM writes
+(`el.style.x = …`, `el.style.cssText = …`), and Vue applies both static `style="..."` attributes and
+`v-bind:style` bindings through the CSSOM after compilation. Blocking the attribute slot therefore
+does not break them — the 428 static attributes were never a CSP surface.
+
+What `style-src-attr` does govern is markup that arrives as a string and is parsed by `innerHTML`:
+the locale values rendered through `v-html`. The closure was:
+
+- 16 string-valued `:style` bindings converted to object form; 4 were already objects. Behaviour is
+  identical, because Vue writes both forms through the CSSOM.
+- the two locale values that carried markup (`views.community` and
+  `views.Nuestro sistema integra la wallet de Metamask_`, in `en.json`/`es.json`) had their six
+  `style=` attributes replaced with `class="font-size-1-5rem"` / `class="link-teal"`, defined in
+  `superWebStellar/src/style/helper.css`. Neither key is currently bound to a `v-html` sink, so the
+  change is preventive and the gate below covers them.
+- `tests/cspStyleSurface.test.ts` (both apps) fails if `style=` reappears in a JSON string, in
+  JS/TS code or a Vue `<script>` block, or if `setAttribute('style', …)`, `attr('style', …)` or
+  `cssText` reappears. It deliberately does not flag static `<template style="...">` attributes.
+
+### Residual: maintainability/SSR debt, not CSP
+
+428 static `style="..."` attributes (206 admin / 222 investor) and 48 imperative `.style.*` writes
+(31/17) survive. They are applied through the CSSOM, so they are not governed by this policy; they
+remain maintainability and SSR debt and were intentionally not refactored for D-03.
+
+### Manual verification
+
+No test in this repository runs a real browser. Full enforcement is a manual audit: load both
+apps, open DevTools → Console, and confirm there are no `Refused to apply inline style` violations
+while exercising every modal, dropdown, tab, toast, date picker and progress bar. The static gate
+proves the source is clean; only the browser proves the delivered policy and the vendored libraries
+agree.
 
 ### Evidence
 
-| Source | Inline style dependency |
+| Source | Inline style dependency (CSSOM, not governed) |
 |---|---|
-| `superWebAdminStellar/src` | 215 static `style="…"` attributes, 9 `:style` bindings, 31 imperative `.style.*` writes |
-| `superWebStellar/src` | 230 static `style="…"`, 11 `:style` bindings, 17 imperative `.style.*` writes |
+| `superWebAdminStellar/src` | 206 static `style="…"`, 9 `:style` bindings (now all object form), 31 imperative `.style.*` writes |
+| `superWebStellar/src` | 222 static `style="…"`, 11 `:style` bindings (now all object form), 17 imperative `.style.*` writes |
 | `materialize-css` (both) | 54 CSSOM writes (`.style.display`, `.style.transform`, `.style.opacity`, …) driving modals, dropdowns, toasts and the date picker |
+| locale JSON → `v-html` | 0 `style=` left; 2 keys converted to classes; guarded by `cspStyleSurface.test.ts` |
 
-`:style` compiles to a style attribute, and a CSSOM write (`el.style.x = …`) is
-governed by `style-src-attr` in CSP3. With `style-src 'self'` and no allowance,
-progress bars, card background images, tabs and every Materialize modal would
-render broken. There is no nonce/hash escape hatch for an arbitrary-value style
-attribute.
-
-### Options
-
-| Option | Cost | Residual risk |
-|---|---|---|
-| **A (shipped)** `style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'` | none | style injection (CSS exfiltration, layout spoofing); no script execution. Browsers without `style-src-attr` support (Chrome <75, Safari <15.4) fall back to `style-src` and lose the inline styles. |
-| **B** Refactor all 445 static `style=` attributes, 20 `:style` bindings and 48 imperative writes into classes, and replace or fork Materialize's 54 CSSOM writes | large, ongoing; a fork of the UI library | none for style; `style-src 'self'` becomes possible |
-| **C** `style-src 'self' 'unsafe-inline'` | none | same as A but also allows `<style>` elements — strictly worse. Not used. |
-
-A is the narrowest policy that keeps the product usable today: the allowance is
-scoped to the attribute slot, `<style>` elements stay `'self'`, and scripts stay
-strict. Moving to B is the exit plan; it needs its own change because it touches
-two forked apps and a vendored UI library.
+Corrected from the earlier draft of this document, which reported 445 static attributes and claimed
+`style-src-attr` governed CSSOM. The current count is 428, and CSP does not intercept CSSOM writes.
 
 ## KYC document rendering (11.5 frontend half)
 
@@ -218,10 +232,19 @@ make verify
 ```
 
 Expected: every suite green; `script-src 'self'` in both built documents; no
-`unsafe-inline` in `script-src`; `grep -c '<script' dist/index.html` shows only
-external scripts.
+`unsafe-inline` in `script-src`; `style-src-attr 'none'` in both policies;
+`tests/cspStyleSurface.test.ts` green in both apps; `grep -c '<script' dist/index.html`
+shows only external scripts.
+
+`tests/cspStyleSurface.test.ts` is the static half of D-03: it fails on `style=`
+inside JSON, JS/TS or Vue `<script>` code and on `setAttribute('style')`,
+`attr('style')` or `cssText`. It does not inspect built output and does not run a
+browser.
 
 Manual, recorded in `docs/security-test-matrix.md` DP-07: load a built app with
 the `Content-Security-Policy` header (or the meta tag) active, paste
 `<script>alert(1)</script>` through a CMS field, confirm the browser refuses the
-inline script in the console.
+inline script in the console, and confirm there are no `Refused to apply inline
+style` violations while exercising modals, dropdowns, tabs and progress bars.
+That browser pass is the remaining manual verification; it is not automated
+here.

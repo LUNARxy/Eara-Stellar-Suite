@@ -791,3 +791,19 @@
     }
 }
 
+/*----------------------------------------
+  Inline-style replacements (D-03)
+  Used by localized markup rendered through `v-html`, which may not carry a
+  `style` attribute under `style-src-attr 'none'`.
+------------------------------------------*/
+.link-teal
+{
+    color: #00c7c7 !important;
+}
+
+.font-size-1-5rem
+{
+    font-size: 1.5rem !important;
+}
+
+

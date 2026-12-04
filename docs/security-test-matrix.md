@@ -29,7 +29,8 @@ Neither frontend has a browser test harness, but both have a Node-run unit suite
 investor-data-rendering, CSV-export, CMS-sanitization and CSP scenarios point at a real test node. The
 rendering tests compile the SFC `<template>` block and render it with Vue's SSR renderer; the
 sanitization tests install jsdom (`tests/dom.ts`) so DOMPurify runs against a real DOM. Anything that
-needs a browser to enforce (the manual half of DP-07) stays a manual check.
+needs a browser to enforce (the manual half of DP-07, and the browser pass recorded under D-03)
+stays a manual check.
 
 ## Foundation (already implemented)
 
@@ -162,8 +163,9 @@ Spec: `specs/data-protection/spec.md`
 | DP-18 | Retention deletes the document | tests/test_kyc_documents.py::test_retention_deletes_document (plus `test_retention_keeps_unexpired_documents` and `test_backup_is_encrypted_and_restores`); Manual: delete expired backup archives per the retention policy in docs/kyc-protection.md | pytest + manual | exists | 11.5 |
 | DP-19 | Upload is scanned when a scanner is configured | tests/test_antivirus.py::test_hook_is_invoked_on_upload_when_configured | pytest | exists | 11.6 |
 | DP-20 | A failed or rejecting scan blocks the file | tests/test_antivirus.py::test_infected_file_is_blocked_and_removed (plus `test_scanner_failure_blocks_the_file` and `test_required_without_scanner_blocks_the_file`) | pytest | exists | 11.6 |
-| DP-21 | Style allowance is limited to the attribute slot | `superWeb*/tests/csp.test.ts::inline styles are allowed only in the attribute slot` (asserts `style-src 'self'`, `style-src-elem 'self'`, `style-src-attr 'unsafe-inline'` and no allowance on the generic `style-src`) plus `tests/test_html_sanitizer.py::test_cms_payloads_are_stripped` (`style=` removed, `<style>` dropped with content) and the `cmsSanitization.test.ts` render proof, which rejects any surviving `style` attribute | pytest + `node --test` | exists | 11.3 |
-| DP-22 | Residual style exposure cannot execute code | `superWeb*/tests/csp.test.ts::production CSP` (the same policy used for DP-07/DP-21: `script-src 'self'`, no `unsafe-inline`, no `unsafe-eval`), so the only surviving allowance is the style attribute slot; accepted residual risk recorded in `docs/content-sanitization.md` | `node --test` | exists | 11.3 |
+| DP-21 | Style attribute slot is closed | `superWeb*/tests/csp.test.ts::blocks markup style attributes and leaves only CSSOM writes` (asserts `style-src 'self'`, `style-src-elem 'self'`, `style-src-attr 'none'` and no `'unsafe-inline'` anywhere) plus `tests/test_html_sanitizer.py::test_cms_payloads_are_stripped` (`style=` removed, `<style>` dropped with content) and the `cmsSanitization.test.ts` render proof, which rejects any surviving `style` attribute | pytest + `node --test` | exists | 11.3 |
+| DP-22 | No inline style allowance remains | `superWeb*/tests/csp.test.ts::production CSP` (the same policy used for DP-07/DP-21: `script-src 'self'`, no `unsafe-inline`, no `unsafe-eval`, `style-src-attr 'none'`), so there is no style allowance left; the CSSOM writes that remain are not governed by CSP and are documented as maintainability/SSR debt in `docs/content-sanitization.md` | `node --test` | exists | 11.3 |
+| DP-23 | Source has no markup style surface | `superWeb*/tests/cspStyleSurface.test.ts` (fails on `style=` in JSON/JS/TS/Vue-script, `setAttribute('style')`, `attr('style')` or `cssText`; ignores static `<template style="...">` attributes, which are CSSOM) | `node --test` | exists | 11.3 |
 
 Documentation cross-check for task 11.7 (not a spec scenario, so no matrix ID): re-read
 `docs/data-handling.md` against `apitokenStellar/config.py` (upload, antivirus and KYC settings),
@@ -420,7 +422,7 @@ Each row cites at least one scenario ID above, so a decision cannot be orphaned 
 | 11 | Cookie refresh, memory access | SS-01, SS-02, SS-14 | 8.1, 8.2, 8.4 |
 | 12 | JWT reflects current state | SS-08, SS-09, SS-10 | 8.3, 6.5 |
 | 13 | Governance TOCTOU | GC-01, GC-02, TG-06 | 10.5, 13.3 |
-| 14 | CMS/KYC sanitization | DP-04, DP-05, DP-06, DP-07, DP-21, DP-22 | 11.3 |
+| 14 | CMS/KYC sanitization | DP-04, DP-05, DP-06, DP-07, DP-21, DP-22, DP-23 | 11.3 |
 | 15 | Structured allowlisted logs | DP-08, DP-09, DP-10 | 7.3, 12.6 |
 | 16 | Upload/PDF limits | DP-11, DP-12, DP-13, DP-14 | 11.4, 11.6 |
 | 17 | Deploy concurrency | DS-07, DS-08, DS-09, DS-10 | 10.1, 10.2, 10.3, 10.4 |

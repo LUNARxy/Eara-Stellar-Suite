@@ -51,7 +51,7 @@ run; D-07 records it.
 | 11 | Refresh in a cookie, access token in memory | session-security: tokens outside script-readable storage; refresh rotates | 8.1, 8.2, 8.4 | implemented | `tests/test_session_security.py` (21, cookie flags/rotation/family revocation), both `src/store.ts`; SS-01...SS-07 | SS-01/SS-02 are manual and unexecuted (D-07) |
 | 12 | JWT reflects current account state | session-security: JWT authorization reflects current account state | 8.3, 6.5 | implemented | `tests/test_session_security.py::test_token_version_change_invalidates_older_tokens`, `::test_refresh_reads_current_kyc_instead_of_the_old_claim`, `::test_deactivated_account_token_stops_working`; SS-08...SS-11 | — |
 | 13 | Governance display-versus-signing TOCTOU | governance-console: approvals bind to the reviewed hash; the console re-reads before signing | 10.5, 13.3 | implemented | lunarxy-token `test_golden_proposal_digests`, `test_stale_hash_from_a_replaced_upgrade_proposal_is_rejected`; `superWebAdminStellar/tests/governanceGuard.test.ts`; GC-01...GC-04, TG-06, TG-07 | — |
-| 14 | CMS and KYC sanitization plus CSP | data-protection: CMS content allowlisted and sanitized; CSP excludes inline script and bounds inline style | 11.3 | implemented | `tests/test_html_sanitizer.py`, `tests/test_cms_sanitization.py`, `superWeb*/tests/cmsSanitization.test.ts`, `superWeb*/tests/csp.test.ts`; DP-04...DP-07, DP-21, DP-22 | D-03 |
+| 14 | CMS and KYC sanitization plus CSP | data-protection: CMS content allowlisted and sanitized; CSP excludes inline script and inline style | 11.3 | implemented | `tests/test_html_sanitizer.py`, `tests/test_cms_sanitization.py`, `superWeb*/tests/cmsSanitization.test.ts`, `superWeb*/tests/csp.test.ts`, `superWeb*/tests/cspStyleSurface.test.ts`; DP-04...DP-07, DP-21, DP-22, DP-23 | — (D-03 resolved) |
 | 15 | Structured allowlisted logs | data-protection: logs record only allowlisted fields; client-api-contract: no sensitive console output | 7.3, 12.6 | partially_implemented | `tests/test_request_logging.py` (3), `superWeb*/tests/logging.test.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`; `docker-compose.yml` and `docker-compose.prod.yml` (`json-file` rotation on every service), `docs/log-retention.md`; DP-08...DP-10, CAC-11, CAC-12 | D-06 |
 | 16 | Upload and PDF limits | data-protection: uploads and PDF processing are bounded | 11.4, 11.6 | implemented | `tests/test_uploads.py` (20), `tests/test_antivirus.py` (13), `tests/test_config_startup.py::test_production_requires_the_antivirus_flag`, `::test_production_requires_an_antivirus_command`; DP-11...DP-14, DP-19, DP-20 | — (D-04 resolved) |
 | 17 | Deploy is single-flight | deployment-security: contract deployment is single-flight and recoverable; invest-contract-registry: read-only projection | 10.1-10.4 | implemented | `tests/test_deployment.py` (13); DS-07...DS-10, ICR-01...ICR-05 | — |
@@ -91,7 +91,7 @@ run; D-07 records it.
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
 **Counts:** 51 decisions — 49 `implemented`, 2 `partially_implemented` (15, 27),
-0 `deferred`, 0 `blocked`. Four deviations remain open (D-03, D-06, D-07, D-08); D-01, D-02,
+0 `deferred`, 0 `blocked`. Three deviations remain open (D-06, D-07, D-08); D-01, D-02, D-03,
 D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are kept below as resolved history and are not counted. D-06 is
 mitigated in the compose configuration and documented, but it is still counted because at-rest
 encryption remains a host/collector requirement rather than a repository control. D-08 is mitigated
@@ -104,8 +104,8 @@ acceptance gate, and its absence is recorded as D-07.
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Four are open
-(D-03, D-06, D-07, D-08); D-01, D-02, D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are retained below
+planned follow-up. Line numbers are from the files at the time of this appendix. Three are open
+(D-06, D-07, D-08); D-01, D-02, D-03, D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are retained below
 as resolved history and are excluded from that count. D-06 has been reduced to its host-side
 remainder but stays open until that remainder is a verified deployment control, not a checklist item.
 D-08 is mitigated in code — a mainnet process cannot start without an explicit RPC and registry — but
@@ -174,15 +174,30 @@ stays open until those deployments exist and are reviewed.
   `rate_limit.redis_unavailable` log line. The proxy layer remains the independent second layer,
   because it still enforces a budget when the API or Redis is down.
 
-### D-03 — CSP retains `style-src-attr 'unsafe-inline'`
+### D-03 — (resolved 2026-12-04) CSP retains no inline style allowance
 
-- **Decisions:** 10, 14. **Status:** accepted residual risk, documented.
-- **Evidence:** `docs/content-sanitization.md:140-172` (the accepted decision, the option table and
-  the exit plan); `superWeb*/tests/csp.test.ts:63` pins the allowance to the attribute slot and keeps
-  `script-src 'self'`. The consumed inventory is 445 static `style="..."` attributes, 20 `:style`
-  bindings, 48 imperative writes and Materialize's CSSOM writes.
-- **Impact:** CSS-only injection (exfiltration and layout spoofing); no script execution. Removing the
-  allowance requires moving inline styles to classes, which is a separate change.
+- **Decisions:** 10, 14. **Status:** resolved.
+- **Was:** the production policy carried `style-src-attr 'unsafe-inline'` on the premise that
+  `:style` bindings and Materialize's `el.style.*` writes were governed by it. They are not: CSP's
+  `style-src-attr` governs style attributes *parsed from markup*, while CSSOM writes and Vue's
+  compiled `style="..."` attributes bypass it. The allowance protected nothing the policy needed,
+  and the surface it does govern — markup rendered through `v-html` — was not covered by the claim.
+- **Now:** both `csp.config.js` emit `style-src-attr 'none'`, with no `'unsafe-inline'` in any
+  directive. The 16 string-valued `:style` bindings were converted to object form (4 were already
+  objects), the two locale values that carried markup had their six `style=` attributes replaced by
+  `.link-teal` / `.font-size-1-5rem`, and `tests/cspStyleSurface.test.ts` is a static gate that
+  fails if `style=` in JSON/JS/TS/Vue-script, `setAttribute('style')`, `attr('style')` or `cssText`
+  reappears. The remaining 428 static template `style="..."` attributes and 48 imperative
+  `.style.*` writes are CSSOM and therefore maintainability/SSR debt, not a CSP surface; they were
+  deliberately left in place.
+- **Evidence:** `superWeb*/csp.config.js`; `superWeb*/tests/csp.test.ts` (asserts
+  `style-src-attr 'none'` and no `'unsafe-inline'` in the production policy);
+  `superWeb*/tests/cspStyleSurface.test.ts`; `superWebStellar/src/style/helper.css`;
+  `docs/content-sanitization.md` (resolved section and corrected counts).
+- **Residual / manual:** no test here runs a real browser. Full enforcement is a manual audit
+  (DevTools console shows no `Refused to apply inline style` while exercising modals, dropdowns,
+  tabs, toasts, date pickers and progress bars). Removing the 428 static attributes is an
+  independent cleanup for maintainability/SSR, not a CSP prerequisite.
 
 ### D-04 — (resolved 2026-12-03) A mandatory antivirus was policy, not code enforcement
 
@@ -547,8 +562,8 @@ above.
 | F9 | `execute_compliance_registry` has no reentrancy guard, unlike `execute_recovery`; it calls the proposed registry (`is_compliant` probe) before writing, so a hostile registry could re-enter | Open; the change requires M-of-N approval, but the guard is missing |
 | L-2/L-4/L-5/L-6 | Remaining low-severity review notes (defensive depth and cleanup items) | Open; none changes behaviour or leaks data |
 
-D-03 (CSP retains `style-src-attr 'unsafe-inline'`), D-06 (log encryption at rest is a host
-responsibility) and D-07 (the 15.3 testnet rehearsal has not run) remain open as recorded above.
+D-06 (log encryption at rest is a host responsibility) and D-07 (the 15.3 testnet rehearsal has not
+run) remain open as recorded above. D-03 is resolved (see above).
 D-08 remains open as mitigated-in-code, pending the mainnet RPC and registry deployments.
 
 ## Coverage gaps that are not deviations

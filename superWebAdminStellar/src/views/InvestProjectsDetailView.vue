@@ -128,7 +128,7 @@
               <div class="col s12 padding-0" v-if="data_item.status === INVEST_STATUS_FINANCING_PHASE">
                 <h5 class="col s12 text-center mt-5">{{ $t('views.Recaudación') }}</h5>
                 <div class="col s12 padding-0 mb-0 meter">
-                  <span :style="'width: '+data_item.collected+'%;'"></span>
+                  <span :style="{ width: data_item.collected + '%' }"></span>
                 </div>
                 <p class="col s4 padding-0 text-left">
                   {{ myFormatNumber(data_item.collected) }} %
@@ -198,7 +198,7 @@
             <p class="text-center">{{myFormatDateCompletedText(data_item.date_end_round )}}</p>
             <h5 class="col s12 text-center mt-5">{{ $t('views.Recaudación') }}</h5>
             <div class="col s12 padding-0 mb-0 meter">
-              <span :style="'width: '+data_item.collected+'%;'"></span>
+              <span :style="{ width: data_item.collected + '%' }"></span>
             </div>
             <p class="col s4 padding-0 text-left">
               {{ data_item.sold_tokens_value_txt }}{{VUE_APP_WHITE_LABEL_CURRENCY}}

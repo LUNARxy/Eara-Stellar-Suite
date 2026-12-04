@@ -15,12 +15,13 @@
  *  - `script-src` never gets `'unsafe-inline'` or `'unsafe-eval'` in a
  *    production build. The inline bootstraps that used to live in
  *    `public/index.html` moved to `src/main.ts` precisely so this can hold.
- *  - `style-src-attr 'unsafe-inline'` is the one documented exception: the app
- *    and Materialize write inline `style` attributes (progress bars, card
- *    backgrounds, modal/dropdown display toggles) and Vue's `:style` compiles
- *    to one. Blocking attributes breaks the UI, so the allowance is narrowed to
- *    the attribute slot and `<style>` elements stay `'self'`. See
- *    `docs/content-sanitization.md` for the evidence and the exit plan.
+ *  - `style-src-attr 'none'`: style attributes *parsed from markup* are blocked.
+ *    Static `style="..."` attributes in Vue templates and `:style` bindings are
+ *    applied through the CSSOM, which `style-src-attr` does not govern, so the
+ *    UI keeps working. The surface it does govern is markup rendered through
+ *    `v-html`; localized strings are kept free of `style=` and a static gate
+ *    (`tests/cspStyleSurface.test.ts`) fails if one comes back. See
+ *    `docs/content-sanitization.md`.
  *  - Development additionally needs `'unsafe-eval'` (Vue CLI's eval source
  *    maps) and inline `<style>` (vue-style-loader) plus the HMR websocket;
  *    those are added only when NODE_ENV is not production.
@@ -67,7 +68,7 @@ function buildCsp(env) {
     `script-src ${scriptSrc.join(' ')}`,
     "style-src 'self'",
     `style-src-elem ${styleElem.join(' ')}`,
-    "style-src-attr 'unsafe-inline'",
+    "style-src-attr 'none'",
     `img-src ${imgSrc.join(' ')}`,
     "font-src 'self' data:",
     `connect-src ${connectSrc.join(' ')}`,

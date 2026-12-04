@@ -68,7 +68,7 @@
                 </div>
               </div>
               <div class="col s12 padding-0 mb-4 meter mt-0">
-                <span :style="'width: '+data_item.collected+'%;'"></span>
+                <span :style="{ width: data_item.collected + '%' }"></span>
               </div>
               <div class="row mb-0">
                 <div class="col s6">
@@ -101,7 +101,7 @@
                 </div>
               </div>
               <div class="col s12 padding-0 mb-4 meter mt-0">
-                <span :style="'width: '+data_item.collected_first_to_last+'%;'"></span>
+                <span :style="{ width: data_item.collected_first_to_last + '%' }"></span>
               </div>
               <div class="row mb-0">
                 <div class="col s6">

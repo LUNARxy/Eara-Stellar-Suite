@@ -11,9 +11,9 @@
           </p>
           <span class="bold mt-0 mb-0 mr-3 text_value">{{myFormatNumber(total_value)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}</span>
           <template v-if="percentage != 0">
-            <span v-if="percentage < 0" :style="'color: '+color_percentage+'; font-size: 1.2rem;'"><i class="material-icons pt-2">arrow_drop_down</i></span>
-            <span v-if="percentage > 0" :style="'color: '+color_percentage+'; font-size: 1.2rem;'"><i class="material-icons pt-2">arrow_drop_up</i></span>
-            <span :style="'color: '+color_percentage+'; font-size: 1.2rem;'">{{ myFormatNumber(percentage) }}%</span>
+            <span v-if="percentage < 0" :style="{ color: color_percentage, fontSize: '1.2rem' }"><i class="material-icons pt-2">arrow_drop_down</i></span>
+            <span v-if="percentage > 0" :style="{ color: color_percentage, fontSize: '1.2rem' }"><i class="material-icons pt-2">arrow_drop_up</i></span>
+            <span :style="{ color: color_percentage, fontSize: '1.2rem' }">{{ myFormatNumber(percentage) }}%</span>
           </template>
         </div>
       </div>

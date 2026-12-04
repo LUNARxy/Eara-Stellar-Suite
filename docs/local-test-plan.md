@@ -1371,9 +1371,11 @@ dbq "SELECT id, user_id, invest_id, status, kind FROM invest_order ORDER BY id D
 4. **The seeded "live" demo invest is older than the console.** `CDJVN7KL…3GJ2` has no
    `get_*_proposal_hash`, so the console refuses to review or sign. It is useful only to prove per-invest
    state and error handling.
-5. **D-03 residual:** CSP keeps `style-src-attr 'unsafe-inline'` for Materialize; `script-src` is
-   `'self'`. CSS-only injection remains possible by design; see
-   [`content-sanitization.md`](content-sanitization.md) and `security-traceability.md`.
+5. **D-03 residual (manual):** CSP is `style-src-attr 'none'` and `script-src 'self'`; the markup
+   style surface is gated statically by `cspStyleSurface.test.ts`. The remaining verification is a
+   browser pass: no `Refused to apply inline style` while exercising modals, dropdowns, tabs, toasts
+   and progress bars. See [`content-sanitization.md`](content-sanitization.md) and
+   `security-traceability.md`.
 6. **D-06 residual:** log rotation and access are configured in the tree, but encryption at rest of the
    host log files is a host/collector obligation (LUKS or encrypted store). It cannot be asserted here.
 7. **D-07:** the whole system has never been rehearsed end to end against a real network in one run. This

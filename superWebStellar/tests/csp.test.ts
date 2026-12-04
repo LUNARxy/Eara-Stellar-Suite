@@ -7,8 +7,12 @@
  *  - `script-src` never carries `'unsafe-inline'` (or `'unsafe-eval'` in a
  *    production build), because that is the control that stops an injected
  *    inline script from running even if sanitization were bypassed;
- *  - the one inline allowance is scoped to style *attributes*
- *    (`style-src-attr`), and the `<style>` element slot stays `'self'`.
+ *  - the style attribute slot is fully closed (`style-src-attr 'none'`) and no
+ *    directive carries `'unsafe-inline'`. Template `style="..."` attributes and
+ *    `:style` bindings keep working because the browser applies them through
+ *    the CSSOM, which `style-src-attr` does not govern; the markup surface it
+ *    guards (`v-html` localized strings) is covered by
+ *    `tests/cspStyleSurface.test.ts`.
  *
  * What these tests cannot prove is that a browser enforces it. DP-07 in
  * `docs/security-test-matrix.md` keeps that as an explicit manual check.
@@ -57,13 +61,15 @@ describe('production CSP', () => {
     assert.doesNotMatch(policy, /script-src[^;]*unsafe-eval/)
   })
 
-  it('inline styles are allowed only in the attribute slot', () => {
+  it('blocks markup style attributes and leaves only CSSOM writes', () => {
     assert.equal(parsed.get('style-src'), "'self'")
     assert.equal(parsed.get('style-src-elem'), "'self'")
-    assert.equal(parsed.get('style-src-attr'), "'unsafe-inline'")
-    // The generic `style-src` directive (the fallback for CSSOM writes that do
-    // not name a slot) must not carry the allowance.
-    assert.doesNotMatch(parsed.get('style-src'), /unsafe-inline/)
+    assert.equal(parsed.get('style-src-attr'), "'none'")
+    // No `'unsafe-inline'` may survive anywhere: the attribute slot is closed,
+    // and `<style>` elements stay `'self'`. Static template `style="..."`
+    // attributes and `:style` bindings are applied via the CSSOM, which this
+    // directive does not govern, so they still render.
+    assert.doesNotMatch(policy, /'unsafe-inline'/)
   })
 
   it('blocks plugin content and framing', () => {
