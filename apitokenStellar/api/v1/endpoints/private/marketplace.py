@@ -829,8 +829,13 @@ def deliver_custodial_position(
 
     The body carries the amount; a partial delivery moves exactly that amount
     and leaves the rest in `available_amount`. The transfer is signed by the
-    investment treasury, the recipient must be compliant on-chain, and the ledger
-    only moves after the transaction reports `SUCCESS`.
+    investment treasury, the recipient must be compliant on-chain for the
+    order's country, and the ledger only moves after the transaction reports
+    `SUCCESS`.
+
+    `Idempotency-Key` is required (`400` without it): it identifies this request,
+    not the `(position, amount)` pair, so two legitimate partial deliveries of
+    the same amount each run once.
     """
     position = get_position(db, position_id)
     require_invest_access(db, current_user, position.invest_id, request)

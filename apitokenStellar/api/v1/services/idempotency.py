@@ -14,7 +14,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -43,6 +43,24 @@ def request_hash(payload: Dict) -> str:
         payload, sort_keys=True, separators=(",", ":"), default=str
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def purge_expired(db: Session, *, now: Optional[datetime] = None) -> int:
+    """Delete idempotency claims whose retention window has passed.
+
+    Rows are kept for `IDEMPOTENCY_RETENTION_HOURS` so an operator can inspect
+    the original response; nothing reads them after that (a key older than the
+    window is accepted as new again). `process.purge_idempotency` calls this.
+    """
+    cutoff = now or _utcnow()
+    return (
+        db.query(models_security.IdempotencyKey)
+        .filter(
+            models_security.IdempotencyKey.expires_at.isnot(None),
+            models_security.IdempotencyKey.expires_at < cutoff,
+        )
+        .delete(synchronize_session=False)
+    )
 
 
 def _stored_response(row) -> CommandResult:

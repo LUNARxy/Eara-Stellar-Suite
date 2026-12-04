@@ -21,6 +21,7 @@
 #   VAULT_ADDR, VAULT_API_TOKEN_FILE (path to a file holding the token issued by
 #   `eara-api` policy), ANTIVIRUS_COMMAND (scanner command line, D-04),
 #   REDIS_PASSWORD (shared rate-limit store, D-02),
+#   FORWARDED_ALLOW_IPS (the edge proxy address/CIDR, never `*`),
 #   ADMIN_USER, ADMIN_PASSWORD (bootstrap only).
 #
 # RATE_LIMIT_REDIS_URL is derived from REDIS_PASSWORD below; it is not a
@@ -274,6 +275,13 @@ services:
       STELLAR_RPC_URL: ${STELLAR_RPC_URL:-}
       COMPLIANT_ID_CONTRACT_ID: ${COMPLIANT_ID_CONTRACT_ID:-}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS is required}
+      # Uvicorn reads FORWARDED_ALLOW_IPS itself: the image CMD runs with
+      # `--proxy-headers`, and this value is the only thing that decides which
+      # peer may rewrite request.client from X-Forwarded-For. It must be the
+      # edge proxy's address or CIDR. `*` is accepted by uvicorn and refused by
+      # config.py in production: with it, every per-IP rate limit and the audit
+      # IP become client-asserted (docs/rate-limits.md).
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:?FORWARDED_ALLOW_IPS is required (proxy IP or CIDR, never *)}
       # Vault: the address is configuration, the token is a mounted secret file
       # (never an env var, so it cannot leak through `docker inspect`).
       VAULT_ADDR: ${VAULT_ADDR:?VAULT_ADDR is required}

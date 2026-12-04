@@ -31,7 +31,7 @@ exactly seven keys — nothing else is read from the request:
 
 | Field | Content |
 |---|---|
-| `request_id` | inbound `X-Request-ID`, or a generated `uuid4().hex`; echoed back in the response header |
+| `request_id` | inbound `X-Request-ID` when it matches `[A-Za-z0-9_-]{8,64}`, otherwise a generated `uuid4().hex`; echoed back in the response header |
 | `method` | HTTP method |
 | `path` | `request.url.path` — the **path only**, never the query string |
 | `status` | response status (`500` on an unhandled exception) |
@@ -49,6 +49,13 @@ using `LOGGER` with identifiers, not payloads; a record that needs a value shoul
   `test_authorization_header_and_login_body_never_reach_the_log`,
   `test_kyc_and_payment_bodies_never_reach_the_log`).
 - The validation-error handler returns `loc`, `msg` and `type` per field and never the value.
+
+`eara.request` and `eara.audit` are the only loggers whose message is unwrapped into the JSON object
+(`api/v1/logging_config.py`). Every other logger — including `eara.delivery` — gets the envelope
+`timestamp`/`level`/`logger`/`message`, so a service cannot forge `level`, `request_id` or any other
+top-level field by logging a JSON string; its text stays under `message`
+(`test_only_request_and_audit_loggers_are_unwrapped`). Delivery records carry position and transaction
+ids, never `str(exc)` from a database error, whose text repeats the statement and its parameters.
 
 ### Where records go, and where the rest of the control lives
 

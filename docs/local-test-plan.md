@@ -886,7 +886,8 @@ approval racing the first returns `409` (`fiat-issue:{order_id}`).
 ### 6.5 Delivery
 
 `POST /v1/private/marketplace/custodial_positions/{position_id}/deliver`, body `{"amount": n}`,
-optional `Idempotency-Key`. Only after a confirmed order with a paid receipt.
+**required** `Idempotency-Key`. Only after a confirmed order with a paid receipt. A request without
+the header is `400` (`server.Idempotency-Key header is required`).
 
 ```bash
 POSITION=$(dbq "SELECT id FROM custodial_position WHERE order_id='$ORDER' LIMIT 1;" | tail -1)
@@ -901,8 +902,9 @@ Expected: `200` with `available_amount` down and `delivered_amount` up, never pa
 investor's current wallet receives `transfer(treasury → wallet)`. A non-compliant recipient is `403`; an
 unreachable registry is `503` and the position returns to `held`; an unknown submission outcome is `503`
 and deliberately leaves the position `delivering` (do not retry blindly). Repeating with the same
-idempotency key returns the recorded response. On the `502` branch there is no position, so skip this
-step.
+idempotency key returns the recorded response; a second delivery of the same amount needs a **new**
+key. A request with no `Idempotency-Key` is `400`. On the `502` branch there is no position, so skip
+this step.
 
 - [ ] **Assert the recipient is the current wallet**, not a previous one: bind changes affect future
       deliveries only; `deliver` reads the active `wallet_binding`.

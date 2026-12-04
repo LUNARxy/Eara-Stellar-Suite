@@ -197,6 +197,48 @@ def test_production_rejects_a_non_redis_store_url(tmp_path):
     assert "RATE_LIMIT_REDIS_URL" in result.stderr
 
 
+def test_production_rejects_a_wildcard_forwarded_allow_ips(tmp_path):
+    """H-2: `*` makes `X-Forwarded-For` client-controlled for every sender."""
+    result = _import_config(
+        tmp_path,
+        _production_env(
+            ANTIVIRUS_REQUIRED="true",
+            ANTIVIRUS_COMMAND="clamdscan --no-summary --infected",
+            FORWARDED_ALLOW_IPS="*",
+        ),
+    )
+
+    assert result.returncode != 0
+    assert "FORWARDED_ALLOW_IPS" in result.stderr
+
+
+def test_production_rejects_a_wildcard_inside_a_list(tmp_path):
+    result = _import_config(
+        tmp_path,
+        _production_env(
+            ANTIVIRUS_REQUIRED="true",
+            ANTIVIRUS_COMMAND="clamdscan --no-summary --infected",
+            FORWARDED_ALLOW_IPS="10.0.0.0/8, *",
+        ),
+    )
+
+    assert result.returncode != 0
+    assert "FORWARDED_ALLOW_IPS" in result.stderr
+
+
+def test_production_accepts_an_explicit_proxy_address(tmp_path):
+    result = _import_config(
+        tmp_path,
+        _production_env(
+            ANTIVIRUS_REQUIRED="true",
+            ANTIVIRUS_COMMAND="clamdscan --no-summary --infected",
+            FORWARDED_ALLOW_IPS="10.42.0.10,10.42.0.0/24",
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_test_environment_keeps_the_optional_hook(tmp_path):
     result = _import_config(
         tmp_path,

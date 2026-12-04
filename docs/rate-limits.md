@@ -171,11 +171,25 @@ Both layers answer `429`; the proxy body is nginx HTML, so clients must key on
 the status code, not the JSON.
 
 Behind the proxy, run uvicorn with `--proxy-headers` (already in
-`docker/backend.Dockerfile`) **and** a `--forwarded-allow-ips` that names the
-proxy. Without the second flag the app sees the proxy address as
-`request.client.host` and every per-IP bucket collapses into one; uvloop's
-default only trusts `127.0.0.1`. Never read `X-Forwarded-For` in the app
-itself - it is client-controlled.
+`docker/backend.Dockerfile` and `docker/backend.prod.Dockerfile`) **and** a
+`FORWARDED_ALLOW_IPS` that names the proxy. Without the second one the app sees
+the proxy address as `request.client.host` and every per-IP bucket collapses
+into one; uvicorn's default only trusts `127.0.0.1`. Never read
+`X-Forwarded-For` in the app itself - it is client-controlled.
+
+`FORWARDED_ALLOW_IPS` is the trust boundary for the client address, so it takes
+a proxy IP or a narrow CIDR (`10.42.0.0/24`, `240.0.0.2`), never `*`. A wildcard
+lets any client send its own `X-Forwarded-For`; every per-IP limit keyed on
+`request.client.host` (login, password reset, KYC upload) becomes an attacker's
+choice and the IP recorded in `security_audit_event` becomes fiction. Only a
+deployment where every request already arrives through a trusted hop may use
+it.
+
+- `docker-compose.prod.yml` requires the variable for `api`
+  (`${FORWARDED_ALLOW_IPS:?…}`), so the stack does not start without it.
+- `config.py` refuses to start a production process whose value contains `*`.
+- Development does not need it: the dev stack talks to uvicorn directly and
+  uvicorn's `127.0.0.1` default is correct there.
 
 ## Verification
 
@@ -187,7 +201,6 @@ uv run pytest tests/test_config_startup.py        # production refuses an in-pro
 uv run pytest tests/test_session_security.py      # login/refresh still behave
 nginx -t -c docker/proxy/nginx.conf               # syntax of the edge example
 ```
-
 The Redis tests use `fakeredis[lua]`, which runs the real scripts, so they need
 no server. To check a real store:
 

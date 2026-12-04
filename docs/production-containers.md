@@ -231,6 +231,7 @@ creates a production root token.
 | `VAULT_API_TOKEN_FILE` | Compose, to resolve the secret file |
 | `ANTIVIRUS_COMMAND` | `api`, `api-migrate`, `api-init` (the scanner command line; startup fails without it, D-04) |
 | `REDIS_PASSWORD` | `redis` and the derived `RATE_LIMIT_REDIS_URL` in `api`, `api-migrate`, `api-init` (D-02) |
+| `FORWARDED_ALLOW_IPS` | `api` (uvicorn trust list for `X-Forwarded-For`; the proxy IP/CIDR, `*` is refused at startup) |
 | `ADMIN_USER`, `ADMIN_PASSWORD` | `api-init` only; remove after the first successful run |
 
 Every service that imports `config.py` with `ENVIRONMENT=production` needs a scanner and a shared

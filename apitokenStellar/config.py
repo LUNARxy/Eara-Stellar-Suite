@@ -259,6 +259,16 @@ class Settings(BaseSettings):
     )
     AWS_REGION_NAME: str = "us-east-1"
 
+    # --- Forwarded client address (OpenSpec `security-hardening`, H-2) --------
+    # Uvicorn reads this from the environment itself when it runs with
+    # `--proxy-headers` (the image CMD does). It must name the edge proxy's
+    # address or CIDR, because `X-Forwarded-For` is client-controlled: with a
+    # wildcard, anyone can claim any IP and every per-IP throttle becomes
+    # spoofable (docs/rate-limits.md). Compose requires it in production
+    # (`${FORWARDED_ALLOW_IPS:?}`); this field only exists so a production
+    # process can refuse the wildcard even outside compose.
+    FORWARDED_ALLOW_IPS: str = ""
+
     @field_validator("ENVIRONMENT", mode="before")
     @classmethod
     def normalize_environment(cls, v):
@@ -499,6 +509,26 @@ class Settings(BaseSettings):
                 "RATE_LIMIT_REDIS_URL must start with redis:// or rediss://"
             )
         return value
+
+    @model_validator(mode="after")
+    def reject_wildcard_forwarded_ips(self):
+        """H-2: a wildcard `FORWARDED_ALLOW_IPS` trusts every sender.
+
+        Uvicorn rewrites `request.client` from `X-Forwarded-For` for any peer in
+        this list. `*` therefore lets a client choose its own address, which
+        makes every per-IP throttle keyed on it spoofable and the audit trail
+        unreliable. Compose requires the value in production; this refuses the
+        one value that is always wrong.
+        """
+        if self.ENVIRONMENT != "production":
+            return self
+        entries = [part.strip() for part in str(self.FORWARDED_ALLOW_IPS or "").split(",")]
+        if any(entry == "*" for entry in entries):
+            raise ValueError(
+                "FORWARDED_ALLOW_IPS must name the proxy address or CIDR; '*' is "
+                "refused when ENVIRONMENT=production"
+            )
+        return self
 
     @field_validator("RATE_LIMIT_REDIS_TIMEOUT_SECONDS")
     @classmethod

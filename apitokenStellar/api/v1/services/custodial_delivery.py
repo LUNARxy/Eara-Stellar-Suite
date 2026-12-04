@@ -17,9 +17,14 @@ Safety rules, in order:
   anything is signed; an unreachable registry is a `503`, never a pass.
 * The position is flipped `held -> delivering` with a conditional UPDATE before
   submission, so two operators cannot both transfer the same entitlement.
-* The debit is a second conditional UPDATE (`available_amount >= amount`) that
-  runs in the same transaction as the `custodial_delivery` audit row. A failed or
-  unknown on-chain outcome leaves the ledger untouched.
+* The binding and the account wallet are re-read under a row lock immediately
+  before signing; a rebind that landed after validation aborts without signing.
+* The debit is a `SELECT ... FOR UPDATE` plus an explicit calculation in Python,
+  in the same transaction as the `custodial_delivery` audit row. It is not a
+  single UPDATE: MySQL evaluates `SET` assignments left to right, so a statement
+  that decremented `available_amount` and then tested `available_amount =
+  amount` in a `CASE` read the already-decremented value and left a complete
+  delivery `held`. The status is now set explicitly from the computed remainder.
 * `available_amount > 0`, `amount > 0` and `amount <= available_amount`.
 
 Unknown submission outcome keeps the position `delivering` on purpose: a retry
@@ -32,7 +37,6 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import HTTPException
-from sqlalchemy import case
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette import status
@@ -51,6 +55,15 @@ DELIVERY_COMMAND = "custodial_delivery"
 HELD = "held"
 DELIVERING = "delivering"
 DELIVERED = "delivered"
+
+#: Delivery operations log under their own namespace. Records carry ids, the
+#: transaction hash and a safe error code: never `str(exc)` for a database
+#: error, whose message repeats the failing statement and its parameters.
+DELIVERY_LOGGER = logging.getLogger("eara.delivery")
+
+#: MySQL duplicate-key error. The only integrity failure that means "this
+#: transaction hash is already a delivery".
+MYSQL_DUPLICATE_ENTRY = 1062
 
 
 def _utcnow() -> datetime:
@@ -109,6 +122,72 @@ def _relayer_secret(invest_id: int) -> str:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="server.Vault is unreachable",
         ) from exc
+
+
+def _integrity_error_code(exc: IntegrityError) -> str:
+    """The MySQL error number, or a dialect-neutral label. Never the statement."""
+    orig = getattr(exc, "orig", None)
+    errno = getattr(orig, "errno", None)
+    if errno is None and getattr(orig, "args", None):
+        first = orig.args[0]
+        if isinstance(first, int):
+            errno = first
+    if errno is not None:
+        return f"mysql:{int(errno)}"
+    text = str(orig or exc)
+    if "UNIQUE constraint failed" in text or "Duplicate entry" in text:
+        return "duplicate_key"
+    return type(orig or exc).__name__
+
+
+def is_duplicate_delivery(exc: IntegrityError) -> bool:
+    """True only for a duplicate key, i.e. the `(network, tx_hash)` unique index.
+
+    A foreign-key or check-constraint failure is a different bug and must not be
+    reported as "this transaction was already a delivery".
+    """
+    code = _integrity_error_code(exc)
+    return code in {f"mysql:{MYSQL_DUPLICATE_ENTRY}", "duplicate_key"}
+
+
+def _verify_binding_unchanged(db: Session, *, user_id: int, wallet: str) -> None:
+    """Re-read the binding and the account under a row lock, right before signing.
+
+    `_validate` ran before the position was claimed; a rebind landing in between
+    would send the tokens to an address the investor no longer controls. Both
+    rows are locked so the pair is read at one instant, then the transaction is
+    closed before the network call: a row lock held across an RPC would turn a
+    slow chain into a database stall. Nothing has been signed yet, so the caller
+    returns the position to `held`.
+    """
+    investor = (
+        db.query(models_user.User)
+        .populate_existing()
+        .filter(models_user.User.id == int(user_id))
+        .with_for_update()
+        .one_or_none()
+    )
+    binding = (
+        db.query(models_security.WalletBinding)
+        .populate_existing()
+        .filter(models_security.WalletBinding.user_id == int(user_id))
+        .with_for_update()
+        .one_or_none()
+    )
+    account_wallet = str(getattr(investor, "wallet_address", "") or "").strip()
+    bound_wallet = str(getattr(binding, "wallet_address", "") or "").strip()
+    db.commit()  # release the locks before any external call
+
+    if binding is None or bound_wallet != wallet or account_wallet != wallet:
+        DELIVERY_LOGGER.warning(
+            "custodial_delivery wallet changed user=%s binding_active=%s",
+            user_id,
+            binding is not None,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Wallet binding changed during delivery; nothing was signed",
+        )
 
 
 def _validate(db: Session, *, position_id: int, amount: int):
@@ -246,43 +325,56 @@ def _apply_delivery(
     admin_id: int,
     idempotency_key: Optional[str],
 ) -> None:
-    """Debit the ledger and record the delivery in one transaction."""
+    """Debit the ledger and record the delivery in one transaction.
+
+    The position is read `FOR UPDATE` and the amounts are computed here instead
+    of in a single UPDATE. MySQL applies `SET` left to right, so a `CASE` that
+    tested `available_amount` after assigning it saw the decremented value and
+    never marked a complete delivery `delivered`. The explicit remainder also
+    makes the `delivered`/`held` decision independent of statement order.
+    """
     now = _utcnow()
-    updated = (
+    position = (
         db.query(models_security.CustodialPosition)
+        .populate_existing()
         .filter(
             models_security.CustodialPosition.id == int(position_id),
             models_security.CustodialPosition.status == DELIVERING,
-            models_security.CustodialPosition.available_amount >= int(amount),
         )
-        .update(
-            {
-                "available_amount": models_security.CustodialPosition.available_amount
-                - int(amount),
-                "delivered_amount": models_security.CustodialPosition.delivered_amount
-                + int(amount),
-                "status": case(
-                    (
-                        models_security.CustodialPosition.available_amount == int(amount),
-                        DELIVERED,
-                    ),
-                    else_=HELD,
-                ),
-                "date_modified": now,
-            },
-            synchronize_session=False,
-        )
+        .with_for_update()
+        .one_or_none()
     )
-    if updated != 1:
+    if position is None:
         db.rollback()
-        logging.error(
-            "Custodial position %s changed during delivery; ledger not debited",
+        DELIVERY_LOGGER.error(
+            "custodial_delivery position=%s tx=%s is no longer delivering",
             position_id,
+            tx_hash,
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="server.Custodial position changed during delivery",
         )
+
+    available = int(position.available_amount or 0)
+    if available < int(amount):
+        db.rollback()
+        DELIVERY_LOGGER.error(
+            "custodial_delivery position=%s has available=%s below amount=%s",
+            position_id,
+            available,
+            amount,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="server.Custodial position changed during delivery",
+        )
+
+    remaining = available - int(amount)
+    position.available_amount = remaining
+    position.delivered_amount = int(position.delivered_amount or 0) + int(amount)
+    position.status = DELIVERED if remaining == 0 else HELD
+    position.date_modified = now
 
     db.add(
         models_security.CustodialDelivery(
@@ -303,15 +395,29 @@ def _apply_delivery(
     try:
         db.commit()
     except IntegrityError as exc:
+        db.rollback()
+        if not is_duplicate_delivery(exc):
+            # A foreign-key or check-constraint failure is a bug in this path,
+            # not a replay: the ledger move rolled back and the position stays
+            # `delivering` because the chain may already have moved tokens.
+            DELIVERY_LOGGER.error(
+                "custodial_delivery position=%s tx=%s ledger write failed code=%s",
+                position_id,
+                tx_hash,
+                _integrity_error_code(exc),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="server.Custodial delivery could not be recorded",
+            ) from exc
         # The transaction hash is already a delivery: the ledger must not credit
         # it twice. Only reachable if the same on-chain transaction is submitted
         # to this path twice, which the per-position lock already prevents.
-        db.rollback()
-        logging.error(
-            "Custodial delivery for position %s reuses tx %s: %s",
+        DELIVERY_LOGGER.error(
+            "custodial_delivery position=%s tx=%s already recorded code=%s",
             position_id,
             tx_hash,
-            exc,
+            _integrity_error_code(exc),
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -344,9 +450,18 @@ def _deliver(
     _claim_delivering(db, int(position.id), amount)
 
     try:
-        # On-chain compliance of the recipient. Country restriction is applied
-        # by the registry itself; a registry failure is a 503 (fail closed).
-        assert_wallet_compliance(db, user=investor, wallet_address=wallet)
+        # Re-read the binding right before signing: `_validate` ran before the
+        # claim, and a rebind in between must not receive these tokens.
+        _verify_binding_unchanged(db, user_id=investor.id, wallet=wallet)
+        # On-chain compliance of the recipient. The registry itself applies the
+        # level; the order's country is the expected record country, so a wallet
+        # approved for a different jurisdiction is refused.
+        assert_wallet_compliance(
+            db,
+            user=investor,
+            wallet_address=wallet,
+            expected_country=order.country,
+        )
     except Exception:
         # Nothing was signed, so the position is safe to return to `held`.
         _release_delivering(db, int(position.id))
@@ -367,10 +482,10 @@ def _deliver(
     except Exception as exc:
         # Submission outcome unknown. Keep `delivering`: retrying could transfer
         # a second time if the first transaction actually landed.
-        logging.error(
-            "Custodial delivery submission failed for position %s: %s",
+        DELIVERY_LOGGER.error(
+            "custodial_delivery position=%s tx unknown error_class=%s",
             position.id,
-            exc,
+            type(exc).__name__,
         )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -379,10 +494,10 @@ def _deliver(
 
     if not result.get("status"):
         _release_delivering(db, int(position.id))
-        logging.error(
-            "Custodial delivery failed on chain for position %s: %s",
+        DELIVERY_LOGGER.error(
+            "custodial_delivery position=%s failed on chain code=%s",
             position.id,
-            result.get("message"),
+            str(result.get("code") or "on_chain_failure")[:64],
         )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -391,8 +506,8 @@ def _deliver(
 
     tx_hash = str(result.get("tx") or result.get("transaction_hash") or "")
     if not tx_hash:
-        logging.error(
-            "Custodial delivery for position %s returned no transaction hash",
+        DELIVERY_LOGGER.error(
+            "custodial_delivery position=%s returned no transaction hash",
             position.id,
         )
         raise HTTPException(
@@ -440,16 +555,21 @@ def deliver_position(
 ) -> dict:
     """Deliver `amount` tokens from the invest treasury to the investor's wallet.
 
-    Idempotent per key: a client-supplied `Idempotency-Key` (or the derived
-    `custodial-delivery:{position_id}:{amount}`) returns the first response for a
-    retry instead of transferring again. The transaction hash is also unique per
-    network in `custodial_delivery`.
+    Idempotent per client-supplied `Idempotency-Key`, which is required (a `400`
+    without it). There is no derived default: `position_id + amount` is not a
+    request identity, so two legitimate partial deliveries of the same amount
+    would collide and the second would replay the first response without
+    transferring anything. The transaction hash is also unique per network in
+    `custodial_delivery`.
     """
     amount = _require_positive_amount(amount)
+    key = str(idempotency_key or "").strip()
+    if not key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="server.Idempotency-Key header is required",
+        )
     position = get_position(db, position_id)
-    key = str(idempotency_key or "").strip() or (
-        f"custodial-delivery:{int(position.id)}:{amount}"
-    )
 
     status_code, body, _executed = run_idempotent(
         db,

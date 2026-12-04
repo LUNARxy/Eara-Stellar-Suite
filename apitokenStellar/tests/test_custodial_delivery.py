@@ -217,8 +217,11 @@ def stubs(seeded, monkeypatch):
     return {**seeded, "calls": calls, "relayer": relayer, "invoke": invoke}
 
 
-def _deliver(client, seeded, amount, headers=None, key=None):
+def _deliver(client, seeded, amount, headers=None, key="auto"):
+    """POST a delivery. `key` defaults to a fresh key: the header is required."""
     request_headers = dict(headers or seeded["admin_headers"])
+    if key == "auto":
+        key = f"deliver-test-{uuid.uuid4().hex}"
     if key:
         request_headers["Idempotency-Key"] = key
     return client.post(
@@ -309,6 +312,41 @@ def test_delivery_uses_the_current_wallet_after_rebinding(client, stubs):
     assert response.json()["wallet"] == new_wallet
 
 
+def test_rebind_between_claim_and_signing_aborts_without_signing(
+    client, stubs, monkeypatch
+):
+    """M-3: the binding is re-read under a lock right before the transfer."""
+    original_claim = custodial_delivery._claim_delivering
+    new_wallet = Keypair.random().public_key
+
+    def claim_then_rebind(db, position_id, amount):
+        original_claim(db, position_id, amount)
+        session = SessionLocal()
+        try:
+            binding = (
+                session.query(models_security.WalletBinding)
+                .filter(models_security.WalletBinding.user_id == stubs["user_id"])
+                .one()
+            )
+            binding.wallet_address = new_wallet
+            session.get(models_user.User, stubs["user_id"]).wallet_address = new_wallet
+            session.commit()
+        finally:
+            session.close()
+
+    monkeypatch.setattr(custodial_delivery, "_claim_delivering", claim_then_rebind)
+
+    response = _deliver(client, stubs, 10)
+
+    assert response.status_code == 409, response.text
+    assert "changed during delivery" in response.text
+    assert stubs["calls"]["invoke"] == []
+    position = _position(stubs["position_id"])
+    assert position.status == "held"
+    assert position.available_amount == POSITION_AMOUNT
+    assert position.delivered_amount == 0
+
+
 # ---------------------------------------------------------------------------
 # Idempotency
 # ---------------------------------------------------------------------------
@@ -328,13 +366,37 @@ def test_repeated_submit_with_the_same_key_delivers_once(client, stubs):
     assert position.delivered_amount == 30
 
 
-def test_default_key_makes_a_repeat_delivery_idempotent(client, stubs):
-    first = _deliver(client, stubs, 25)
-    second = _deliver(client, stubs, 25)
+def test_two_partial_deliveries_of_the_same_amount_each_run_with_their_own_key(
+    client, stubs
+):
+    """H-3: `position_id + amount` is not a request identity.
 
-    assert first.status_code == second.status_code == 200
-    assert first.json()["tx_hash"] == second.json()["tx_hash"]
-    assert len(stubs["calls"]["invoke"]) == 1
+    Two legitimate partial deliveries of 25 must both transfer. The removed
+    derived default made the second one replay the first response, and a request
+    without a key is now a `400` instead (see the test below).
+    """
+    first = _deliver(client, stubs, 25, key="deliver-test-partial-1")
+    second = _deliver(client, stubs, 25, key="deliver-test-partial-2")
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert first.json()["tx_hash"] != second.json()["tx_hash"]
+    assert len(stubs["calls"]["invoke"]) == 2
+
+    position = _position(stubs["position_id"])
+    assert position.available_amount == POSITION_AMOUNT - 50
+    assert position.delivered_amount == 50
+
+
+def test_missing_idempotency_key_is_rejected(client, stubs):
+    response = _deliver(client, stubs, 10, key=None)
+
+    assert response.status_code == 400
+    assert "Idempotency-Key" in response.text
+    assert stubs["calls"]["invoke"] == []
+    position = _position(stubs["position_id"])
+    assert position.status == "held"
+    assert position.available_amount == POSITION_AMOUNT
 
 
 def test_same_key_with_a_different_amount_is_refused(client, stubs):
@@ -369,6 +431,47 @@ def test_a_reused_transaction_hash_is_not_debited_twice(
     assert position.available_amount == 70
     assert position.delivered_amount == 30
     assert position.status == "delivering"
+
+
+class _FakeMysqlError:
+    """Minimal stand-in for pymysql's error object: `args[0]` is the errno.
+
+    pymysql 1.4 does not expose an `errno` attribute, so the helper must read
+    the first positional argument.
+    """
+
+    def __init__(self, errno, text):
+        self.args = (errno, text)
+
+    def __str__(self):
+        return f"({self.args[0]}, {self.args[1]!r})"
+
+
+def _integrity(errno, text="some failing statement with parameters"):
+    return IntegrityError(
+        "UPDATE custodial_position SET amount = %s", {"amount": 1}, _FakeMysqlError(errno, text)
+    )
+
+
+def test_only_a_duplicate_key_is_treated_as_a_replay():
+    """L-1: a foreign-key or check failure is not "already recorded"."""
+    assert custodial_delivery.is_duplicate_delivery(_integrity(1062, "Duplicate entry"))
+    assert not custodial_delivery.is_duplicate_delivery(_integrity(1452))
+    assert not custodial_delivery.is_duplicate_delivery(_integrity(3819))
+    assert custodial_delivery._integrity_error_code(_integrity(1452)) == "mysql:1452"
+
+
+def test_sqlite_unique_violation_is_a_replay_and_nothing_else_is():
+    unique = IntegrityError(
+        "INSERT INTO custodial_delivery", {},
+        __import__("sqlite3").IntegrityError("UNIQUE constraint failed: custodial_delivery.tx_hash"),
+    )
+    fk = IntegrityError(
+        "INSERT INTO custodial_delivery", {},
+        __import__("sqlite3").IntegrityError("FOREIGN KEY constraint failed"),
+    )
+    assert custodial_delivery.is_duplicate_delivery(unique)
+    assert not custodial_delivery.is_duplicate_delivery(fk)
 
 
 def test_one_transaction_hash_cannot_be_recorded_twice(stubs):
@@ -575,6 +678,46 @@ def test_non_compliant_recipient_is_refused_before_signing(client, stubs, monkey
     assert position.available_amount == POSITION_AMOUNT
 
 
+def _set_order_country(order_id, country):
+    session = SessionLocal()
+    try:
+        order = session.get(models_security.InvestOrder, order_id)
+        order.country = country
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_recipient_approved_for_another_country_is_refused(client, stubs, monkeypatch):
+    """M-2: the order's country is the expected record country."""
+    _set_order_country(stubs["order_id"], "ES")
+    monkeypatch.setattr(
+        compliance, "get_compliance_record", lambda *a, **k: {"country_code": "AR"}
+    )
+
+    response = _deliver(client, stubs, 10)
+
+    assert response.status_code == 403
+    assert stubs["calls"]["invoke"] == []
+    position = _position(stubs["position_id"])
+    assert position.status == "held"
+    assert position.available_amount == POSITION_AMOUNT
+
+
+def test_recipient_approved_for_the_order_country_is_delivered(
+    client, stubs, monkeypatch
+):
+    _set_order_country(stubs["order_id"], "es")
+    monkeypatch.setattr(
+        compliance, "get_compliance_record", lambda *a, **k: {"country_code": "ES"}
+    )
+
+    response = _deliver(client, stubs, 10)
+
+    assert response.status_code == 200, response.text
+    assert len(stubs["calls"]["invoke"]) == 1
+
+
 def test_compliance_outage_fails_closed(client, stubs, monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("registry unreachable")
@@ -734,7 +877,24 @@ def test_service_rejects_a_non_positive_amount_directly(stubs):
                 position_id=stubs["position_id"],
                 amount=0,
                 admin_id=stubs["admin_id"],
+                idempotency_key="deliver-test-service-amount",
             )
         assert exc.value.status_code == 422
+    finally:
+        session.close()
+
+
+def test_service_requires_an_idempotency_key(stubs):
+    session = SessionLocal()
+    try:
+        with pytest.raises(HTTPException) as exc:
+            deliver_position(
+                session,
+                position_id=stubs["position_id"],
+                amount=1,
+                admin_id=stubs["admin_id"],
+            )
+        assert exc.value.status_code == 400
+        assert "Idempotency-Key" in exc.value.detail
     finally:
         session.close()

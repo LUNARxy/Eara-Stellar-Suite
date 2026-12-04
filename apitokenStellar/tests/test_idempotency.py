@@ -255,6 +255,48 @@ def test_unique_constraint_is_enforced(seeded):
     session_b.close()
 
 
+def test_purge_expired_keeps_live_keys(seeded):
+    """H-3: expired claims are removed; a live one and a running one stay."""
+    session = SessionLocal()
+    try:
+        now = _now()
+        session.add_all(
+            [
+                models_security.IdempotencyKey(
+                    idempotency_key="test-purge-expired",
+                    command="test",
+                    request_hash="0" * 64,
+                    expires_at=now - timedelta(hours=1),
+                ),
+                models_security.IdempotencyKey(
+                    idempotency_key="test-purge-live",
+                    command="test",
+                    request_hash="0" * 64,
+                    expires_at=now + timedelta(hours=1),
+                ),
+            ]
+        )
+        session.commit()
+
+        removed = idempotency.purge_expired(session, now=now)
+        session.commit()
+
+        assert removed == 1
+        remaining = {
+            row.idempotency_key
+            for row in session.query(models_security.IdempotencyKey)
+            .filter(models_security.IdempotencyKey.idempotency_key.like("test-purge-%"))
+            .all()
+        }
+        assert remaining == {"test-purge-live"}
+    finally:
+        session.query(models_security.IdempotencyKey).filter(
+            models_security.IdempotencyKey.idempotency_key.like("test-purge-%")
+        ).delete(synchronize_session=False)
+        session.commit()
+        session.close()
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------

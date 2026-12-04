@@ -29,6 +29,7 @@ y lo podemos matar con kill -9 PID
 """
 import json
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -101,6 +102,20 @@ app.add_middleware(BodySizeLimitMiddleware)
 
 
 REQUEST_LOGGER = logging.getLogger("eara.request")
+
+#: A client-supplied correlation id is echoed into every log line and response
+#: header, so it must not carry anything but id characters. Anything else (a
+#: newline, a quote, a JSON fragment, an oversized value) is replaced by a
+#: server-generated id rather than trusted or truncated.
+REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}")
+
+
+def request_id_from(header_value) -> str:
+    """The client's id when it is well formed, otherwise a fresh one."""
+    value = str(header_value or "").strip()
+    if REQUEST_ID_PATTERN.fullmatch(value):
+        return value
+    return uuid.uuid4().hex
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -182,7 +197,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 @app.middleware("http")
 async def access_log(request: Request, call_next):
     """Allowlisted request log: no headers, no query string, no body."""
-    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+    request_id = request_id_from(request.headers.get("x-request-id"))
     request.state.request_id = request_id
     started = time.perf_counter()
 

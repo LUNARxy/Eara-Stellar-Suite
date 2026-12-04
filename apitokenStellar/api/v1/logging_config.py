@@ -21,21 +21,32 @@ from typing import Optional
 #: records (and ``api.v1.services.*``) inherit the handler and the level.
 APPLICATION_LOGGERS = ("eara", "api")
 
+#: The only loggers whose message **is** a JSON object with its own schema.
+#: ``eara.request`` writes the allowlisted access line and ``eara.audit`` writes
+#: the audit event; their keys must stay at the top level. Every other logger
+#: gets the envelope and its text under ``message``, so a service cannot forge
+#: ``level``, ``request_id`` or any other field by logging a JSON string.
+STRUCTURED_LOGGERS = frozenset({"eara.request", "eara.audit"})
+
 _HANDLER_MARKER = "_eara_json_handler"
 
 
 class JsonFormatter(logging.Formatter):
     """One JSON object per log record.
 
-    ``eara.request`` already serialises its allowlisted payload. A record whose
-    message is a JSON object is emitted untouched, so those seven fields stay at
-    the top level instead of being nested inside a ``message`` string. Plain
-    records get the usual timestamp/level/logger envelope.
+    ``eara.request`` and ``eara.audit`` already serialise their allowlisted
+    payload; for those loggers a message that parses as a JSON object is emitted
+    untouched, so their fields stay at the top level instead of being nested
+    inside a ``message`` string. Every other record gets the usual
+    timestamp/level/logger envelope with the text under ``message``, even when
+    that text happens to be JSON. An exception is attached as ``exception``.
     """
 
     def format(self, record: logging.LogRecord) -> str:
         message = record.getMessage()
-        payload = _json_object(message)
+        payload = None
+        if record.name in STRUCTURED_LOGGERS:
+            payload = _json_object(message)
         if payload is None:
             payload = {
                 "timestamp": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),

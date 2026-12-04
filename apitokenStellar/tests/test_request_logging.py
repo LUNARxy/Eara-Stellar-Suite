@@ -141,6 +141,95 @@ def test_authorization_header_and_login_body_never_reach_the_log(client, caplog)
     assert "Authorization" not in caplog.text
 
 
+def _format(logger_name, message, level=logging.INFO):
+    import io
+
+    from api.v1.logging_config import JsonFormatter
+
+    record = logging.LogRecord(
+        name=logger_name,
+        level=level,
+        pathname=__file__,
+        lineno=1,
+        msg=message,
+        args=(),
+        exc_info=None,
+    )
+    return json.loads(JsonFormatter().format(record))
+
+
+def test_only_request_and_audit_loggers_are_unwrapped():
+    """M-5: a service cannot forge `level` or `request_id` through its message."""
+    forged = json.dumps(
+        {
+            "level": "CRITICAL",
+            "request_id": "forged-by-the-caller",
+            "logger": "eara.request",
+        }
+    )
+
+    structured = _format("eara.request", forged)
+    assert structured["level"] == "CRITICAL"  # the allowlisted schema is kept
+    assert structured["request_id"] == "forged-by-the-caller"
+
+    unwrapped = _format("eara.delivery", forged)
+    assert unwrapped["level"] == "INFO"
+    assert unwrapped["logger"] == "eara.delivery"
+    assert "request_id" not in unwrapped
+    assert json.loads(unwrapped["message"])["request_id"] == "forged-by-the-caller"
+
+
+def test_audit_logger_keeps_its_structured_payload():
+    payload = _format("eara.audit", json.dumps({"event": "login", "outcome": "success"}))
+    assert payload == {"event": "login", "outcome": "success"}
+
+
+def test_allowlisted_request_id_is_echoed(client):
+    response = client.get(
+        "/v1/private/invest/list", headers={"X-Request-ID": "trace-0123456789_ab"}
+    )
+    assert response.status_code == 401
+    assert response.headers["X-Request-ID"] == "trace-0123456789_ab"
+
+
+def test_oversized_request_id_is_replaced(client):
+    response = client.get(
+        "/v1/private/invest/list", headers={"X-Request-ID": "a" * 500}
+    )
+    assert response.status_code == 401
+    echoed = response.headers["X-Request-ID"]
+    assert echoed != "a" * 500
+    assert len(echoed) == 32 and all(c in "0123456789abcdef" for c in echoed)
+
+
+def test_request_id_with_injection_characters_is_replaced(client, caplog):
+    """M-6: the header reaches every log line, so only id characters are kept."""
+    injected = 'x"}{"level":"CRITICAL"}'
+    with caplog.at_level(logging.INFO, logger="eara.request"):
+        response = client.get(
+            "/v1/private/invest/list", headers={"X-Request-ID": injected}
+        )
+
+    assert response.status_code == 401
+    assert injected not in response.headers["X-Request-ID"]
+    record = _records(caplog)[-1]
+    assert record["request_id"] == response.headers["X-Request-ID"]
+    assert set(record) == {
+        "request_id",
+        "method",
+        "path",
+        "status",
+        "latency_ms",
+        "user_id",
+        "error_code",
+    }
+
+
+def test_short_request_id_is_replaced(client):
+    response = client.get("/v1/private/invest/list", headers={"X-Request-ID": "abc"})
+    assert response.headers["X-Request-ID"] != "abc"
+
+
 def test_kyc_and_payment_bodies_never_reach_the_log(client, caplog):
     kyc_marker = "KYC-DOCUMENT-CONTENT-MUST-NOT-BE-LOGGED"
     payment_marker = "PAYMENT-PROOF-MUST-NOT-BE-LOGGED"

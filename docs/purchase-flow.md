@@ -81,32 +81,48 @@ investor has bound **at delivery time**, and it moves value between the two ledg
 #### Delivery endpoint
 
 `POST /v1/private/marketplace/custodial_positions/{position_id}/deliver` (administrator, invest
-scope; optional `Idempotency-Key` header, body `{"amount": <integer tokens>}`).
+scope; **required** `Idempotency-Key` header, body `{"amount": <integer tokens>}`).
+
+The `Idempotency-Key` is a required, client-chosen request id. It is not derived from
+`position_id + amount`: that pair is not a request identity, so two legitimate partial deliveries of
+the same amount would collide and the second would replay the first response without transferring
+anything. A request without the header is a `400`. The key is retained for 24 h and purged by
+`uv run python -m process.purge_idempotency` (see §Recovery).
 
 1. **Preconditions** — the position must belong to a `confirmed` order with a `paid` receipt, and
    `position.amount`, `user_id` and `invest_id` must match that order. The investor must have an
    active `wallet_binding` that still equals the account's current wallet. `available_amount` must be
    positive and `0 < amount <= available_amount`; each failure is a `409` (a non-positive amount is a
-   `422`).
+   `422`, a missing idempotency key a `400`).
 2. **Single flight** — a conditional `held -> delivering` UPDATE is committed before any external
    call. A second operator gets `409 server.Delivery is already in progress for this position`, so
    the same entitlement cannot be signed twice.
-3. **Compliance** — the recipient wallet is checked against the on-chain Compliant-ID registry before
-   signing. A non-compliant wallet is `403`; an unreachable registry is `503` and the position returns
-   to `held`.
-4. **Transfer** — the backend signs `transfer(from=treasury, to=investor_wallet, amount)` with the
+3. **Binding re-check** — the active `wallet_binding` and `users.wallet_address` are re-read under a
+   row lock immediately before signing. A rebind that landed between validation and this point is a
+   `409` (`server.Wallet binding changed during delivery; nothing was signed`) and the position
+   returns to `held`; no transaction is built. The lock is released before the network call so a slow
+   chain cannot stall the database.
+4. **Compliance** — the recipient wallet is checked against the on-chain Compliant-ID registry before
+   signing, with the order's `country` as the expected record country. A non-compliant wallet, or one
+   approved for a different country, is `403`; an unreachable registry is `503` and the position
+   returns to `held`.
+5. **Transfer** — the backend signs `transfer(from=treasury, to=investor_wallet, amount)` with the
    investment relayer key from Vault (`eara/invests/{id}/relayer`) and waits for on-chain `SUCCESS`.
    No administrator `mint` is involved. The treasury is the address derived from that key, the same
    account `user_mint` credits.
-5. **Settlement** — only after `SUCCESS` does a second conditional UPDATE debit `available_amount` and
-   credit `delivered_amount`, in the same transaction as the `custodial_delivery` row. The position
-   ends `delivered` when nothing remains, otherwise `held`. The transaction hash is UNIQUE per network,
-   so one on-chain transfer is recorded once.
-6. **Failure** — a definitive on-chain failure returns `502`, returns the position to `held` and
+6. **Settlement** — only after `SUCCESS` does a `SELECT … FOR UPDATE` on the position compute the new
+   amounts and set the status explicitly, in the same transaction as the `custodial_delivery` row.
+   `available_amount` falls, `delivered_amount` rises, and the position ends `delivered` when the
+   remainder is exactly zero, otherwise `held`. The calculation is not a single UPDATE with a `CASE`:
+   MySQL applies `SET` left to right, so the `CASE` would read the already-decremented
+   `available_amount` and leave a complete delivery `held`. The transaction hash is UNIQUE per
+   network, so one on-chain transfer is recorded once; any other integrity failure on that write is a
+   `500`, never the "already recorded" `409`.
+7. **Failure** — a definitive on-chain failure returns `502`, returns the position to `held` and
    leaves the ledger untouched. An unknown submission outcome returns `503` and deliberately leaves
    the position `delivering`: a retry could transfer twice, so an operator must reconcile before
-   resetting it. A client retry with the same idempotency key returns the recorded response instead
-   of transferring again.
+   resetting it (see §Recovery). A client retry with the same idempotency key returns the recorded
+   response instead of transferring again.
 
 Response: `position_id`, `order_id`, `invest_id`, `user_id`, `wallet`, `treasury`, `network`, `amount`,
 `available_amount`, `delivered_amount`, `status`, `tx_hash`.
@@ -274,11 +290,58 @@ a later run records `ok`. No report at all does not block: reconciliation has si
    cover them along with the rest of the ledger.
 5. Re-run after remediation. Only a new `ok` row reopens issuance.
 
+### Delivery recovery (manual)
+
+A delivery whose submission outcome never resolved stays `delivering` on purpose: retrying could move
+tokens twice if the first transaction actually landed, so the code will not guess. There is no
+automatic exit from that state (see "Not implemented yet"); the operator resolves it by hand.
+
+1. Find the position and the intent:
+
+   ```sql
+   SELECT id, order_id, status, available_amount, delivered_amount
+     FROM custodial_position WHERE status = 'delivering';
+   ```
+
+2. Check the treasury's on-chain history for a `transfer` from the investment relayer to the investor's
+   wallet of exactly `available_amount` (the amount that was claimed). The relayer address is
+   `get_invest_relayer_address(invest_id)` from Vault; the destination is
+   `custodial_position.user_id -> users.wallet_address` at the time of the attempt, which a rebind may
+   already have changed. `GET /v1/private/marketplace/promoter_contribution/list/{invest_id}` reports
+   `treasury_spendable_xlm`/`treasury_is_funded` but not the transfer, so use a Horizon/Soroban explorer
+   for this step.
+
+3. If a matching transfer exists, record it as the delivery so the ledger matches the chain: the
+   `custodial_delivery` row and the `available_amount`/`delivered_amount` move are normally written by
+   `_apply_delivery`, so the safe manual path is a transaction that inserts the `custodial_delivery` row
+   with that `tx_hash` and applies the same arithmetic; the `UNIQUE(network, tx_hash)` index refuses a
+   second recording of the same transfer.
+4. If no transfer exists, nothing was sent. Only then reset the position with
+   `UPDATE custodial_position SET status = 'held' WHERE id = ? AND status = 'delivering';` after
+   re-running `process.reconcile_custody` and confirming the investor's binding is still the intended
+   wallet.
+5. Run `process.reconcile_custody` again afterwards; the report is the evidence that the ledger and the
+   treasury agree.
+
+An operator action here is a value movement decision, not a routine retry: review it before it is run.
+
+### Idempotency key hygiene
+
+Every financial command keeps its `idempotency_key` row for 24 h, then it is dead weight. A daily job
+keeps the table bounded:
+
+```bash
+cd apitokenStellar
+uv run python -m process.purge_idempotency --dry-run   # count only
+uv run python -m process.purge_idempotency             # delete expired rows
+```
+
 ## Not implemented yet
 
 - No scheduler, no reconciliation API, and no automatic remediation of an over-allocation.
 - A delivery whose submission outcome is unknown stays `delivering`; there is no automated way to
-  resolve it — an operator must reconcile it against the chain before resetting the position.
+  resolve it — an operator must reconcile it against the chain before resetting the position (the
+  manual procedure is in §Delivery recovery).
 - `POST /buy_tokens` accepts `type_buy` and echoes it as `payment_method`, but the payment method is not
   persisted on the order: `invest_order` has no such column.
 - The investor payment view uses a click-through confirm modal, not a typed confirmation of the amount

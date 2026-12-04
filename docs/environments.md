@@ -275,8 +275,12 @@ For any non-development deployment:
    [`rate-limits.md`](rate-limits.md).
 7. Bootstrap the administrator once with a strong `ADMIN_USER` / `ADMIN_PASSWORD`, then remove the
    password from the environment.
-8. Run the migration job before the API; the API refuses to start on a stale Alembic revision.
-9. Complete the pre-mainnet key rotation ([checklist](pre-mainnet-key-rotation.md), task 15.4) before pointing anything at mainnet.
+8. Set `FORWARDED_ALLOW_IPS` to the edge proxy's address or CIDR. Uvicorn rewrites
+   `request.client.host` from `X-Forwarded-For` for the peers listed there, and every per-IP throttle
+   plus the audit IP depends on it, so `*` is refused at startup and compose will not start `api`
+   without the variable. See [`rate-limits.md`](rate-limits.md).
+9. Run the migration job before the API; the API refuses to start on a stale Alembic revision.
+10. Complete the pre-mainnet key rotation ([checklist](pre-mainnet-key-rotation.md), task 15.4) before pointing anything at mainnet.
 
 Every process that imports `config.py` with `ENVIRONMENT=production` — the API, `api-migrate` and
 `api-init` — also needs `ANTIVIRUS_COMMAND`, `ANTIVIRUS_REQUIRED=true` and `RATE_LIMIT_REDIS_URL`,
