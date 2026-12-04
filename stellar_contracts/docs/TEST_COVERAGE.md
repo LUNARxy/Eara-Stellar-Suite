@@ -2,14 +2,28 @@
 
 | Contract | Tests |
 |---|---|
-| `compliant-id` | 56 |
-| `lunarxy-token` | 192 |
+| `compliant-id` | 72 |
+| `lunarxy-token` | 207 |
 | `simple-token` | 11 |
-| **Total** | **259** |
+| **Total** | **290** |
 
-The counts are the `#[test]` functions in the workspace on 2026-12-03, run with `cargo test` from
+The counts are the `#[test]` functions in the workspace on 2026-12-04, run with `cargo test` from
 `stellar_contracts/`. Per-scenario traceability for the security work lives in
 `docs/security-test-matrix.md` at the repository root.
+
+The 2026-12-04 count includes the ten tests added by commit `9d776b7` (post-hardening adversarial
+review):
+
+- `compliant-id` (5): `test_expired_issuer_proposal_can_be_replaced_and_executed`,
+  `test_cancel_expired_issuer_change_by_any_admin`, `test_issuer_approval_rejected_after_expiry`,
+  `test_expired_issuer_proposal_replacement_emits_superseded_event`,
+  `test_issuer_proposal_created_emits_window_and_snapshot`.
+- `lunarxy-token` (5): `test_recovery_approval_rejected_after_expiry`,
+  `test_expired_recovery_replacement_emits_superseded_event`,
+  `test_registry_approval_rejected_after_expiry`,
+  `test_expired_registry_replacement_emits_superseded_event`, and the registry bootstrap
+  end-to-end test `test_registry_bootstrap_end_to_end` (propose, approve and execute a
+  `compliance_registry` change, then exercise the token against the live registry).
 
 ---
 

@@ -73,7 +73,8 @@ pin:
 
 `ComplianceRegistryProposal` also carries the window, but kind 10 does **not** bind it; the contract
 revalidates timelock and expiry at execution, so an open registry proposal keeps its digest. The
-console shows the window and gates the new `execute_compliance_registry` on it.
+console shows the window, calls `LunarxyAdminService.executeComplianceRegistry` (which signs
+`execute_compliance_registry(caller, proposal_hash)`) and gates it on the window.
 
 Golden vectors are pinned on both sides — `test::test_golden_proposal_digests` in the contract and
 `tests/governanceGuard.test.ts` in the console. A change to either implementation without the other
@@ -159,7 +160,10 @@ The panel shows action, issuer, proposer, approvals vs threshold, `execute_after
 single status label (awaiting approvals / timelocked / executable / expired) and the digest read
 back from the contract. Execution is never offered before the 72 h timelock or after the 7-day
 expiry; the contract returns `TimelockNotElapsed` and `ProposalExpired` respectively if a client
-tries anyway.
+tries anyway. Opening a proposal emits `IssuerProposalCreated` with `execute_after`, `expires_at`,
+`threshold_snapshot` and `committee_epoch`, so an indexer can reconstruct the window and the committee
+that will be asked to execute it; replacing an expired proposal additionally emits
+`IssuerProposalSuperseded` with the previous proposer and digest.
 
 ### Deployment consequence for the registry pair
 

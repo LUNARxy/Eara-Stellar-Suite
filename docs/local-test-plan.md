@@ -361,7 +361,7 @@ cd stellar_contracts
 cargo test
 ```
 
-Expected: **280 tests**, split `compliant-id` 67, `lunarxy-token` 202, `simple-token` 11. To see one
+Expected: **290 tests**, split `compliant-id` 72, `lunarxy-token` 207, `simple-token` 11. To see one
 crate or one test:
 
 ```bash
@@ -1256,8 +1256,8 @@ Expected **exit 0** and these counts (verified on this tree):
 
 | Suite | Command | Expected |
 |---|---|---|
-| Contracts | `cd stellar_contracts && cargo test` | 280 total — `compliant-id` 67, `lunarxy-token` 202, `simple-token` 11 |
-| Backend | `cd apitokenStellar && uv run pytest` | 533 passed, 1 skipped |
+| Contracts | `cd stellar_contracts && cargo test` | 290 total — `compliant-id` 72, `lunarxy-token` 207, `simple-token` 11 |
+| Backend | `cd apitokenStellar && uv run pytest` | 550 passed, 4 skipped (3 MySQL opt-in) |
 | Admin | `cd superWebAdminStellar && yarn test` | 228 tests, 0 failed |
 | Investor | `cd superWebStellar && yarn test` | 154 tests, 0 failed |
 | Governance console | `cd superWebAdminStellar && yarn test:governance` | alias of the admin suite; includes the digest golden vectors and window/expiry guards |

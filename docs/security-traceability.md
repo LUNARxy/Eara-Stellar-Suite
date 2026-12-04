@@ -2,11 +2,10 @@
 
 OpenSpec change: `security-hardening` (task 15.5)
 Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
-`make verify` (15.2) was last re-run on 2026-12-03, after the D-08 startup hardening (mainnet
-fails closed without an explicit RPC and registry), and passed (see "Verification gates"). That run
-re-executed every suite, so it also covers the D-12 residual closure, the console migration plus the
-kind-5 digest parity test, and the D-09, D-05, D-04 and D-02 closures, whose earlier runs had only
-re-executed their own suites.
+`make verify` (15.2) was last re-run on 2026-12-04, after the post-hardening adversarial review
+(commits `9d776b7` and `f6db5e8`), and passed (see "Verification gates"). That run re-executed every
+suite, so it covers the governance expiry/supersede fixes, the custodial-delivery MySQL and
+idempotency fixes, and every earlier closure in this appendix.
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -39,7 +38,7 @@ run; D-07 records it.
 
 | # | Decision | Requirement | Tasks | Status | Evidence | Deviation |
 |---|---|---|---|---|---|---|
-| 1 | Hybrid custodial and self-service purchase | purchase-lifecycle: fiat follows a custodial state machine; crypto settles without a custodial position | 4.1-4.3, 4.8 | implemented | `tests/test_orders.py` (11 tests), `tests/test_reconciliation.py` (11), `tests/test_custodial_delivery.py` (26); PL-01...PL-07 | — |
+| 1 | Hybrid custodial and self-service purchase | purchase-lifecycle: fiat follows a custodial state machine; crypto settles without a custodial position | 4.1-4.3, 4.8 | implemented | `tests/test_orders.py` (11 tests), `tests/test_reconciliation.py` (11), `tests/test_custodial_delivery.py` (32) plus `tests/test_custodial_delivery_mysql.py` (3 opt-in MySQL tests); PL-01...PL-07 | — |
 | 2 | Persisted quote with an exact integer total | signed-mint-quote: every mint is backed by a server-issued quote; the quoted total is computed exactly | 3.3, 3.6, 5.1 | implemented | `tests/test_quotes.py` (14), `tests/test_money.py`; SMQ-01...SMQ-06 | — |
 | 3 | Versioned preimage over the whole authorization context | signed-mint-quote: the signed preimage binds the authorization context | 3.1, 3.4 | implemented | `tests/test_signing.py` (21); lunarxy-token `test_v2_rejects_*` (7); SMQ-07...SMQ-11 | — |
 | 4 | Canonical order and receipt, single-use hashes | purchase-lifecycle: order and receipt fields are canonically verified; hashes and orders are single-use | 4.4, 4.5 | implemented | `tests/test_receipts.py` (23), `tests/test_schema_constraints.py` (20); PL-08...PL-12 | — |
@@ -124,10 +123,15 @@ stays open until those deployments exist and are reviewed.
   with a per-network UNIQUE transaction hash. The admin endpoint is
   `POST /v1/private/marketplace/custodial_positions/{position_id}/deliver` (invest scope). The
   `held -> delivering` claim is a conditional UPDATE, so two operators cannot transfer the same
-  entitlement. `apitokenStellar/tests/test_custodial_delivery.py` (26 tests) covers full and partial
-  delivery, per-key and per-tx idempotency, amount bounds, settled-order/consistent-position checks,
-  wallet binding, compliance denial and outage, on-chain failure and unknown outcome, and
-  single-flight concurrency.
+  entitlement; the debit itself now locks the position `FOR UPDATE` and computes the next
+  `available`/`delivered`/status in Python, because MySQL evaluates a single-table `UPDATE`'s `SET`
+  assignments left to right and the old `CASE` marked a full delivery as still `held`. An
+  `Idempotency-Key` is required. `apitokenStellar/tests/test_custodial_delivery.py` (32 tests) covers
+  full and partial delivery, per-key and per-tx idempotency, amount bounds, order-country compliance,
+  settled-order/consistent-position checks, wallet binding re-checked before signing, compliance
+  denial and outage, on-chain failure and unknown outcome, IntegrityError handling and single-flight
+  concurrency; `tests/test_custodial_delivery_mysql.py` adds three opt-in MySQL tests for the
+  delivered-state transition, the available-total invariant and duplicate-hash rollback.
 - **Recorded as:** `docs/security-test-matrix.md` PL-07 is now `pytest`/`exists`.
 - **Impact:** the "separate transfer" scenario is enforced by the backend instead of an operator
   transfer outside it; the ledger and the chain move in the same guarded operation.
@@ -502,6 +506,51 @@ stays open until those deployments exist and are reviewed.
   sign is not the one it showed the user". It can now, and the tests pin it. What remains is the separate
   confirmation step, which `docs/security-test-matrix.md` records as SMQ-18 `manual`/not implemented.
 
+## Post-hardening adversarial review (2026-12-04)
+
+A second, adversarial pass over the just-hardened surface found sixteen findings that the earlier
+decision-by-decision review did not catch. All sixteen are addressed in `9d776b7` (governance) and
+`f6db5e8` (custodial delivery, rate limiting, logging); the items that remain open are recorded as
+residuals below and are not new decisions. None changes the status of the 51 decisions in the table
+above.
+
+### Corrected
+
+| ID | What was wrong | Fix | Evidence |
+|---|---|---|---|
+| H-1 | A full delivery stayed `held` on MySQL: the single-table `UPDATE`'s `SET` assignments are evaluated left to right, so the `delivered` `CASE` read the already-decremented `available_amount` | The position is locked `FOR UPDATE` and the next `available`/`delivered`/status is computed in Python before one commit | `api/v1/services/custodial_delivery.py`; `tests/test_custodial_delivery_mysql.py` (3 opt-in tests) |
+| H-2 | A wildcard `FORWARDED_ALLOW_IPS` trusted every proxy hop, so a client could spoof its address in the rate-limit key and audit log | `config.py` refuses `*` in production and requires an explicit proxy address or CIDR | `config.py::Settings.reject_wildcard_forwarded_ips`; `tests/test_config_startup.py::test_production_rejects_a_wildcard_forwarded_allow_ips` |
+| H-3 | Delivery idempotency was optional, so a client could omit the header and repeat a delivery | `Idempotency-Key` is required (`400` without it); expired keys are purged by `process/purge_idempotency.py` | `api/v1/endpoints/private/marketplace.py`; `tests/test_custodial_delivery.py`, `tests/test_idempotency.py` |
+| M-2 | Delivery did not re-check the order's country against the current compliance record | The delivery path enforces the order-country check before signing | `custodial_delivery.py`; `tests/test_custodial_delivery.py` |
+| M-3 | The wallet binding was checked before the chain wait, not immediately before signing, so a rebind in between could send to the old wallet | The active binding is re-read and re-checked after the on-chain preparation and before the signature | `custodial_delivery.py`; `tests/test_custodial_delivery.py` |
+| M-5 | A service log message could forge structured fields (`level`, `request_id`, `logger`) by embedding a JSON object in the message | Only the request and audit loggers are unwrapped; every other logger's message stays a string, so the allowlisted schema cannot be forged | `api/v1/logging_config.py`; `tests/test_request_logging.py::test_only_request_and_audit_loggers_are_unwrapped` |
+| M-6 | `X-Request-ID` was echoed without validation, so an arbitrary client string entered logs and responses | The header is validated (length/charset) and replaced with a generated id when invalid | `main.py::access_log`; `tests/test_request_logging.py` |
+| M-7 | Delivery logs included `str(exc)`; for a database error that repeats the failing SQL statement and its parameters | Delivery logging is structured with ids, the tx hash and a safe error class/code, never the raw exception | `api/v1/services/custodial_delivery.py` (`DELIVERY_LOGGER` calls); no dedicated test, the logger envelope is covered by `tests/test_request_logging.py` |
+| L-1 | An `IntegrityError` on the delivery insert was reported as an unknown outcome instead of a duplicate/constraint outcome | `IntegrityError` is classified: a duplicate tx hash is idempotent, any other constraint failure is `500` and the ledger stays untouched | `custodial_delivery.py`; `tests/test_custodial_delivery.py` |
+| F1 | An expired issuer proposal blocked the single proposal slot forever, so one administrator could freeze issuer changes | A proposal past `expires_at` can be replaced or cancelled by any administrator; active proposals stay proposer-only | `contracts/compliant-id/src/issuer.rs`; `test_expired_issuer_proposal_can_be_replaced_and_executed`, `test_cancel_expired_issuer_change_by_any_admin` |
+| F4 | `approve_*` accepted approvals on an already-expired proposal | Approvals on an expired proposal are refused with `ProposalExpired`; recovery and registry behave the same | `test_issuer_approval_rejected_after_expiry`, `test_recovery_approval_rejected_after_expiry`, `test_registry_approval_rejected_after_expiry` |
+| F5 | Replacing an expired proposal silently overwrote the previous intent | Replacement emits `IssuerProposalSuperseded` / `RecoveryProposalSuperseded` / `ComplianceProposalSuperseded` with the previous proposer and digest | `test_expired_issuer_proposal_replacement_emits_superseded_event`, `test_expired_recovery_replacement_emits_superseded_event`, `test_expired_registry_replacement_emits_superseded_event` |
+| F6 | A non-proposer cancelling a valid issuer proposal got the wrong error (`NotAdmin`) | The issuer path returns `NotProposer`; other families keep `NotAdmin` | `contracts/compliant-id/src/issuer.rs`; `test_cancel_issuer_change_only_by_proposer` |
+| F7 | `IssuerProposalCreated` did not expose the window or the committee snapshot, so an indexer could not audit the timelock | The event now carries `execute_after`, `expires_at`, `threshold_snapshot` and `committee_epoch` | `contracts/compliant-id/src/event.rs`; `test_issuer_proposal_created_emits_window_and_snapshot` |
+| F10 | The governance documentation did not describe the post-D-10 registry execution and the issuer window/snapshot | `docs/governance-console.md` and `docs/compliance-model.md` were updated | this document plus `docs/governance-console.md` |
+| F11 | The registry bootstrap had no end-to-end test (propose → approve → execute → use) | `test_registry_bootstrap_end_to_end` drives the whole path on a live registry stub | `contracts/lunarxy-token/src/test.rs` |
+
+### Residual
+
+| ID | Residual | State |
+|---|---|---|
+| M-1 | A delivery whose on-chain submission outcome is unknown stays `delivering` and needs manual reconciliation; it is deliberately not retried blindly | Open; documented in `docs/local-test-plan.md` §6.5 and `docs/purchase-flow.md` |
+| M-4 | Rate limiting uses Redis with `maxmemory-policy noeviction`; if Redis is unavailable the limiter fails closed rather than degrading, and the cardinality of keys is accepted as an operational bound | Accepted for this release; the policy is documented in `docs/rate-limits.md` |
+| F2 | A fresh deployment has no compliance registry, so every transfer and mint fails closed until a full M-of-N proposal plus the 72 h timelock completes; the constructor deliberately does not accept a registry address | Open product decision; documented rather than fixed because changing the constructor ABI would bypass the review window (see `test_registry_bootstrap_end_to_end`) |
+| F3 | An upgrade can execute while other proposal families are open; the contract does not force a clean slot, and the proposal structs document that open proposals must be cancelled before upgrading a live contract | Open; unenforced operational precondition |
+| F8 | The proposal digest binds the layout and values but not the network or contract address, so the same digest can be replayed against a different deployment | Not exploitable on-chain: an approval still needs the committee's signatures and the proposal must exist in that contract's storage |
+| F9 | `execute_compliance_registry` has no reentrancy guard, unlike `execute_recovery`; it calls the proposed registry (`is_compliant` probe) before writing, so a hostile registry could re-enter | Open; the change requires M-of-N approval, but the guard is missing |
+| L-2/L-4/L-5/L-6 | Remaining low-severity review notes (defensive depth and cleanup items) | Open; none changes behaviour or leaks data |
+
+D-03 (CSP retains `style-src-attr 'unsafe-inline'`), D-06 (log encryption at rest is a host
+responsibility) and D-07 (the 15.3 testnet rehearsal has not run) remain open as recorded above.
+D-08 remains open as mitigated-in-code, pending the mainnet RPC and registry deployments.
+
 ## Coverage gaps that are not deviations
 
 These have no automated test, but the code path exists; they are listed so a reviewer does not mistake
@@ -513,25 +562,31 @@ a green suite for proof.
 | SS-01, SS-02 — no token in script-readable storage | browser inspection; the code is `src/store.ts` in both apps, which persists only non-credential state | `docs/security-test-matrix.md` SS-01, SS-02 |
 | DP-07 (browser half) — inline script is refused by the browser | CSP is asserted statically in `csp.test.ts`; the injection check needs a browser | `docs/security-test-matrix.md` DP-07 |
 | TG-22 — simple-token status documented | reading `contracts/simple-token/README.md` | `docs/security-test-matrix.md` TG-22 |
-| GC-05, GC-06 — timelock and expiry on the console | exercised with proposal fixtures; only upgrade and signer-rotation proposals carry `execute_after`/`expires_at` on-chain (`storage_types.rs:145-152,196-201`) | `docs/security-test-matrix.md` GC-05, GC-06 |
+| GC-05, GC-06 — timelock and expiry on the console | exercised with proposal fixtures; upgrade, signer-rotation, recovery and compliance-registry proposals all carry `execute_after`/`expires_at` on-chain (`storage_types.rs:145-152,196-201`) | `docs/security-test-matrix.md` GC-05, GC-06 |
 
 ## Verification gates
 
 | Gate | State | Consequence |
 |---|---|---|
-| 15.2 full regression (`make verify`) | passed 2026-12-03 after the D-08 startup hardening: contracts 280 (67 `compliant-id` + 202 `lunarxy-token` + 11 `simple-token`), backend 529 passed / 1 skipped, admin 228, investor 154 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-07, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
+| 15.2 full regression (`make verify`) | passed 2026-12-04 after the post-hardening adversarial review: contracts 290 (72 `compliant-id` + 207 `lunarxy-token` + 11 `simple-token`), backend 550 passed / 4 skipped (3 MySQL opt-in), admin 228, investor 154, `make verify` exit 0 | Every `implemented` row is backed by a test that ran against this tree. Checks that need a person (SS-01/SS-02, DS-06, DS-11…DS-13, DS-22, DP-07's browser half, PL-14, TG-22, GC-05/GC-06, SMQ-18 and the compliance manual checks) were not executed. |
 | 15.3 testnet rehearsal | blocked (D-07) | The end-to-end path has never run against a real network; system-level acceptance is pending. |
 | 15.4 pre-mainnet key rotation | complete, not executed by design | `docs/pre-mainnet-key-rotation.md` inventories every exposed credential and no rotation was performed; mainnet launch is gated on running it. |
 
-The row above is the full `make verify` run after the D-08 startup hardening, so it includes D-12,
-D-09, D-02 and the D-10 closures. D-08 added 12 backend tests in `tests/test_network_config.py`
-(8 -> 20), which is the 517 -> 529 difference; it changed no contract, admin or investor file, so the
-other suites are unaffected by it.
+The 2026-12-04 row is the authoritative run and supersedes the 2026-12-03 D-08 run, which already
+included D-12, D-09, D-02 and the D-10 closures. D-08 added 12 backend tests in
+`tests/test_network_config.py` (8 -> 20), which was the 517 -> 529 difference; it changed no contract,
+admin or investor file, so the other suites were unaffected by it.
 
 The contract and admin counts are higher than the D-12 recording (270 -> 280 and 219 -> 228) because
 the D-10 work landed after that run: commits `9a2ffbe` and `6537618` added ten `lunarxy-token` tests
 (192 -> 202) and nine console tests (admin 219 -> 228). Those counts were already in the tree before
 D-08 and are not caused by it.
+
+The 2026-12-04 run adds the adversarial-review work: `9d776b7` added ten contract tests (five
+`compliant-id`: 67 -> 72; five `lunarxy-token`: 202 -> 207), and `f6db5e8` added 20 backend test
+functions that collect to 21 tests (529 -> 550 passed), moved three MySQL delivery tests into the
+skipped count (1 -> 4 skipped), and changed no admin or investor test. This run also executes PL-07
+(`tests/test_custodial_delivery.py`), so it no longer appears among the manual checks in the gate row.
 
 The earlier accounting still holds: the D-02 closure added 18 backend tests (15 in
 `tests/test_rate_limit_redis.py` and 3 production-store checks in `tests/test_config_startup.py`),

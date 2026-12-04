@@ -36,7 +36,7 @@ docker compose logs -f api
 
 ```bash
 cd stellar_contracts
-cargo test                                   # 270 tests total (67 compliant-id, 192 lunarxy-token, 11 simple-token)
+cargo test                                   # 290 tests total (72 compliant-id, 207 lunarxy-token, 11 simple-token)
 cargo test -p lunarxy-token test_mint        # one test
 make build                                   # from contracts/<name>/ -> stellar contract build
 ./scripts/deploy.sh deploy|upgrade|info ...   # see header of scripts/deploy.sh
@@ -74,7 +74,7 @@ uv sync --no-dev                 # production deps only
 - `invest.contract_address` is a newer column read by the models, and `invest.sign_secret`, `pooled_wallet` and `pooled_wallet_key` were **removed** once the keys moved to Vault. Migrations own the schema: they create and alter tables, and no import-time DDL remains. After pulling, run `alembic upgrade head` (or `docker compose up`, whose `api-migrate` job does it); the legacy `Unknown column 'invest.sign_secret'` error only appears against a database that predates the migration. `docker/seed_vault.py` still reads those legacy columns through raw SQL guarded by `information_schema`, so it works both before and after the drop.
 - Prices come from the Coinbase spot endpoint (no API key) with a 60s TTL cache. A feed failure is **always fatal**: both the purchase endpoint and the custodial mint return 503. Do not reintroduce a fallback that signs an estimated price — the price is part of the Ed25519 message the contract verifies.
 - Routers are auto-registered in `api/v1/router.py` with `include_in_schema=False` — new endpoints will not appear in `/docs` unless you change that; register new routers there manually.
-- The backend has a pytest suite (`apitokenStellar/tests/`, 335 test functions, SQLite fixtures): `uv run pytest`. Verify backend changes with it. `make verify` at the repo root runs contracts, backend and both frontend suites.
+- The backend has a pytest suite (`apitokenStellar/tests/`, 462 test functions collecting to 554 tests on SQLite fixtures: 550 passed, 4 skipped, 3 of the skips need an opt-in MySQL): `uv run pytest`. Verify backend changes with it. `make verify` at the repo root runs contracts, backend and both frontend suites.
 - Alembic **is wired up**: `alembic/env.py` imports `Base` from `api.v1.database`, imports the model modules so the metadata is populated, and takes the URL from `config.settings`. `alembic/versions/` holds the baseline (`64669b809089`) plus the hardening revisions, and `main.py` refuses to start when the database is behind the packaged head. `alembic revision` works; keep the MySQL rules in `apitokenStellar/README.md`.
 - Do not edit `docker/Dockerfile` or `docker/Dockerfile-smart-contract` expecting them to matter — they are legacy brownie/Python-3.9-3.7 leftovers that install eth-brownie/eth-ape, a toolchain this repo no longer uses.
 - Before this became a uv project, `docker/Dockerfile-api-prod` was the "real" backend image. It was deleted: it copied a `requirements.txt` that no longer exists, ran `cp config_docker_pro.py config.py` on a file that never existed in either this repo or the upstream fork, and its `CMD` invoked `gunicorn`, which was never a declared dependency. It could not have built at any commit. `docker/backend.Dockerfile` is the backend image.
