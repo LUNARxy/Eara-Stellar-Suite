@@ -39,6 +39,20 @@ pub struct IssuerProposalCreated {
     #[topic]
     pub issuer: Address,
     pub action: String,
+    /// When the change becomes executable.
+    pub execute_after: u64,
+    /// When the proposal stops being executable.
+    pub expires_at: u64,
+    /// Administrator threshold in force when the proposal was opened.
+    pub threshold_snapshot: u32,
+    /// Committee generation in force when the proposal was opened.
+    pub committee_epoch: u32,
+}
+
+#[contractevent]
+pub struct IssuerProposalSuperseded {
+    pub previous_proposer: Address,
+    pub previous_proposal_hash: BytesN<32>,
 }
 
 #[contractevent(data_format = "single-value")]
@@ -236,11 +250,37 @@ pub fn trusted_issuer_removed(e: &Env, issuer: &Address) {
     .publish(e);
 }
 
-pub fn issuer_proposal_created(e: &Env, proposer: &Address, issuer: &Address, action: &str) {
+#[allow(clippy::too_many_arguments)]
+pub fn issuer_proposal_created(
+    e: &Env,
+    proposer: &Address,
+    issuer: &Address,
+    action: &str,
+    execute_after: u64,
+    expires_at: u64,
+    threshold_snapshot: u32,
+    committee_epoch: u32,
+) {
     IssuerProposalCreated {
         proposer: proposer.clone(),
         issuer: issuer.clone(),
         action: action_label(e, action),
+        execute_after,
+        expires_at,
+        threshold_snapshot,
+        committee_epoch,
+    }
+    .publish(e);
+}
+
+pub fn issuer_proposal_superseded(
+    e: &Env,
+    previous_proposer: &Address,
+    previous_proposal_hash: &BytesN<32>,
+) {
+    IssuerProposalSuperseded {
+        previous_proposer: previous_proposer.clone(),
+        previous_proposal_hash: previous_proposal_hash.clone(),
     }
     .publish(e);
 }

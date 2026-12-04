@@ -4347,6 +4347,55 @@ fn test_expired_recovery_is_refused_and_can_be_replaced() {
 }
 
 #[test]
+fn test_recovery_approval_rejected_after_expiry() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+    let hash = client.get_recovery_proposal_hash().unwrap();
+
+    env.ledger()
+        .set_timestamp(crate::storage_types::PROPOSAL_VALIDITY + 1);
+
+    // A closed window records no consent: the approval is refused and the
+    // stored approval set is unchanged.
+    assert!(client.try_approve_recovery(&admins[1], &hash).is_err());
+    assert_eq!(client.get_recovery_proposal().unwrap().approvals.len(), 1);
+}
+
+#[test]
+fn test_expired_recovery_replacement_emits_superseded_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let user = Address::generate(&env);
+    client.mint(&admins[0], &user, &500);
+
+    client.propose_recovery_burn(&admins[0], &user, &100);
+    let stale_hash = client.get_recovery_proposal_hash().unwrap();
+
+    env.ledger()
+        .set_timestamp(crate::storage_types::PROPOSAL_VALIDITY + 1);
+    client.propose_recovery_burn(&admins[0], &user, &50);
+
+    // The replaced proposal stays in the audit trail with its proposer and the
+    // digest an approver would have reviewed.
+    let expected = crate::event::RecoveryProposalSuperseded {
+        previous_proposer: admins[0].clone(),
+        previous_proposal_hash: stale_hash,
+    };
+    let events = env.events().all();
+    assert!(events
+        .events()
+        .iter()
+        .any(|event| *event == expected.to_xdr(&env, &client.address)));
+    assert_eq!(client.get_recovery_proposal().unwrap().amount, 50);
+}
+
+#[test]
 fn test_recovery_requires_the_whole_threshold() {
     let env = Env::default();
     env.mock_all_auths();
@@ -5384,6 +5433,150 @@ fn test_registry_change_requires_admin() {
 
     let new_registry = register_second_registry(&env);
     client.propose_compliance_registry(&Address::generate(&env), &new_registry.address);
+}
+
+#[test]
+fn test_registry_approval_rejected_after_expiry() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let current = client.get_compliance_registry().unwrap();
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+    let hash = client.get_compliance_proposal_hash().unwrap();
+
+    env.ledger()
+        .set_timestamp(crate::storage_types::PROPOSAL_VALIDITY + 1);
+
+    // A closed window records no consent: the approval is refused, the stored
+    // approval set is unchanged and the configured registry is untouched.
+    assert!(client
+        .try_approve_compliance_registry(&admins[1], &hash)
+        .is_err());
+    assert_eq!(client.get_compliance_proposal().unwrap().approvals.len(), 1);
+    assert_eq!(client.get_compliance_registry(), Some(current));
+}
+
+#[test]
+fn test_expired_registry_replacement_emits_superseded_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+
+    let new_registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &new_registry.address);
+    let stale_hash = client.get_compliance_proposal_hash().unwrap();
+
+    env.ledger()
+        .set_timestamp(crate::storage_types::PROPOSAL_VALIDITY + 1);
+    let replacement = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[1], &replacement.address);
+
+    // The replaced proposal stays in the audit trail with its proposer and the
+    // digest an approver would have reviewed.
+    let expected = crate::event::ComplianceProposalSuperseded {
+        previous_proposer: admins[0].clone(),
+        previous_proposal_hash: stale_hash,
+    };
+    let events = env.events().all();
+    assert!(events
+        .events()
+        .iter()
+        .any(|event| *event == expected.to_xdr(&env, &client.address)));
+    assert_eq!(
+        client.get_compliance_proposal().unwrap().new_registry,
+        replacement.address
+    );
+}
+
+/// End-to-end bootstrap of the registry on a freshly deployed token.
+///
+/// A new token has no inspector configured, so `transfer` and `user_mint` fail
+/// closed until the administrator committee proposes, approves and executes the
+/// registry change and the 72 h timelock elapses. This test deliberately builds
+/// the token without `install_compliance_registry` (which writes the address
+/// straight into storage) and drives the real proposal lifecycle instead.
+///
+/// Finding: the constructor does not accept a registry address, so **every**
+/// new deployment starts inside the fail-closed window and needs a full
+/// M-of-N proposal plus timelock before it can move a holder position. That is
+/// documented rather than fixed: widening the constructor would change the
+/// deployment ABI and bypass the review the proposal exists to provide.
+#[test]
+fn test_registry_bootstrap_end_to_end() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admins = [
+        Address::generate(&env),
+        Address::generate(&env),
+        Address::generate(&env),
+        Address::generate(&env),
+        Address::generate(&env),
+    ];
+    let contract_id = env.register(
+        LunarxyToken,
+        (
+            vec![
+                &env,
+                admins[0].clone(),
+                admins[1].clone(),
+                admins[2].clone(),
+                admins[3].clone(),
+                admins[4].clone(),
+            ],
+            3u32,
+            String::from_str(&env, "LUNARXY"),
+            String::from_str(&env, "LUNARXY"),
+            test_network_id(&env),
+        ),
+    );
+    let client = LunarxyTokenClient::new(&env, &contract_id);
+
+    // No registry: every position move is denied.
+    assert_eq!(client.get_compliance_registry(), None);
+    let holder = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    seed_balance(&env, &contract_id, &holder, 500);
+
+    assert!(client.try_transfer(&holder, &recipient, &10).is_err());
+    assert_eq!(client.balance(&recipient), 0);
+    assert!(client
+        .try_user_mint(
+            &holder,
+            &1,
+            &1,
+            &BytesN::from_array(&env, &[0u8; 16]),
+            &0,
+            &EXPIRES_AT,
+            &BytesN::from_array(&env, &[0u8; 64]),
+        )
+        .is_err());
+
+    // Real bootstrap path: propose, approve to threshold, wait, execute.
+    let registry = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &registry.address);
+    approve_registry_signed(&client, &admins[1]);
+    approve_registry_signed(&client, &admins[2]);
+
+    // Still inside the window: the address has not changed.
+    assert_eq!(client.get_compliance_registry(), None);
+    assert!(client.try_transfer(&holder, &recipient, &10).is_err());
+
+    advance_past_the_timelock(&env);
+    let hash = client.get_compliance_proposal_hash().unwrap();
+    client.execute_compliance_registry(&admins[0], &hash);
+
+    assert_eq!(
+        client.get_compliance_registry(),
+        Some(registry.address.clone())
+    );
+    assert!(client.get_compliance_proposal().is_none());
+
+    // With the registry wired, the same transfer now succeeds.
+    client.transfer(&holder, &recipient, &10);
+    assert_eq!(client.balance(&recipient), 10);
 }
 
 #[test]

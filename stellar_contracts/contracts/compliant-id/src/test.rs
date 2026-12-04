@@ -4,7 +4,7 @@ use super::*;
 use contract::CompliantIdClient;
 use soroban_sdk::{
     testutils::{Address as _, Events as _, Ledger as _},
-    Address, BytesN, Env, String, Symbol, Vec,
+    Address, BytesN, Env, Event, String, Symbol, Vec,
 };
 use storage_types::{
     AdminAction, ComplianceStatus, CompliantIdError, DataKey, IssuerAction, PauseAction,
@@ -461,13 +461,166 @@ fn test_cancel_issuer_change_only_by_proposer() {
         .client
         .propose_issuer_change(&proposer, &IssuerAction::Add, &Address::generate(&env));
 
+    // A different administrator may not withdraw a live proposal.
     let result = fixture
         .client
         .try_cancel_issuer_change(&fixture.admins.get(1).unwrap());
-    assert_eq!(result, Err(Ok(CompliantIdError::NotAdmin)));
+    assert_eq!(result, Err(Ok(CompliantIdError::NotProposer)));
 
     fixture.client.cancel_issuer_change(&proposer);
     assert!(fixture.client.get_issuer_proposal().is_none());
+}
+
+#[test]
+fn test_cancel_expired_issuer_change_by_any_admin() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &Address::generate(&env));
+
+    // Once the window closes the proposal no longer authorizes anything, so any
+    // administrator can clear the slot instead of waiting for the proposer.
+    env.ledger().set_timestamp(PROPOSAL_VALIDITY + 1);
+    fixture
+        .client
+        .cancel_issuer_change(&fixture.admins.get(1).unwrap());
+    assert!(fixture.client.get_issuer_proposal().is_none());
+}
+
+#[test]
+fn test_expired_issuer_proposal_can_be_replaced_and_executed() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+    let successor = fixture.admins.get(1).unwrap();
+    let approver = fixture.admins.get(2).unwrap();
+    let stale_issuer = Address::generate(&env);
+    let new_issuer = Address::generate(&env);
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &stale_issuer);
+    let stale_hash = issuer_hash(&fixture.client);
+
+    env.ledger().set_timestamp(PROPOSAL_VALIDITY + 1);
+
+    // Regression: an expired proposal must not own the slot forever. With the
+    // old code this call failed with `ProposalActive`, freezing issuer
+    // governance until the original proposer cancelled.
+    fixture
+        .client
+        .propose_issuer_change(&successor, &IssuerAction::Add, &new_issuer);
+    let new_hash = issuer_hash(&fixture.client);
+    assert_ne!(stale_hash, new_hash);
+
+    // The superseded proposal's digest no longer matches the stored one.
+    let result = fixture
+        .client
+        .try_approve_issuer_change(&approver, &stale_hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::ProposalHashMismatch)));
+
+    fixture.client.approve_issuer_change(&approver, &new_hash);
+    fixture.client.execute_issuer_change(&successor, &new_hash);
+
+    assert!(fixture.client.is_trusted_issuer(&new_issuer));
+    assert!(!fixture.client.is_trusted_issuer(&stale_issuer));
+}
+
+#[test]
+fn test_issuer_approval_rejected_after_expiry() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &Address::generate(&env));
+    let hash = issuer_hash(&fixture.client);
+
+    env.ledger().set_timestamp(PROPOSAL_VALIDITY + 1);
+
+    // No approval is recorded for a proposal whose window already closed.
+    let result = fixture
+        .client
+        .try_approve_issuer_change(&fixture.admins.get(1).unwrap(), &hash);
+    assert_eq!(result, Err(Ok(CompliantIdError::ProposalExpired)));
+    assert_eq!(
+        fixture
+            .client
+            .get_issuer_proposal()
+            .unwrap()
+            .approvals
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn test_issuer_proposal_created_emits_window_and_snapshot() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    set_timelock(&env, &fixture.contract_id, 100);
+    env.ledger().set_timestamp(1_000);
+
+    let proposer = fixture.admins.get(0).unwrap();
+    let issuer = Address::generate(&env);
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &issuer);
+
+    let expected = crate::event::IssuerProposalCreated {
+        proposer: proposer.clone(),
+        issuer: issuer.clone(),
+        action: String::from_str(&env, "add"),
+        execute_after: 1_100,
+        expires_at: 1_000 + PROPOSAL_VALIDITY,
+        threshold_snapshot: THRESHOLD,
+        committee_epoch: 1,
+    };
+    let events = env.events().all();
+    assert_eq!(
+        events.events().last().unwrap(),
+        &expected.to_xdr(&env, &fixture.contract_id)
+    );
+}
+
+#[test]
+fn test_expired_issuer_proposal_replacement_emits_superseded_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let fixture = setup(&env);
+    let proposer = fixture.admins.get(0).unwrap();
+
+    fixture
+        .client
+        .propose_issuer_change(&proposer, &IssuerAction::Add, &Address::generate(&env));
+    let stale_hash = issuer_hash(&fixture.client);
+
+    env.ledger().set_timestamp(PROPOSAL_VALIDITY + 1);
+    fixture.client.propose_issuer_change(
+        &fixture.admins.get(1).unwrap(),
+        &IssuerAction::Add,
+        &Address::generate(&env),
+    );
+
+    // Audit trail: the superseded proposal is announced before it is dropped.
+    let expected = crate::event::IssuerProposalSuperseded {
+        previous_proposer: proposer,
+        previous_proposal_hash: stale_hash,
+    };
+    let events = env.events().all();
+    assert!(events
+        .events()
+        .iter()
+        .any(|event| *event == expected.to_xdr(&env, &fixture.contract_id)));
 }
 
 #[test]

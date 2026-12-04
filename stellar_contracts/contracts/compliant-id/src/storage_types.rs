@@ -69,6 +69,8 @@ pub enum CompliantIdError {
     GovernanceChanged = 24,
     /// The digest the approver reviewed does not match the stored proposal.
     ProposalHashMismatch = 25,
+    /// Only the proposer may cancel a proposal that is still valid.
+    NotProposer = 26,
 }
 
 // --- Compliance Types ---

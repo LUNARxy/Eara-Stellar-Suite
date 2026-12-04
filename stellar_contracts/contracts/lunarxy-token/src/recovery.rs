@@ -87,6 +87,12 @@ fn reserve_proposal(
         if now <= existing.expires_at {
             panic!("a recovery proposal is already active");
         }
+        // Audit the proposal being replaced before its data is overwritten.
+        event::recovery_proposal_superseded(
+            e,
+            &existing.proposer,
+            &governance::recovery_proposal_hash(e, &existing),
+        );
     }
 
     let mut approvals = Vec::new(e);
@@ -168,6 +174,12 @@ pub fn approve_recovery(e: &Env, approver: &Address, proposal_hash: &BytesN<32>)
         .instance()
         .get(&DataKey::RecoveryProposal)
         .expect("no active recovery proposal");
+
+    // An expired proposal authorizes nothing: refuse the approval before it is
+    // recorded rather than collecting consent for a closed window.
+    if e.ledger().timestamp() > proposal.expires_at {
+        panic!("recovery proposal expired");
+    }
 
     require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot);
     governance::require_proposal_hash(

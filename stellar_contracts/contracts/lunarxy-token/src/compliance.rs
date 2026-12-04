@@ -167,6 +167,12 @@ pub fn propose_registry_change(e: &Env, proposer: &Address, new_registry: &Addre
         if now <= existing.expires_at {
             panic!("a compliance registry proposal is already active");
         }
+        // Audit the proposal being replaced before its data is overwritten.
+        event::compliance_registry_proposal_superseded(
+            e,
+            &existing.proposer,
+            &governance::compliance_registry_proposal_hash(e, &existing),
+        );
     }
     if read_registry(e).as_ref() == Some(new_registry) {
         panic!("registry address is unchanged");
@@ -212,6 +218,12 @@ pub fn approve_registry_change(e: &Env, approver: &Address, proposal_hash: &Byte
         .instance()
         .get(&DataKey::ComplianceRegistryProposal)
         .expect("no active compliance registry proposal");
+
+    // An expired proposal authorizes nothing: refuse the approval before it is
+    // recorded rather than collecting consent for a closed window.
+    if e.ledger().timestamp() > proposal.expires_at {
+        panic!("registry change proposal expired");
+    }
 
     require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot);
     governance::require_proposal_hash(

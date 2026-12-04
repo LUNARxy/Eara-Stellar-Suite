@@ -273,6 +273,16 @@ pub struct ComplianceProposalCancelled {
     pub cancelled_by: Address,
 }
 
+/// Emitted when an expired `ComplianceRegistryProposal` is replaced by a new
+/// one. The expired proposal authorized nothing, but it is kept in the audit
+/// trail: its proposer and reviewed digest would otherwise vanish with the
+/// overwrite.
+#[contractevent]
+pub struct ComplianceProposalSuperseded {
+    pub previous_proposer: Address,
+    pub previous_proposal_hash: BytesN<32>,
+}
+
 /// Emitted when an M-of-N proposal changes the registry the token consults.
 /// The old address is `None` for the first configuration, so an auditor can
 /// tell a first wiring from a replacement.
@@ -356,6 +366,15 @@ pub struct RecoveryExecuted {
 #[contractevent(data_format = "single-value")]
 pub struct RecoveryProposalCancelled {
     pub cancelled_by: Address,
+}
+
+/// Emitted when an expired `RecoveryProposal` is replaced by a new one. The
+/// expired proposal authorized nothing, but its proposer and reviewed digest
+/// stay in the audit trail instead of disappearing with the overwrite.
+#[contractevent]
+pub struct RecoveryProposalSuperseded {
+    pub previous_proposer: Address,
+    pub previous_proposal_hash: BytesN<32>,
 }
 
 // --- Seizure Events ---
@@ -718,6 +737,18 @@ pub fn compliance_registry_proposal_cancelled(e: &Env, cancelled_by: &Address) {
     .publish(e);
 }
 
+pub fn compliance_registry_proposal_superseded(
+    e: &Env,
+    previous_proposer: &Address,
+    previous_proposal_hash: &BytesN<32>,
+) {
+    ComplianceProposalSuperseded {
+        previous_proposer: previous_proposer.clone(),
+        previous_proposal_hash: previous_proposal_hash.clone(),
+    }
+    .publish(e);
+}
+
 pub fn compliance_registry_changed(
     e: &Env,
     old_registry: &Option<Address>,
@@ -822,6 +853,18 @@ pub fn recovery_executed(
 pub fn recovery_proposal_cancelled(e: &Env, cancelled_by: &Address) {
     RecoveryProposalCancelled {
         cancelled_by: cancelled_by.clone(),
+    }
+    .publish(e);
+}
+
+pub fn recovery_proposal_superseded(
+    e: &Env,
+    previous_proposer: &Address,
+    previous_proposal_hash: &BytesN<32>,
+) {
+    RecoveryProposalSuperseded {
+        previous_proposer: previous_proposer.clone(),
+        previous_proposal_hash: previous_proposal_hash.clone(),
     }
     .publish(e);
 }

@@ -69,16 +69,19 @@ Timelock and validity:
 - `DEFAULT_GOVERNANCE_TIMELOCK = 72 * 60 * 60` (72 h), stored per contract under
   `DataKey::GovernanceTimelock` (`get_governance_timelock`). A deployment may shorten it in
   development by writing that key; the code does not expose a setter.
-- `PROPOSAL_VALIDITY = 7 * 24 * 60 * 60` (7 days) from proposal time. After it, execution returns
-  `ProposalExpired` and the change must be re-proposed.
+- `PROPOSAL_VALIDITY = 7 * 24 * 60 * 60` (7 days) from proposal time. After it, approvals and
+  execution return/panic `ProposalExpired` and the change must be re-proposed.
 - Pause is deliberately **not** timelocked: an emergency deny should not wait 72 h. It is still
   threshold-gated, and an unpause runs through the same machine.
 - Add and remove share one open `AdminProposal` slot; rotation, pause, upgrade and issuer changes each
   have their own (`DataKey::{AdminProposal,RotationProposal,PauseProposal,UpgradeProposal,IssuerProposal}`).
-  Proposing into an occupied add/remove, rotation, pause or issuer slot returns `ProposalActive`; an
-  upgrade slot returns `panic!("an upgrade proposal is already active")` unless the stored proposal has
-  already expired, which lets a new proposal replace a dead one. Cancelling is restricted to the
-  proposer (`cancel_*` compares `proposal.proposer`, otherwise `NotAdmin`).
+  Proposing into an occupied add/remove, rotation, pause or issuer slot returns `ProposalActive` while
+  the stored proposal is still valid; an upgrade slot returns
+  `panic!("an upgrade proposal is already active")` unless the stored proposal has already expired,
+  and an issuer slot may likewise be replaced once expired, which lets a new proposal replace a dead
+  one. Cancelling a valid proposal is restricted to its proposer; for issuer changes a non-proposer
+  administrator gets `NotProposer` (the other families return `NotAdmin`), and once an issuer proposal
+  has expired any administrator may cancel it.
 
 ### 2.3 Proposal digests
 
@@ -114,6 +117,15 @@ does not bump the epoch — the committee did not change — but it does re-vali
 set, so an add of an already-trusted issuer or a removal of an absent one fails closed instead of
 silently applying a stale intent.
 
+A proposal also carries an `expires_at` (proposal time + `PROPOSAL_VALIDITY`, 7 days). Once the ledger
+timestamp is past it the proposal authorizes nothing: `approve_*` refuses with `ProposalExpired`
+instead of recording consent, execution refuses, and the slot can be reused. On the registry, an
+expired issuer proposal may be replaced by a fresh proposal from any administrator; while it is still
+valid only its proposer may cancel it (`NotProposer` otherwise), but after expiry any administrator
+may clear it. On the token, replacing an expired recovery or registry proposal emits a
+`*ProposalSuperseded` event with the previous proposer and reviewed digest before the slot is
+overwritten, so the superseded intent stays auditable.
+
 ### 2.5 Recovery
 
 - **Lost administrator, set still meets threshold:** propose a `rotation` from the lost address to a
@@ -136,9 +148,9 @@ Events cover every step: `AdminProposalCreated` / `AdminProposalApproved`, `Admi
 `AdminRemoved`, `RotationProposed` / `RotationApproved` / `AdminRotated`, `PauseProposed` /
 `UnpauseProposed` / `PauseProposalApproved` / `Paused` / `Unpaused`, `UpgradeProposed` /
 `UpgradeApproved` / `UpgradeExecuted`, `IssuerProposalCreated` / `IssuerProposalApproved` /
-`IssuerChangeExecuted` / `IssuerProposalCancelled`, plus the `*Cancelled` events and
-`TrustedIssuerAdded` / `TrustedIssuerRemoved` / `CountryRestricted` / `CountryUnrestricted`. Record
-writes emit `ComplianceUpdated`.
+`IssuerChangeExecuted` / `IssuerProposalCancelled` / `IssuerProposalSuperseded`, plus the `*Cancelled`
+events and `TrustedIssuerAdded` / `TrustedIssuerRemoved` / `CountryRestricted` / `CountryUnrestricted`.
+Record writes emit `ComplianceUpdated`.
 
 ## 3. The certificate
 
@@ -308,8 +320,9 @@ Entry points on the token: `propose_compliance_registry(proposer, new_registry)`
 `execute_compliance_registry(caller, proposal_hash)`, `cancel_compliance_registry(caller)`,
 `get_compliance_proposal()`, `get_compliance_proposal_hash()`.
 
-- One shared proposal. Proposing while one is open panics; an expired proposal authorizes nothing and
-  a new one may replace it without a cancel.
+- One shared proposal. Proposing while one is open panics; an expired proposal authorizes nothing —
+  approvals against it are refused, a new one may replace it without a cancel, and the replacement
+  emits `ComplianceProposalSuperseded` with the previous proposer and digest.
 - Any current administrator may propose; the proposer's approval is recorded immediately.
 - `propose` and the execution path both probe the proposed contract by calling `is_compliant` on it
   with this token's own address as the subject (level 1). An address that does not answer is rejected,
@@ -346,9 +359,16 @@ The order is fixed, and it is the risky part of a rollout:
    does not answer `is_compliant`.
 4. **Approve until the threshold is reached, wait out the 72 h timelock, then execute.** Neither the
    last approval nor the threshold applies the change: `execute_compliance_registry` does, inside the
-   `[execute_after, expires_at]` window. The console does not offer that call yet (see
-   `docs/governance-console.md`); read `get_compliance_proposal_hash` back from the contract and sign
-   the call directly.
+   `[execute_after, expires_at]` window. The admin console offers that call
+   (`executeComplianceRegistry` in `LunarxyAdminGovernance.vue` / `LunarxyAdminService.ts`), so the
+   operator reads `get_compliance_proposal_hash` and executes from the console; no manual signing is
+   required.
+
+The token constructor does **not** take a registry address, so **every** fresh deployment starts with
+no registry and therefore inside the fail-closed window: a full propose → approve → execute cycle plus
+the 72 h timelock must complete before any holder position can move. This is deliberate — passing the
+address to the constructor would bypass the committee review the proposal exists to provide — but it
+means a new deployment cannot transfer, mint or burn for at least the timelock.
 
 Until step 4 completes, **every** `transfer`, `transfer_from`, `user_mint` and `user_mint_with_token`
 on that token fails closed. This matters most when upgrading a live token: the new code has no

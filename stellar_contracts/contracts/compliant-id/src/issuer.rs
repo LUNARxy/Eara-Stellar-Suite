@@ -8,13 +8,15 @@
 //! propose_issuer_change(proposer, action, issuer)
 //! approve_issuer_change(approver, proposal_hash)
 //! execute_issuer_change(caller, proposal_hash)   after the timelock
-//! cancel_issuer_change(caller)                   only the proposer
+//! cancel_issuer_change(caller)                   proposer while valid, any admin once expired
 //! ```
 //!
 //! The proposal snapshots the committee epoch and threshold. Execution
 //! re-validates both, the timelock, the validity window, the reviewed digest
 //! and the current state of the trusted set before applying the change, so a
-//! stale or superseded proposal fails closed.
+//! stale or superseded proposal fails closed. An expired proposal authorizes
+//! nothing: it can be replaced by a fresh proposal or cancelled by any
+//! administrator, so an abandoned slot can never freeze issuer governance.
 
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
@@ -69,13 +71,6 @@ fn now(e: &Env) -> u64 {
     e.ledger().timestamp()
 }
 
-fn check_active(is_active: bool) -> Result<(), CompliantIdError> {
-    if is_active {
-        return Err(CompliantIdError::ProposalActive);
-    }
-    Ok(())
-}
-
 fn action_label(action: &IssuerAction) -> &'static str {
     match action {
         IssuerAction::Add => "add",
@@ -115,12 +110,24 @@ pub fn propose_issuer_change(
         _ => {}
     }
 
-    check_active(
-        e.storage()
-            .instance()
-            .get::<DataKey, IssuerProposal>(&DataKey::IssuerProposal)
-            .is_some(),
-    )?;
+    if let Some(existing) = e
+        .storage()
+        .instance()
+        .get::<DataKey, IssuerProposal>(&DataKey::IssuerProposal)
+    {
+        // A proposal that is still inside its validity window owns the slot.
+        if now(e) <= existing.expires_at {
+            return Err(CompliantIdError::ProposalActive);
+        }
+        // The expired proposal authorizes nothing, but it is still the last
+        // reviewed change: audit it before the slot is overwritten so a
+        // superseded proposal does not disappear silently.
+        event::issuer_proposal_superseded(
+            e,
+            &existing.proposer,
+            &governance::issuer_proposal_hash(e, &existing.action, &existing.issuer),
+        );
+    }
 
     let mut approvals = Vec::new(e);
     approvals.push_back(proposer.clone());
@@ -140,7 +147,16 @@ pub fn propose_issuer_change(
         .instance()
         .set(&DataKey::IssuerProposal, &proposal);
 
-    event::issuer_proposal_created(e, proposer, issuer, action_label(&proposal.action));
+    event::issuer_proposal_created(
+        e,
+        proposer,
+        issuer,
+        action_label(&proposal.action),
+        proposal.execute_after,
+        proposal.expires_at,
+        proposal.threshold_snapshot,
+        proposal.committee_epoch,
+    );
     Ok(())
 }
 
@@ -154,6 +170,12 @@ pub fn approve_issuer_change(
     extend_instance_ttl(e);
 
     let mut proposal = active_proposal(e)?;
+
+    // An expired proposal authorizes nothing. Refuse the approval before it is
+    // recorded instead of collecting consent for a window that already closed.
+    if now(e) > proposal.expires_at {
+        return Err(CompliantIdError::ProposalExpired);
+    }
 
     require_committee_current(e, proposal.committee_epoch, proposal.threshold_snapshot)?;
     governance::require_proposal_hash(
@@ -251,8 +273,13 @@ pub fn cancel_issuer_change(e: &Env, caller: &Address) -> Result<(), CompliantId
     extend_instance_ttl(e);
 
     let proposal = active_proposal(e)?;
-    if proposal.proposer != *caller {
-        return Err(CompliantIdError::NotAdmin);
+
+    // While the proposal is valid only its proposer may withdraw it. Once it
+    // has expired it authorizes nothing, so any administrator may clear the
+    // slot: otherwise an abandoned proposal would freeze issuer governance
+    // until the proposer acts.
+    if now(e) <= proposal.expires_at && proposal.proposer != *caller {
+        return Err(CompliantIdError::NotProposer);
     }
 
     e.storage().instance().remove(&DataKey::IssuerProposal);
