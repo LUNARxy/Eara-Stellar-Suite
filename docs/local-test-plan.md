@@ -1200,9 +1200,12 @@ Expected: every service `{'max-file': '5', 'max-size': '50m'}`. (`touch "$T/vaul
 checks that the secret file exists.) The snippet in `docs/log-retention.md` §6 omits
 `REDIS_PASSWORD` and `ANTIVIRUS_COMMAND`, so as written it fails on the current prod file — use this one.
 
-- [ ] **At-rest encryption is a host task, not a driver option.** Record whether `/var/lib/docker` is on
-      LUKS/dm-crypt. The `json-file` driver writes plaintext. This is D-06 and cannot be asserted from the
-      repository.
+- [ ] **At-rest encryption is a host task with an executable check (D-06).** Run
+      `scripts/verify-log-encryption.sh` (or `make verify-log-encryption`) on the Docker host and require
+      exit `0`: it resolves `DockerRootDir` and proves the backing device is LUKS/dm-crypt. Exit `2`
+      means plaintext (or undeterminable) and is a finding; exit `3` means run it where the daemon is.
+      The `json-file` driver itself writes plaintext, so the script asserts the filesystem, not the
+      driver. Not part of `make verify` — see [`log-retention.md`](log-retention.md#52-verification).
 
 ---
 
@@ -1376,8 +1379,11 @@ dbq "SELECT id, user_id, invest_id, status, kind FROM invest_order ORDER BY id D
    browser pass: no `Refused to apply inline style` while exercising modals, dropdowns, tabs, toasts
    and progress bars. See [`content-sanitization.md`](content-sanitization.md) and
    `security-traceability.md`.
-6. **D-06 residual:** log rotation and access are configured in the tree, but encryption at rest of the
-   host log files is a host/collector obligation (LUKS or encrypted store). It cannot be asserted here.
+6. **D-06 (residual, host-side):** log rotation and access are configured in the tree, and at-rest
+   encryption is now an executable gate — `scripts/verify-log-encryption.sh` must exit `0` on the
+   Docker host before a production stack starts. It cannot run meaningfully from `make verify`
+   (no encrypted Docker root on dev/CI), and it proves the filesystem, not that logs are unreadable to
+   a live root shell. See [`log-retention.md`](log-retention.md#5-encryption-at-rest).
 7. **D-07:** the whole system has never been rehearsed end to end against a real network in one run. This
    plan is the closest local approximation; record what you actually observed.
 8. **Mainnet** has no default Soroban RPC and no registry in the network table. A production mainnet

@@ -8,8 +8,11 @@ This page covers what happens to those records once they leave the process: how 
 the files rotate, who can read them, how to export them, and where encryption actually lives.
 
 Decision D-06 in [`security-traceability.md`](security-traceability.md) tracks the gap this page
-closes. Read the limitations in §5 and §7 before treating the numbers below as a guarantee: **`json-file`
-rotation is size-based. It has no age-based deletion and it does not encrypt.**
+closes. Read the limitations in §5.4 and §7 before treating the numbers below as a guarantee:
+**`json-file` rotation is size-based — it has no age-based deletion — and the driver does not
+encrypt.** Encryption at rest is a property of the filesystem under `DockerRootDir`, and this page
+now ships the executable check for it: `scripts/verify-log-encryption.sh` (§5.2), which is a mandatory
+gate before a production stack is started.
 
 ## 1. Policy
 
@@ -156,23 +159,120 @@ Rules for an export:
    bodies, statements or token metadata to disk. If it is genuinely needed, enable it for the
    shortest window that answers the question and delete the output afterwards.
 
-## 5. Encryption at rest — what the driver does not do
+## 5. Encryption at rest
 
 `json-file` writes **plaintext** lines to the host filesystem. There is no `encrypt` option, no key
 management and no access check beyond filesystem permissions. Encrypting logs is therefore a control
-on the host or on the destination, and this repository can only document it:
+on the filesystem that holds `DockerRootDir`, and on the destination of any export — not a setting in
+this repository.
+
+### 5.1 The model
+
+```
+container stdout/stderr
+        |
+        v
+json-file driver  ->  <DockerRootDir>/containers/<id>/<id>-json.log     (plaintext, §2 rotation)
+        |
+        v
+filesystem under DockerRootDir  ->  LUKS/dm-crypt device                (this section)
+```
+
+The model has four parts, and only one of them is a host-encryption question:
+
+1. **The volume is LUKS/dm-crypt.** `DockerRootDir` (ask the daemon:
+   `docker info --format '{{.DockerRootDir}}'`) resolves, through `findmnt -T`, to a device that is a
+   dm-crypt mapping — directly (`/dev/mapper/luks-…`) or anywhere below it in the stack
+   (LVM-on-LUKS, `/dev/dm-N` naming).
+2. **The mapping is transparent when the host is running.** LUKS is unlocked at boot by the host (key
+   file, TPM, passphrase at the console). While it is open, the files are plaintext to anything that
+   can read them: `root` and members of the `docker` group (§3). This control protects a powered-off
+   machine, a stolen disk or a detached backup volume — **not** a live host or a root shell.
+3. **Rotation still bounds the volume.** The byte caps in §2 decide how much plaintext sits on that
+   filesystem at any moment; encryption decides what an attacker gets when the filesystem is offline.
+   They are complementary, not alternatives.
+4. **Anything that leaves the host needs its own encryption.** A collector receives the stream over
+   TLS and stores it on an encrypted volume or bucket; the host LUKS does not follow the data. If
+   `--log-driver` were switched to a networked driver, the anchor in §2 would have to go — that is
+   why the supported pattern is a local buffer plus a shipping agent.
 
 | Layer | Control | Owner |
 |---|---|---|
-| Host log files | LUKS/dm-crypt on the volume holding `/var/lib/docker` (or a dedicated encrypted volume bind-mounted as the Docker root) | host provisioning |
+| Host log files | LUKS/dm-crypt on the volume holding `DockerRootDir` — verified by `scripts/verify-log-encryption.sh` | host provisioning |
 | Central collector in transit | TLS from the shipping agent to the collector, certificate verified | collector config |
 | Central collector at rest | encrypted volume, or object storage with SSE-KMS and a bucket policy that denies unencrypted PUT | collector config |
 | Backups of either | encrypted archive; the same rule as the KYC backup in [`data-handling.md`](data-handling.md#4-kyc-documents) | host/collector ops |
 
-A deployment without full-disk encryption still has working rotation, but it does **not** satisfy the
-"encryption SHALL be defined" half of the requirement. Record which of the two you have. The honest
-status is: retention and rotation are configured in the tree; at-rest encryption is a documented host
-requirement, verified by inspecting the host, not by anything in this repository.
+### 5.2 Verification
+
+`scripts/verify-log-encryption.sh` is the executable half of D-06. It is read-only, needs no root
+(the Docker socket plus `findmnt`/`lsblk` are enough), prints nothing sensitive, and answers exactly
+one question: *is the filesystem under `DockerRootDir` backed by dm-crypt?*
+
+```bash
+# From the repository root, on the Docker host. Human-readable verdict.
+scripts/verify-log-encryption.sh
+# PASS  /home/docker_data/docker is on /dev/mapper/luks-… (ext4, mounted at /home), backed by dm-crypt/LUKS.
+
+# For automation (valid JSON on stdout in every outcome, including "no daemon").
+scripts/verify-log-encryption.sh --json
+# {"check":"log-encryption","status":"pass","docker_root_dir":"…","device":"/dev/mapper/luks-…",
+#  "filesystem":"ext4","mountpoint":"/home","crypt":true,"detail":"…","remediation":null}
+
+# Silence and exit code only.
+scripts/verify-log-encryption.sh --quiet && echo encrypted
+```
+
+| Exit | Meaning | What to do |
+|---|---|---|
+| `0` | PASS — dm-crypt under `DockerRootDir` | none |
+| `2` | FAIL — not encrypted, not a block device, or the device cannot be established (fail-closed) | remediation printed; move the root to an encrypted volume (§5.3) |
+| `3` | Docker unavailable (no CLI, or `docker info` fails) | run on the host that runs the daemon, as a user that can reach the socket |
+| `64` | usage error | `scripts/verify-log-encryption.sh --help` |
+
+`make verify-log-encryption` wraps the script. It is **not** in `make verify`: a laptop and CI have no
+encrypted `DockerRootDir`, and a gate that fails on every developer machine gets disabled.
+
+The check is also covered by a host-independent test — `docker/tests/verify_log_encryption_test.sh`
+puts `docker`, `findmnt` and `lsblk` shims on `PATH` and asserts LUKS PASS, plaintext FAIL, LVM-on-LUKS
+PASS, network-storage FAIL, absent-daemon exit 3, fail-closed on missing tooling, and valid JSON in
+each case. It needs neither Docker nor root.
+
+### 5.3 Moving `DockerRootDir` onto an encrypted volume
+
+Not performed by this repository, and not something to do with the stack running. Outline for a host
+whose `/var/lib/docker` sits on a plaintext filesystem:
+
+1. Create the encrypted volume and open it: `cryptsetup luksFormat` + `cryptsetup open` (or the
+   installer's encrypted-partition option), then `mkfs.ext4` on `/dev/mapper/<name>`.
+2. Mount it at the intended path (`/home/docker_data`, `/var/lib/docker`, …) and make the mount
+   durable in `/etc/fstab` **with the LUKS mapping in `/etc/crypttab`**, so an unattended reboot does
+   not come up with an unmounted, empty `DockerRootDir`.
+3. Stop the daemon (`systemctl stop docker docker.socket`), then copy the existing tree preserving
+   ownership and hard links: `rsync -aHAX --numeric-ids /var/lib/docker/ /mnt/enc/docker/`.
+4. Point the daemon at the new path in `/etc/docker/daemon.json`
+   (`{"data-root": "/home/docker_data/docker"}`), start it, and confirm
+   `docker info --format '{{.DockerRootDir}}'` and `docker images` still see the old content.
+5. Run `scripts/verify-log-encryption.sh` and require `PASS`. Keep the old directory until a
+   container has started, logged, rotated and been read back from the new location, then remove it.
+6. Re-check that the mapping opens on reboot. An encrypted volume that requires a passphrase nobody
+   is present to type is an availability incident, not a security win.
+
+### 5.4 Limits
+
+- **It protects data at rest, nothing else.** An unlocked volume, a live root shell, a `docker` group
+  member, a core dump or a `docker logs` call all return plaintext. Encryption does not replace §3.
+- **It is whole-filesystem, not per-file or per-invest.** There is no per-stream key and no per-tenant
+  isolation; one mapping covers `mysql`, `api` and every other container's logs.
+- **It does not cover exports, backups or swap.** A log export copied to an unencrypted USB stick, an
+  unencrypted host backup, or a swap file holding log pages are outside the control.
+- **It does not prove retention.** Encryption says nothing about age-based deletion (§7) or about
+  `security_audit_event` having no purge job.
+- **A deployment without it still rotates logs.** Rotation and access control work on a plaintext
+  filesystem; the "encryption SHALL be defined" half of the requirement is what is missing. Record
+  which of the two you have — an unrecorded plaintext host is the failure mode, not the plaintext
+  itself.
+
 
 ## 6. Verification
 
@@ -210,6 +310,12 @@ docker inspect --format '{{.Name}} {{json .HostConfig.LogConfig}}' \
 docker inspect --format '{{.LogPath}}' eara-api | xargs sudo ls -lh
 # expect <id>-json.log plus <id>-json.log.1 … .4, none larger than the cap
 # (20M on the development stack, 50M on production)
+
+# 4. The filesystem under DockerRootDir is encrypted (D-06 gate).
+scripts/verify-log-encryption.sh
+# expect exit 0 and "PASS". Exit 2 means plaintext (or undeterminable) and is a
+# release blocker for production; exit 3 means run it where the daemon lives.
+make verify-log-encryption     # same thing, from the repository root
 ```
 
 The container names differ: the development stack pins `container_name` (`eara-api`), the production
@@ -225,8 +331,9 @@ read `.LogPath` from `docker inspect` instead of guessing.
   driver compresses and has the same knobs, but its files are not plain text, which breaks the
   "read the file on the host" break-glass path and the tailing agent in §2. That trade-off was
   chosen deliberately.
-- **Plaintext on disk** until the host or collector encrypts. See §5. This is the part of D-06 that
-  remains a deployment requirement rather than a repository artifact.
+- **Plaintext on disk until the host encrypts the volume.** The driver has no encryption option; see
+  §5 for the model, the gate and the migration outline. The gate proves the filesystem, not the
+  absence of plaintext: a live root shell or a `docker` group member still reads the stream.
 - **No redaction at the driver.** Nothing filters a line after the process writes it. The allowlist in
   `main.py` is the only redaction control, and it covers the request record — not startup tracebacks,
   third-party library output, MySQL's error log or an operator-enabled query log. Treat the whole
@@ -245,8 +352,11 @@ For any deployment that is not a throwaway local stack:
 - [ ] `docker compose config` resolves for both compose files and every service shows `json-file`
       with the expected `max-size`/`max-file` (§6, step 1).
 - [ ] A running container confirms the same through `docker inspect` (§6, step 2).
-- [ ] The host volume holding `/var/lib/docker` is encrypted (LUKS/dm-crypt), or the deployment
-      records that it is not and accepts the risk in §5.
+- [ ] `scripts/verify-log-encryption.sh` exits `0` on the Docker host (LUKS/dm-crypt under
+      `DockerRootDir`, §5.2). Exit `2` blocks the deployment; "we think it is encrypted" is not a
+      substitute for the gate.
+- [ ] The LUKS mapping is in `/etc/crypttab` and opens unattended, and the log volume is in the
+      host backup scope (§5.3, §5.4).
 - [ ] A shipping agent tails the container logs into the central collector, and the collector's
       retention policy is set to 90 days.
 - [ ] TLS to the collector is verified, and the collector's store is encrypted at rest.

@@ -120,7 +120,8 @@ under `/var/lib/docker/containers/<id>/`, so the `read_only: true` and `cap_drop
 not stop logging. `docker-compose.prod.yml` caps each service at 50 MiB × 5 files; the host owns the
 ring and `root`/the `docker` group read it. The 90-day retention window, the export procedure, the
 PII rules and the at-rest encryption requirement (host LUKS or encrypted collector, never the driver)
-are in [`log-retention.md`](log-retention.md).
+are in [`log-retention.md`](log-retention.md); the host half has an executable gate
+(`scripts/verify-log-encryption.sh`, §6).
 
 ## 4. Vault: one token per workload
 
@@ -263,3 +264,23 @@ that `/tmp` is, and that no `.env`, log, upload or key material is present.
 
 These checks are manual commands in the security matrix (DS-18…DS-20) because they need a Docker
 daemon, not because they are optional.
+
+### At-rest log storage is a release gate (D-06)
+
+A production stack must not be started until the host's `DockerRootDir` is proven to sit on an
+encrypted filesystem:
+
+```bash
+scripts/verify-log-encryption.sh           # exit 0 = PASS
+make verify-log-encryption                 # same check through make
+```
+
+Exit `2` means the device under `DockerRootDir` is not dm-crypt/LUKS (or cannot be established), and
+the deployment is blocked; exit `3` means the check was run where the daemon is not reachable. The
+script is read-only and needs no root, so it can run from the same place as the compose commands. The
+model, the migration outline and the limits are in [`log-retention.md`](log-retention.md#5-encryption-at-rest);
+the gap and its closure are recorded in [`security-traceability.md`](security-traceability.md) (D-06).
+
+Note what the gate does and does not cover: it proves the filesystem, not that logs are unreadable
+while the host is running (they are plaintext to `root` and the `docker` group, by design) and not that
+the collector or the backups are encrypted. Those stay separate checklist items.

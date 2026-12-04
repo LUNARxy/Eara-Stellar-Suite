@@ -215,8 +215,12 @@ allowlist, so the image has to be inspected explicitly (next section).
 Container logs are not a file inside the image: both compose files pin the `json-file` driver with a
 size cap (development 20 MiB × 5 per container, production 50 MiB × 5), and the host keeps the ring.
 Retention, who may read it, how to export it and where at-rest encryption lives are in
-[`log-retention.md`](log-retention.md). In development the bind mount also means `log.txt` reappears on
-the host; it is not the log stream and must not be treated as one.
+[`log-retention.md`](log-retention.md). At-rest encryption is a property of the filesystem under
+`DockerRootDir`, and the executable gate for it is `scripts/verify-log-encryption.sh`
+(`make verify-log-encryption`): exit `0` is required before a production stack starts, and it is not
+part of `make verify` because neither a developer machine nor CI has an encrypted Docker root. In
+development the bind mount also means `log.txt` reappears on the host; it is not the log stream and
+must not be treated as one.
 
 The root `.dockerignore` and the explicit `COPY` allowlist in `docker/backend.Dockerfile` are two
 halves of one control:
@@ -280,7 +284,10 @@ For any non-development deployment:
    plus the audit IP depends on it, so `*` is refused at startup and compose will not start `api`
    without the variable. See [`rate-limits.md`](rate-limits.md).
 9. Run the migration job before the API; the API refuses to start on a stale Alembic revision.
-10. Complete the pre-mainnet key rotation ([checklist](pre-mainnet-key-rotation.md), task 15.4) before pointing anything at mainnet.
+10. Prove the Docker host stores container logs on an encrypted filesystem:
+    `scripts/verify-log-encryption.sh` must exit `0` (D-06 gate; exit `2` blocks the deployment).
+    Rotation, access and the encryption model are in [`log-retention.md`](log-retention.md).
+11. Complete the pre-mainnet key rotation ([checklist](pre-mainnet-key-rotation.md), task 15.4) before pointing anything at mainnet.
 
 Every process that imports `config.py` with `ENVIRONMENT=production` — the API, `api-migrate` and
 `api-init` — also needs `ANTIVIRUS_COMMAND`, `ANTIVIRUS_REQUIRED=true` and `RATE_LIMIT_REDIS_URL`,

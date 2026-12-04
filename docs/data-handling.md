@@ -71,15 +71,16 @@ layer and documented in [log-retention.md](log-retention.md):
 | Rotation | Every service in both compose files sets `logging: json-file` with `max-size`/`max-file` (20 MiB × 5 development, 50 MiB × 5 production). The cap is enforced by Docker; no container can grow its log without bound. |
 | Retention | 14 days for the local host buffer, 90 days in the central collector. The driver rotates by size and cannot delete by age, so only the collector enforces a calendar window. |
 | Access | No per-service ACL: `root` and members of the `docker` group can read every log file, and that group is root-equivalent. The files are `0600` under a `0700` tree and no HTTP route serves them. |
-| Encryption | Not implemented by the driver, which writes plaintext. At-rest encryption is a host control (LUKS on the volume holding `/var/lib/docker`) and a collector control (TLS in transit, encrypted store); it remains an operator requirement, not a repository artifact. |
+| Encryption | Not implemented by the driver, which writes plaintext. At-rest encryption is a host control (LUKS on the volume holding `DockerRootDir`, verified by `scripts/verify-log-encryption.sh`, a mandatory production gate) and a collector control (TLS in transit, encrypted store). The host half is an operator control with an executable check; the collector half stays a collector-configuration requirement. |
 | Audit trail | Security-relevant events (login, password reset, registration, KYC submission, invest scope, KYC document access) are also appended to `security_audit_event` in MySQL, independent of the log stream. That table has no automatic purge job. |
 
 The application side of the spec sentence is complete: the record shape is allowlisted and tested.
-The operational side is configured where configuration is possible (rotation, size bounds) and
-documented where it is not (age-based retention, access policy, at-rest encryption). Do not treat the
-local compose size caps as a calendar retention policy — they bound bytes, not days. See
-[log-retention.md](log-retention.md#5-encryption-at-rest--what-the-driver-does-not-do) for the exact
-split between what the repository enforces and what the host must provide.
+The operational side is configured where configuration is possible (rotation, size bounds), gated
+where it can be checked (at-rest encryption) and documented where it cannot (`security_audit_event`
+age-based retention, the collector's policy). Do not treat the local compose size caps as a calendar
+retention policy — they bound bytes, not days. See
+[log-retention.md](log-retention.md#5-encryption-at-rest) for the exact split between what the
+repository enforces and what the host must provide.
 
 ## 2. CMS and KYC content
 

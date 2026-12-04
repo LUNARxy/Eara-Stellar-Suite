@@ -52,7 +52,7 @@ run; D-07 records it.
 | 12 | JWT reflects current account state | session-security: JWT authorization reflects current account state | 8.3, 6.5 | implemented | `tests/test_session_security.py::test_token_version_change_invalidates_older_tokens`, `::test_refresh_reads_current_kyc_instead_of_the_old_claim`, `::test_deactivated_account_token_stops_working`; SS-08...SS-11 | — |
 | 13 | Governance display-versus-signing TOCTOU | governance-console: approvals bind to the reviewed hash; the console re-reads before signing | 10.5, 13.3 | implemented | lunarxy-token `test_golden_proposal_digests`, `test_stale_hash_from_a_replaced_upgrade_proposal_is_rejected`; `superWebAdminStellar/tests/governanceGuard.test.ts`; GC-01...GC-04, TG-06, TG-07 | — |
 | 14 | CMS and KYC sanitization plus CSP | data-protection: CMS content allowlisted and sanitized; CSP excludes inline script and inline style | 11.3 | implemented | `tests/test_html_sanitizer.py`, `tests/test_cms_sanitization.py`, `superWeb*/tests/cmsSanitization.test.ts`, `superWeb*/tests/csp.test.ts`, `superWeb*/tests/cspStyleSurface.test.ts`; DP-04...DP-07, DP-21, DP-22, DP-23 | — (D-03 resolved) |
-| 15 | Structured allowlisted logs | data-protection: logs record only allowlisted fields; client-api-contract: no sensitive console output | 7.3, 12.6 | partially_implemented | `tests/test_request_logging.py` (3), `superWeb*/tests/logging.test.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`; `docker-compose.yml` and `docker-compose.prod.yml` (`json-file` rotation on every service), `docs/log-retention.md`; DP-08...DP-10, CAC-11, CAC-12 | D-06 |
+| 15 | Structured allowlisted logs | data-protection: logs record only allowlisted fields; client-api-contract: no sensitive console output | 7.3, 12.6 | implemented | `tests/test_request_logging.py` (3), `superWeb*/tests/logging.test.ts`, `superWeb*/eslint-rules/no-sensitive-logging.js`; `docker-compose.yml` and `docker-compose.prod.yml` (`json-file` rotation on every service), `docs/log-retention.md`, `scripts/verify-log-encryption.sh` + `docker/tests/verify_log_encryption_test.sh` (D-06 gate); DP-08...DP-10, CAC-11, CAC-12 | — |
 | 16 | Upload and PDF limits | data-protection: uploads and PDF processing are bounded | 11.4, 11.6 | implemented | `tests/test_uploads.py` (20), `tests/test_antivirus.py` (13), `tests/test_config_startup.py::test_production_requires_the_antivirus_flag`, `::test_production_requires_an_antivirus_command`; DP-11...DP-14, DP-19, DP-20 | — (D-04 resolved) |
 | 17 | Deploy is single-flight | deployment-security: contract deployment is single-flight and recoverable; invest-contract-registry: read-only projection | 10.1-10.4 | implemented | `tests/test_deployment.py` (13); DS-07...DS-10, ICR-01...ICR-05 | — |
 | 18 | Payments go to treasury; residue only through M-of-N sweep | signed-mint-quote: payments settle in the treasury; token-governance: sweep is a governed recovery | 3.5, 3.6, 13.9 | implemented | lunarxy-token `test_payment_routed_to_treasury`, `test_treasury_balance_delta_exact`, `test_sweep_residue_executes_with_threshold_and_event`, `test_recovery_before_the_timelock_is_refused`, `test_expired_recovery_is_refused_and_can_be_replaced`; SMQ-12...SMQ-16 | — (D-10 resolved) |
@@ -90,11 +90,13 @@ run; D-07 records it.
 | 50 | Safe query and path encoding | client-api-contract: API calls encode identifiers and parameters safely | 12.4 | implemented | `superWeb*/src/services/apiPath.ts` plus `tests/apiClient.test.ts` in both apps; CAC-04...CAC-06 | — |
 | 51 | Shared error interceptor | client-api-contract: the HTTP client normalizes all failures | 12.5 | implemented | `superWeb*/src/services/apiError.ts` plus `tests/apiError.test.ts` in both apps; CAC-07...CAC-10 | — |
 
-**Counts:** 51 decisions — 49 `implemented`, 2 `partially_implemented` (15, 27),
-0 `deferred`, 0 `blocked`. Three deviations remain open (D-06, D-07, D-08); D-01, D-02, D-03,
-D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are kept below as resolved history and are not counted. D-06 is
-mitigated in the compose configuration and documented, but it is still counted because at-rest
-encryption remains a host/collector requirement rather than a repository control. D-08 is mitigated
+**Counts:** 51 decisions — 50 `implemented`, 1 `partially_implemented` (27),
+0 `deferred`, 0 `blocked`. Two deviations remain open (D-07, D-08); D-01, D-02, D-03,
+D-04, D-05, D-06, D-09, D-10, D-11, D-12 and D-13 are kept below as resolved history and are not
+counted. D-06 is resolved because at-rest encryption stopped being a checklist item: it has an
+executable, host-independent test and a mandatory production gate, and it was verified PASS on the
+deployment host (see that entry for the evidence). Its host-side limits are recorded there rather
+than hidden. D-08 is mitigated
 in code (mainnet fails closed at startup) and still counted because no mainnet registry or reviewed
 RPC endpoint has been deployed. No decision is
 marked `blocked` because none of the 51 depends on the 15.3 rehearsal for its implementation: every
@@ -104,12 +106,13 @@ acceptance gate, and its absence is recorded as D-07.
 ## Deviations
 
 Every entry below is a real gap found by reading the code and the docs in this repository, not a
-planned follow-up. Line numbers are from the files at the time of this appendix. Three are open
-(D-06, D-07, D-08); D-01, D-02, D-03, D-04, D-05, D-09, D-10, D-11, D-12 and D-13 are retained below
-as resolved history and are excluded from that count. D-06 has been reduced to its host-side
-remainder but stays open until that remainder is a verified deployment control, not a checklist item.
-D-08 is mitigated in code — a mainnet process cannot start without an explicit RPC and registry — but
-stays open until those deployments exist and are reviewed.
+planned follow-up. Line numbers are from the files at the time of this appendix. Two are open
+(D-07, D-08); D-01, D-02, D-03, D-04, D-05, D-06, D-09, D-10, D-11, D-12 and D-13 are retained below
+as resolved history and are excluded from that count. D-06 closed when at-rest encryption stopped
+being a checklist item and became an executable host check with a mandatory production gate; its
+remaining host-side limits are stated in the entry, not deferred silently. D-08 is mitigated in code
+— a mainnet process cannot start without an explicit RPC and registry — but stays open until those
+deployments exist and are reviewed.
 
 ### D-01 — Custodial delivery to the investor wallet is not implemented
 
@@ -253,30 +256,55 @@ stays open until those deployments exist and are reviewed.
   `users_invest_documents_transfer` table (no write path in this codebase) still returns base64 from
   the portfolio helper. Those rows are outside this closure and are named in `docs/data-handling.md`.
 
-### D-06 — Log rotation and access are configured; at-rest encryption remains a host requirement
+### D-06 — At-rest log encryption is a verified host control, not a checklist item
 
-- **Decision:** 15. **Status:** partially implemented, mitigated and documented.
+- **Decision:** 15. **Status:** resolved. Verified PASS on the deployment host; the check is a
+  mandatory gate before a production stack starts.
 - **Was:** `docker-compose.yml` set no `logging:` options, so every container kept the json-file
   defaults with no size cap, and retention, access and encryption existed only as an operational
-  requirement in `docs/data-handling.md` §1.
-- **Now:** both compose files define one `x-default-logging` anchor and apply it to every service —
-  development `json-file` with `max-size: 20m` / `max-file: 5` (nine services), production with
-  `max-size: 50m` / `max-file: 5` (mysql, api, api-migrate, api-init). `docs/log-retention.md` states
-  the 14-day local / 90-day collector policy, the byte caps that actually enforce the local half, the
-  access model (`root` and the `docker` group, which is root-equivalent), the export and redaction
-  rules, and the verification commands (`docker compose config`, `docker inspect`,
-  `docker inspect --format '{{.LogPath}}'`).
-- **Evidence:** `docker-compose.yml` (`x-default-logging`), `docker-compose.prod.yml`
-  (`x-default-logging`), `docs/log-retention.md`, `docs/data-handling.md` §1, cross-linked from
-  `docs/environments.md` and `docs/production-containers.md`. `docker compose -f … config` resolves
-  for both files with the driver and both options on every service.
-- **What is not closed, and why it is not claimed:** `json-file` rotates by size, never by age, and
-  writes plaintext. A 14-day local window is a sizing assumption, not an enforced timer; the 90-day
-  window exists only in the central collector. At-rest encryption is a host volume (LUKS/dm-crypt) and
-  collector control — it is documented and checked by an operator, not implemented in the repository.
-  `security_audit_event` still has no purge job. The row stays `partially_implemented` for that
-  reason: the deviation is mitigated and its remaining half is a deployment requirement with a named
-  owner in the checklist, not silently dropped.
+  requirement in `docs/data-handling.md` §1. Even after rotation was fixed, the at-rest half was prose:
+  a reviewer had to trust that somebody had looked at the host.
+- **Now:** three layers, each with an artifact.
+  1. **Rotation and access** — both compose files define one `x-default-logging` anchor and apply it
+     to every service (development `json-file` 20m × 5, nine services; production 50m × 5, four
+     services). `docs/log-retention.md` states the 14-day local / 90-day collector policy, the
+     byte caps that actually enforce the local half, the access model (`root` and the `docker` group,
+     which is root-equivalent), and the export/redaction rules.
+  2. **At-rest encryption** — `scripts/verify-log-encryption.sh` resolves `DockerRootDir` through
+     `docker info`, resolves the backing device through `findmnt -T`, and decides dm-crypt from three
+     independent signals: the `/dev/mapper/luks-*` name, `lsblk -no TYPE` / `lsblk -sno TYPE` (the
+     parent stack, so LVM-on-LUKS and `/dev/dm-N` naming work), and `/sys/class/block/<dev>/dm/uuid`
+     starting with `CRYPT-`. Read-only, no root, `--json` for automation, `--quiet` for exit-code-only
+     use. Exit `0` PASS / `2` FAIL / `3` Docker unavailable / `64` usage; anything it cannot establish
+     is a FAIL, never a pass.
+  3. **Regression coverage** — `docker/tests/verify_log_encryption_test.sh` puts `docker`, `findmnt`
+     and `lsblk` shims on `PATH` and asserts LUKS PASS, plain `/dev/sda1` FAIL with remediation,
+     LVM-on-LUKS PASS, `/dev/dm-N` PASS, network storage FAIL, absent daemon exit `3`, missing
+     `findmnt` fail-closed, `--quiet` silence, `--help`, bad-argument exit `64`, and valid JSON in the
+     pass, fail and unavailable cases. 27 assertions; needs neither Docker nor root.
+- **Evidence:**
+  - Host: `docker info --format '{{.DockerRootDir}}'` returns `/home/docker_data/docker`;
+    `findmnt -T /home/docker_data/docker` returns
+    `/dev/mapper/luks-4f8ee294-e284-4565-9dfc-359f1e9a21c6 ext4 /home`, and `df -T /home/docker_data`
+    agrees. `/` is plain ext4, so the distinction is real on this host and not incidental.
+  - Live run: `PASS  /home/docker_data/docker is on /dev/mapper/luks-4f8ee294-e284-4565-9dfc-359f1e9a21c6
+    (ext4, mounted at /home), backed by dm-crypt/LUKS.` (exit `0`), with `--json` returning
+    `"status":"pass","crypt":true`.
+  - Test: `docker/tests/verify_log_encryption_test.sh` → all 27 checks pass.
+  - Gate: `make verify-log-encryption` wraps the script and is documented in the Makefile header as a
+    production/ops gate that is deliberately **not** part of `make verify` (dev and CI have no
+    encrypted Docker root). `docs/environments.md` §7 step 10 and
+    [`production-containers.md`](production-containers.md) make exit `0` a release precondition.
+  - Docs: [`log-retention.md`](log-retention.md#5-encryption-at-rest) now carries the model
+    (LUKS under `DockerRootDir`, plaintext to root while the mapping is open, rotation, collector TLS),
+    the verification commands and exit-code table, the migration outline for moving `DockerRootDir`
+    onto an encrypted volume, and the limits.
+- **Residual (stated, not deferred):** the gate proves the filesystem, not that logs are unreadable
+  while the host runs — they are plaintext to `root` and the `docker` group by design, and whole-volume
+  LUKS gives no per-stream or per-invest isolation. Collector transport and at-rest encryption, host
+  and export backups, and the boot-time unlock of the LUKS mapping remain operational controls. The
+  90-day `security_audit_event` window still has no purge job; that is a MySQL-retention gap tracked in
+  [`log-retention.md`](log-retention.md) §7, not an encryption gap, and it is not claimed closed here.
 
 ### D-07 — Task 15.3 (testnet rehearsal) is blocked
 
@@ -562,9 +590,8 @@ above.
 | F9 | `execute_compliance_registry` has no reentrancy guard, unlike `execute_recovery`; it calls the proposed registry (`is_compliant` probe) before writing, so a hostile registry could re-enter | Open; the change requires M-of-N approval, but the guard is missing |
 | L-2/L-4/L-5/L-6 | Remaining low-severity review notes (defensive depth and cleanup items) | Open; none changes behaviour or leaks data |
 
-D-06 (log encryption at rest is a host responsibility) and D-07 (the 15.3 testnet rehearsal has not
-run) remain open as recorded above. D-03 is resolved (see above).
-D-08 remains open as mitigated-in-code, pending the mainnet RPC and registry deployments.
+D-07 (the 15.3 testnet rehearsal has not run) and D-08 (mainnet mitigated in code, pending the
+deployments) remain open as recorded above. D-03 and D-06 are resolved (see above).
 
 ## Coverage gaps that are not deviations
 

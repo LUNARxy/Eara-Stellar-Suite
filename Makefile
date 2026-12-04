@@ -13,8 +13,14 @@
 #
 # `--no-fix` is intentional: plain `yarn lint` rewrites files, and a verification
 # target must not modify the checkout.
+#
+# `verify-log-encryption` is deliberately NOT part of `verify`: it describes the
+# host that runs the daemon, and neither a developer laptop nor CI has an
+# encrypted DockerRootDir. It is a production/ops gate (deviation D-06, see
+# docs/log-retention.md §5). Run it on the Docker host; it is read-only, needs no
+# root, and exits 0 PASS / 2 FAIL / 3 Docker unavailable.
 
-.PHONY: verify verify-contracts verify-backend verify-frontend
+.PHONY: verify verify-contracts verify-backend verify-frontend verify-log-encryption
 
 verify: verify-contracts verify-backend verify-frontend
 
@@ -42,3 +48,10 @@ verify-frontend:
 		echo "==> $$app: unit tests"; \
 		( cd "$$app" && yarn test ) || exit 1; \
 	done
+
+# At-rest encryption of Docker's log storage (deviation D-06). Read-only host
+# check: resolve DockerRootDir and prove it sits on LUKS/dm-crypt. Not part of
+# `verify`; see the header. Use `scripts/verify-log-encryption.sh --json` in
+# automation and `--help` for the full contract.
+verify-log-encryption:
+	scripts/verify-log-encryption.sh
