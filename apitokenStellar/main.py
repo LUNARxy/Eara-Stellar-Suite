@@ -31,6 +31,7 @@ import json
 import logging
 import time
 import uuid
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -51,6 +52,7 @@ from api.v1.error_envelope import (
     safe_message,
     submitted_strings,
 )
+from api.v1.logging_config import configure_logging
 from api.v1.router import api_router
 from api.v1.services.uploads import BodySizeLimitMiddleware
 
@@ -58,7 +60,21 @@ from api.v1.services.uploads import BodySizeLimitMiddleware
 # the app must not create tables, and a stale revision must stop startup.
 assert_database_is_current()
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Configure application logging before the first request.
+
+    uvicorn configures only its own loggers, so without this the application
+    loggers stay at the root logger's WARNING and the allowlisted access log
+    (`eara.request`) never reaches the container output. `configure_logging`
+    is idempotent, so a reload or a test client can call it again safely.
+    """
+    configure_logging()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 # Exact per-environment allowlist (task 8.4). No wildcard: credentials are only
 # approved for the origins listed in `CORS_ALLOWED_ORIGINS`, and an empty list

@@ -2,10 +2,13 @@
 # Vue apps. Nothing here replaces the per-module builds described in AGENTS.md;
 # it only wires them together for local work.
 #
-#   docker compose up --build        # first run
-#   docker compose up                # later runs
+#   docker compose up --build        # first run, or after changing dependencies
+#   docker compose up                # later runs; reuses the existing images
 #
-# Admin:    http://localhost:8081/earastellaradmin/  (admin / admin)
+# `up` does not rebuild: an image built before a dependency change (pyproject /
+# uv.lock, package.json / yarn.lock) keeps the old graph. Use `--build` then.
+#
+# Admin:    http://localhost:8081/earastellaradmin/  (ADMIN_USER / ADMIN_PASSWORD)
 # Investor: http://localhost:8082/earastellarapp/
 # API:      http://localhost:8123/docs
 # MySQL:    localhost:3307

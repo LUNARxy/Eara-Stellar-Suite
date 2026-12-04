@@ -68,10 +68,12 @@ max_requests_jitter = 50 # Add some jitter to prevent all workers restarting at 
 
 # Log files (Gunicorn will create these)
 # Error log: Gunicorn's own errors and application's stderr/stdout if captured
-# Access log: HTTP request details
 errorlog = log_file # Points to the file configured by RotatingFileHandler
-# accesslog = access_log_file
-accesslog = "-"
+# Gunicorn's access line includes the raw request line, query string and all.
+# It is disabled for the same reason uvicorn runs with `--no-access-log`: the
+# application's allowlisted JSON access log (`eara.request`) is the only request
+# log this service emits.
+accesslog = None
 
 
 # --- MODIFICACIÓN AQUÍ para el access_log_format ---

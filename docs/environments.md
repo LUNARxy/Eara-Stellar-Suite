@@ -235,14 +235,20 @@ built image when `EARA_IMAGE` is set.
 # From the repository root.
 docker build -f docker/backend.Dockerfile -t eara-backend:hygiene .
 docker run --rm --entrypoint sh eara-backend:hygiene -c \
-  'ls -a /app; find / -xdev \( -name ".env*" -o -name "*.log" -o -name "upload_files" \
-   -o -name "*.pem" -o -name "*.key" -o -name "root-token" \) 2>/dev/null'
+  'ls -a /app; find / -xdev \
+     \( -path /etc/ssl -o -path /usr/lib/ssl -o -path "*/certifi" -o -path /var/log \) \
+     -prune -o \
+     \( -name ".env*" -o -name "*.log" -o -name "log.txt" -o -name "upload_files" \
+        -o -name "*.pem" -o -name "*.key" -o -name "root-token" -o -name "kyc" \
+        -o -name "documents" \) -print'
 EARA_IMAGE=eara-backend:hygiene uv run --project apitokenStellar pytest \
   apitokenStellar/tests/test_image_hygiene.py
 ```
 
 Expected: `/app` contains only the allowlisted source, the empty `public/` and `private/`, the wasm and
-the manifests; the `find` prints nothing.
+the manifests; the `find` prints nothing. The OS CA bundle (`/etc/ssl`, `/usr/lib/ssl`, `certifi`) and
+apt's own `/var/log` files are pruned: they are legitimate image content and a bare `find /` reports
+them.
 
 ---
 

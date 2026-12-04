@@ -109,10 +109,14 @@ EXPOSE 8000
 # .env file would still be honoured outside the image, see config.py), so every
 # value is supplied by docker-compose.yml or the orchestrator. See
 # docs/environments.md for the full variable list.
+# `--no-access-log`: uvicorn's access line includes the query string. The
+# application's allowlisted JSON access log (`eara.request` in main.py) is the
+# only request log this image emits.
 CMD ["uvicorn", "main:app", \
      "--host", "0.0.0.0", \
      "--port", "8000", \
      "--proxy-headers", \
+     "--no-access-log", \
      "--reload", \
      "--reload-exclude", "venv/*", \
      "--reload-exclude", "*.log"]

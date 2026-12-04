@@ -104,6 +104,12 @@ Later runs, when images already exist:
 $DC up -d
 ```
 
+`docker compose up -d` **does not rebuild**: it reuses the image tag that is already there. Code changes
+under the `api` bind mount are live through `uvicorn --reload`, but an image built before a dependency
+change keeps the old graph. After editing `apitokenStellar/pyproject.toml` / `uv.lock`,
+`package.json` / `yarn.lock`, or a Dockerfile, re-run the command above with `--build`; otherwise the
+container starts from a stale image.
+
 `docker/backend.Dockerfile` compiles `stellar_contracts` in its first stage, so the first build is the
 slow one. The `api` bind mount hides the image's wasm copy, which is why compose also mounts
 `./stellar_contracts/target/wasm32v1-none/release` at `/contracts-wasm`.
@@ -1249,7 +1255,7 @@ Expected **exit 0** and these counts (verified on this tree):
 | Suite | Command | Expected |
 |---|---|---|
 | Contracts | `cd stellar_contracts && cargo test` | 280 total — `compliant-id` 67, `lunarxy-token` 202, `simple-token` 11 |
-| Backend | `cd apitokenStellar && uv run pytest` | 529 passed, 1 skipped |
+| Backend | `cd apitokenStellar && uv run pytest` | 533 passed, 1 skipped |
 | Admin | `cd superWebAdminStellar && yarn test` | 228 tests, 0 failed |
 | Investor | `cd superWebStellar && yarn test` | 154 tests, 0 failed |
 | Governance console | `cd superWebAdminStellar && yarn test:governance` | alias of the admin suite; includes the digest golden vectors and window/expiry guards |
@@ -1284,10 +1290,20 @@ API; see [`production-containers.md`](production-containers.md).
 ```bash
 docker build -f docker/backend.Dockerfile -t eara-backend:hygiene .
 docker run --rm --entrypoint sh eara-backend:hygiene -c \
-  'find / -xdev \( -name ".env*" -o -name "*.log" -o -name "*.pem" -o -name "root-token" \) 2>/dev/null'
+  'find / -xdev \
+     \( -path /etc/ssl -o -path /usr/lib/ssl -o -path "*/certifi" -o -path /var/log \) \
+     -prune -o \
+     \( -name ".env*" -o -name "*.log" -o -name "log.txt" -o -name "*.pem" \
+        -o -name "root-token" -o -name "upload_files" -o -name "kyc" \
+        -o -name "documents" \) -print'
 ```
 
 Expected: no output.
+
+The image legitimately contains the OS CA bundle (`*.pem` under `/etc/ssl`, `/usr/lib/ssl` and
+`certifi`) and apt's own logs under `/var/log`; a bare `find /` reports those and fails by design. The
+pruned scan still inspects `/app` and still reports a leaked `.env*`, `root-token`, an application
+`*.pem`, `log.txt`, or the KYC/document upload directories.
 
 ---
 

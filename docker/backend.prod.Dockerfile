@@ -150,8 +150,12 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 # Exec form: no shell, no `--reload`, no watchfiles. A single worker keeps the
 # in-process schedulers and locks single-owner; scale with replicas, not workers.
+# `--no-access-log`: uvicorn's access line includes the query string. The
+# application's allowlisted JSON access log (`eara.request` in main.py) is the
+# only request log this image emits.
 CMD ["uvicorn", "main:app", \
      "--host", "0.0.0.0", \
      "--port", "8000", \
      "--proxy-headers", \
+     "--no-access-log", \
      "--no-server-header"]
