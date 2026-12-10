@@ -9,7 +9,7 @@
             <template v-if="type === 'invests'">{{ $t('views.Balance actual') }}</template>
             <template v-if="type === 'profits'">{{ $t('views.Rendimiento generado') }}</template>
           </p>
-          <span class="bold mt-0 mb-0 mr-3 text_value">{{myFormatNumber(total_value)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}</span>
+          <span class="bold mt-0 mb-0 mr-3 text_value">{{ total_value_display }}</span>
           <template v-if="percentage != 0">
             <span v-if="percentage < 0" :style="{ color: color_percentage, fontSize: '1.2rem' }"><i class="material-icons pt-2">arrow_drop_down</i></span>
             <span v-if="percentage > 0" :style="{ color: color_percentage, fontSize: '1.2rem' }"><i class="material-icons pt-2">arrow_drop_up</i></span>
@@ -27,6 +27,7 @@
 import {Options, Vue} from 'vue-class-component';
 import M from "materialize-css";
 import {formatNumber} from "@/functions";
+import {formatMoney} from "@/services/money";
 import InvestServices from "@/services/InvestServices";
 
 @Options({
@@ -43,9 +44,8 @@ import InvestServices from "@/services/InvestServices";
   }
 })
 export default class CardTotalValue extends Vue {
-  VUE_APP_WHITE_LABEL_CURRENCY = '$'
-
   total_value = 0
+  total_value_display = ''
   numberColumns
   type
   invest_id
@@ -62,6 +62,7 @@ export default class CardTotalValue extends Vue {
           .then(response => {
             let data = response.data
             this.total_value = data.value
+            this.total_value_display = formatMoney(data.value_display, data.currency)
             this.percentage = data.percentage
             if (this.percentage < 0) {
               this.color_percentage = '#ff0000'
@@ -74,6 +75,7 @@ export default class CardTotalValue extends Vue {
           .then(response => {
             let data = response.data
             this.total_value = data.value
+            this.total_value_display = formatMoney(data.value_display, data.currency)
             this.percentage = data.percentage
             if (this.percentage < 0) {
               this.color_percentage = '#ff0000'
@@ -86,6 +88,7 @@ export default class CardTotalValue extends Vue {
           .then(response => {
             let data = response.data
             this.total_value = data.value
+            this.total_value_display = formatMoney(data.value_display, data.currency)
             this.percentage = data.percentage
             if (this.percentage < 0) {
               this.color_percentage = '#ff0000'
@@ -98,6 +101,10 @@ export default class CardTotalValue extends Vue {
 
   myFormatNumber(val){
     return formatNumber(val)
+  }
+
+  moneyDisplay(display, currency){
+    return formatMoney(display, currency)
   }
 }
 

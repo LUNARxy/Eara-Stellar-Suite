@@ -114,9 +114,15 @@
         <li>{{ $t('views.Clave pública del firmante') }}:
           <span class="governance-address">{{ signerPublicKeyHex }}</span></li>
       </ul>
-      <router-link :to="'/governor/' + investId" class="btn-primary">
-        {{ $t('views.Ir a la gobernanza') }}
-      </router-link>
+      <div class="deploy-actions deploy-result-actions">
+        <router-link :to="'/governor/' + investId" class="btn btn-primary deploy-governance">
+          {{ $t('views.Ir a la gobernanza') }}
+        </router-link>
+        <a v-if="explorerUrl" :href="safeExternalUrl(explorerUrl)" target="_blank"
+           rel="noopener noreferrer" class="deploy-explorer-link">
+          {{ $t('views.Ver en el explorador de Stellar') }}
+        </a>
+      </div>
     </div>
   </div>
 </template>
@@ -126,6 +132,8 @@
 import { Options, Vue } from 'vue-class-component';
 import Menu from "@/components/Menu.vue";
 import InvestServices from "@/services/InvestServices";
+import { safeExternalUrl as toSafeExternalUrl } from "@/services/safeUrl";
+import { contractExplorerUrl } from "@/services/stellar/contractExplorer";
 
 // El contrato impone estas reglas en su constructor. Se replican aquí solo para
 // dar un error legible antes de gastar una transacción.
@@ -163,6 +171,18 @@ export default class DeployContractView extends Vue {
 
   get alreadyDeployed(): boolean {
     return !!this.contractAddress;
+  }
+
+  // `null` unless the deploy returned a contract address and the network has a
+  // known explorer, so the link is simply absent instead of broken.
+  get explorerUrl(): string | null {
+    return contractExplorerUrl(this.deployedContract, this.networkPassphrase);
+  }
+
+  // The template calls this so every external href goes through the shared
+  // scheme check (see tests/externalLinks.test.ts).
+  safeExternalUrl(value: string | null): string | null {
+    return toSafeExternalUrl(value);
   }
 
   get isValid(): boolean {
@@ -265,5 +285,51 @@ export default class DeployContractView extends Vue {
   padding: 1rem;
   background: #e8f5e9;
   border-left: 4px solid #2e7d32;
+}
+
+/* The governance action is a router-link (<a>), so it needs the Materialize
+   `.btn` base plus an explicit white text: the global `a:link` colour (#555)
+   otherwise wins over `.btn-primary` and renders grey on black. */
+a.btn.deploy-governance,
+a.btn.deploy-governance:link,
+a.btn.deploy-governance:visited,
+a.btn.deploy-governance:active {
+  color: #ffffff;
+}
+/* `--color-secondary` (#7aedbc) is too light for white text (≈1.4:1), so the
+   hover/focus fill is darkened to keep the label at AA. */
+a.btn.deploy-governance:hover,
+a.btn.deploy-governance:focus {
+  background-color: #0b6e4a !important;
+  color: #ffffff;
+}
+a.btn.deploy-governance:focus-visible {
+  outline: 3px solid #0b6e4a;
+  outline-offset: 2px;
+}
+
+.deploy-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+
+a.deploy-explorer-link,
+a.deploy-explorer-link:link,
+a.deploy-explorer-link:visited,
+a.deploy-explorer-link:active {
+  color: #0b6e4a;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+a.deploy-explorer-link:hover,
+a.deploy-explorer-link:focus {
+  color: #084c33;
+  text-decoration: underline;
+}
+a.deploy-explorer-link:focus-visible {
+  outline: 3px solid #0b6e4a;
+  outline-offset: 2px;
 }
 </style>

@@ -124,7 +124,7 @@
       </div>
     </div>
     <div class="col s12 text-center mb-5">
-      <button v-if="end" type="button" class="btn-primary modal-close mr-2">{{ $t('generic.Aceptar') }}</button>&nbsp;&nbsp;&nbsp;
+      <button v-if="end" type="button" class="btn-primary modal-close mr-2">{{ $t('views.Aceptar') }}</button>&nbsp;&nbsp;&nbsp;
     </div>
   </div>
 

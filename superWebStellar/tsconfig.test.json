@@ -12,11 +12,16 @@
     "lib": ["es2020", "dom"]
   },
   "include": [
+    "src/services/assets.ts",
     "src/services/domText.ts",
+    "src/services/localeOverride.ts",
+    "src/services/money.ts",
     "src/services/purchaseConfirmation.ts",
+    "src/services/purchaseForm.ts",
     "src/services/safeUrl.ts",
     "src/services/sanitizeHtml.ts",
     "src/services/stellar/purchaseAuthorization.ts",
+    "src/services/stellar/paymentDiagnostics.ts",
     "src/services/stellar/StellarTypes.ts",
     "src/services/stellar/walletNetwork.ts",
     "tests/**/*.ts"

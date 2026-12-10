@@ -44,8 +44,8 @@
                     <td>{{ item.phase }}</td>
                     <td v-if="user_id === '0'"><router-link :to="'/UserDetail/'+item.user_id">{{ item.email }}</router-link></td>
                     <td>{{ myFormatNumber(item.num_tokens) }}</td>
-                    <td>{{ myFormatNumber(item.price_token, 9) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
-                    <td>{{ myFormatNumber(item.value, 2) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                    <td>{{ moneyDisplay(item.price_token_display, item.currency) }}</td>
+                    <td>{{ moneyDisplay(item.value_display, item.currency) }}</td>
                     <td>
                       <span v-if="item.type === USERS_INVEST_TYPE_BUY">{{ $t('views.Pago cripto') }}</span>
                       <span v-if="item.type === USERS_INVEST_TYPE_BUY_REJECTED">{{ $t('views.Compra rechazada') }}</span>
@@ -84,6 +84,7 @@
 <script lang="ts">
 import {Options, Vue} from 'vue-class-component';
 import {formatDateFromServer, formatNumber, showAlertError} from "@/functions";
+import {formatMoney} from "@/services/money";
 import InvestServices from "@/services/InvestServices";
 import {
   USERS_INVEST_TYPE_BUY,
@@ -114,7 +115,6 @@ import PaginationDynamic from "@/components/pagination/PaginationDynamic.vue";
 })
 
 export default class TableInvestHistory extends Vue {
-  VUE_APP_WHITE_LABEL_CURRENCY = '$'
   SCAN_URL = process.env.VUE_APP_SCAN_URL
 
 
@@ -174,6 +174,10 @@ export default class TableInvestHistory extends Vue {
 
   myFormatNumber(val, decimals = 2){
     return formatNumber(val, decimals)
+  }
+
+  moneyDisplay(display, currency){
+    return formatMoney(display, currency)
   }
 
   formatDate(date) {

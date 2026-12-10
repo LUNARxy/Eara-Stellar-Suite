@@ -48,7 +48,7 @@
                   id="bt_enter_governance"
                   :to="'/governor/' + data_item.id"
                   class="btn-primary"
-                >Enter governance</router-link>
+                >{{ $t('views.Ir a la gobernanza') }}</router-link>
               </div>
             </div>
             <div v-if="data_item.location != null" class="col s12 mt-2">

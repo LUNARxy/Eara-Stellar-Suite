@@ -45,6 +45,29 @@ class UserServices {
     getDataWalletUser() {
         return http.get("v1/private/wallet/wallet_data_user")
     }
+
+    /**
+     * Issue a single-use challenge for the wallet being bound. The backend
+     * returns the canonical `message` the wallet has to sign.
+     */
+    requestWalletBindingChallenge(wallet: string) {
+        return http.post("v1/private/wallet/binding/challenge", {wallet: wallet}, JSON_BODY)
+    }
+
+    /**
+     * Submit the wallet's proof of ownership. `signature` is the base64 value
+     * returned by Freighter's `signMessage`, sent verbatim: converting it or
+     * hashing the message again invalidates the SEP-53 proof.
+     */
+    bindWallet(payload: {
+        wallet: string
+        nonce: string
+        issued_at: number
+        expires_at: number
+        signature: string
+    }) {
+        return http.post("v1/private/wallet/binding", payload, JSON_BODY)
+    }
     getMyIBANNumber() {
         return http.get("v1/private/users/my_iban_number")
     }
@@ -61,12 +84,6 @@ class UserServices {
     }
     getUserInvestListMyInvestsActive() {
         return http.get("v1/private/portfolio/my_invest_active", {params: {category_id: 2}})
-    }
-
-    sendWallet(wallet: string) {
-        const form = new FormData();
-        form.append('wallet', wallet);
-        return http.put("v1/private/users/wallet/0", form)
     }
 
     /**

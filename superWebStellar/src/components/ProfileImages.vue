@@ -6,7 +6,7 @@
           <div class="card-image">
             <div class="image-upload">
               <label for="file-input-top">
-                <img id="file_top_img" :src="data_item.file_top_img" class="responsive-img"  style="border-top-left-radius: 15px; border-top-right-radius: 15px" alt="cabecera">
+                <img id="file_top_img" :src="data_item.file_top_img" class="responsive-img"  style="border-top-left-radius: 15px; border-top-right-radius: 15px" :alt="$t('views.Foto de cabecera')">
                 <span class="edit"><i class="material-icons prefix pt-2">edit</i></span>
               </label>
               <input id="file-input-top" type="file" @change="handleFileUploadTop( $event )"/>
@@ -17,7 +17,7 @@
               <div class="col s12 text-center">
                 <div class="image-upload">
                   <label for="file-input">
-                    <img id="file_profile_img" class="z-depth-5 circle circle-profile circle-profile-artist" :src="data_item.file_profile_img" alt="perfil"/>
+                    <img id="file_profile_img" class="z-depth-5 circle circle-profile circle-profile-artist" :src="data_item.file_profile_img" :alt="$t('views.Foto de perfil')"/>
                     <span class="edit_profile"><i class="material-icons prefix pt-2">edit</i></span>
                   </label>
                   <input id="file-input" type="file" @change="handleFileUploadProfile( $event )"/>

@@ -121,7 +121,7 @@ export default class ResetPasswordView extends Vue {
           if (error.response != null && error.response.status === 429) {
             const seconds = retryAfterSeconds(error)
             self.error_message = seconds
-                ? self.$t('views.Demasiados intentos. Inténtalo de nuevo en {seconds} segundos', {seconds: seconds})
+                ? self.$t('views.Demasiados intentos Inténtalo de nuevo en {seconds} segundos', {seconds: seconds})
                 : self.$t('server.Too many attempts, try again later')
             return
           }

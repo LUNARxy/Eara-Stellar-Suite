@@ -13,7 +13,8 @@
 import {Options, Vue} from 'vue-class-component';
 import M from "materialize-css";
 import UserServices from "@/services/UserServices";
-import {chartOptionsDonut, formatNumber} from "@/functions";
+import {chartOptionsDonut} from "@/functions";
+import {formatMoney} from "@/services/money";
 import store from "@/store";
 
 @Options({
@@ -22,8 +23,6 @@ import store from "@/store";
   }
 })
 export default class CardStatisticsDonut extends Vue {
-  VUE_APP_WHITE_LABEL_CURRENCY = '$'
-
   user_id
 
   //grafico donus
@@ -41,8 +40,9 @@ export default class CardStatisticsDonut extends Vue {
           let list_my_invest_values = []
           //let total_num_tokens = 0
           for (const item of list_my_invest) {
-            list_my_invest_names.push(item.name+'<br>'+this.myFormatNumberConPunto(item.value)+this.VUE_APP_WHITE_LABEL_CURRENCY)
-            list_my_invest_values.push(this.myFormatNumberConPunto(item.value))
+            const amount = Number(item.value_display ?? 0)
+            list_my_invest_names.push(item.name+'<br>'+formatMoney(item.value_display, item.currency))
+            list_my_invest_values.push(amount)
             //total_num_tokens += item.value
           }
 
@@ -55,12 +55,6 @@ export default class CardStatisticsDonut extends Vue {
 
           //this.$emit('update:total_num_tokens', total_num_tokens)
         })
-  }
-  myFormatNumberConPunto(val){
-    let aux = formatNumber(val)
-    aux = aux.replaceAll('.','')
-    aux = aux.replaceAll(',','.')
-    return parseFloat(aux)
   }
 }
 

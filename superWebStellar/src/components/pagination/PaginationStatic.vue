@@ -1,7 +1,7 @@
 <template>
   <div>
     <!-- <div class="search">
-      <input type="text" v-model="searchQuery" placeholder="Buscar..." />
+      <input type="text" v-model="searchQuery" :placeholder="$t('views.Buscar')" />
     </div> -->
     <div>
       <slot :items="paginatedItems"></slot>
@@ -20,7 +20,7 @@
         @click="previousPage"
         :disabled="currentPage === 1"
       >
-        Anterior
+        {{ $t('views.Anterior') }}
       </button>
       <span v-for="page in visiblePages" :key="page">
         <template v-if="page === currentPage">
@@ -40,7 +40,7 @@
         @click="nextPage"
         :disabled="currentPage === totalPages"
       >
-        Siguiente
+        {{ $t('views.Siguiente') }}
       </button>
       <button
         class="btn-primary right"

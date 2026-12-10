@@ -5,6 +5,7 @@ import {
   getAddress,
   getNetwork,
   signTransaction,
+  signMessage,
 } from '@stellar/freighter-api'
 import {
   Horizon,
@@ -18,7 +19,20 @@ import {
 } from '@stellar/stellar-sdk'
 import { stellarConfig } from './StellarConfig'
 import { assertWalletNetwork } from './walletNetwork'
-import { buildUserMintArguments, type MintArgument } from './purchaseAuthorization'
+import {
+  buildUserMintArguments,
+  MintAuthorizationError,
+  type MintArgument,
+} from './purchaseAuthorization'
+import {
+  classifySimulationFailure,
+  decimalToMinorUnits,
+  formatMinorUnits,
+  InsufficientPaymentBalanceError,
+  paymentBalanceIssue,
+  quoteSecondsRemaining,
+  StellarSimulationError,
+} from './paymentDiagnostics'
 import store from '@/store'
 import { logger } from '@/services/logger'
 
@@ -28,7 +42,41 @@ import type {
   StellarSignatureResponse,
 } from './StellarTypes'
 
+// ─── Wallet message signing errors ────────────────────────────────────────────
+
+/** The user closed or rejected the signature request in the wallet. */
+export class WalletSignCancelledError extends Error {
+  constructor() {
+    super('Wallet signature request was cancelled')
+    this.name = 'WalletSignCancelledError'
+  }
+}
+
+/** The wallet that signed is not the address the challenge was issued for. */
+export class WalletSignerMismatchError extends Error {
+  constructor() {
+    super('The signing address does not match the connected wallet')
+    this.name = 'WalletSignerMismatchError'
+  }
+}
+
 // ─── Internal helper ──────────────────────────────────────────────────────────
+
+/**
+ * Freighter signs messages per SEP-53 and returns the signature as base64
+ * (older API versions returned the raw bytes as a Buffer). The binding endpoint
+ * expects the base64 value verbatim, so no hex conversion happens here.
+ */
+function signatureToBase64(signed: string | Uint8Array): string {
+  if (typeof signed === 'string') {
+    return signed
+  }
+  let binary = ''
+  for (let i = 0; i < signed.length; i += 1) {
+    binary += String.fromCharCode(signed[i])
+  }
+  return btoa(binary)
+}
 
 /** Build an invokeHostFunction Operation for a Soroban contract call. */
 function makeContractCall(
@@ -68,7 +116,72 @@ function mintArgumentToScVal(argument: MintArgument): xdr.ScVal {
   }
 }
 
+// ─── Simulation diagnostics ───────────────────────────────────────────────────
+
+/**
+ * Strings and symbols inside one diagnostic-event value.
+ *
+ * Only `scvString` and `scvSymbol` are read. A `fn_call` event carries the
+ * call's arguments, and for `user_mint_with_token` one of those is the Ed25519
+ * signature; bytes, addresses and numbers are therefore never rendered, so the
+ * extracted text can be logged and shown without leaking the authorization.
+ */
+function scValStrings(value: xdr.ScVal, depth = 0): string[] {
+  if (!value || depth > 4) {
+    return []
+  }
+  const type = value.switch().name
+  if (type === 'scvString' || type === 'scvSymbol') {
+    const raw = type === 'scvString' ? value.str() : value.sym()
+    return [typeof raw === 'string' ? raw : raw.toString('utf8')]
+  }
+  if (type === 'scvVec') {
+    const items = value.vec() || []
+    const out: string[] = []
+    for (const item of items) {
+      for (const text of scValStrings(item, depth + 1)) {
+        out.push(text)
+      }
+    }
+    return out
+  }
+  return []
+}
+
+/** Every readable string a failed simulation left in its diagnostic events. */
+function simulationEventMessages(simResult: { events?: xdr.DiagnosticEvent[] }): string[] {
+  const events = simResult.events || []
+  const out: string[] = []
+  for (const diagnostic of events) {
+    try {
+      const body = diagnostic.event().body().v0()
+      for (const topic of body.topics()) {
+        for (const text of scValStrings(topic)) {
+          out.push(text)
+        }
+      }
+      for (const text of scValStrings(body.data())) {
+        out.push(text)
+      }
+    } catch (error) {
+      // A malformed event is not a reason to lose the others.
+      logger.debug('stellar.simulation.event.unreadable', error)
+    }
+  }
+  return out
+}
+
 // ─── Service class ────────────────────────────────────────────────────────────
+
+/**
+ * Minimum life the signed authorization must still have when the first
+ * signature is requested. Approving an already-doomed quote costs a fee and
+ * leaves an allowance nobody can spend, so the flow stops before that.
+ */
+const MIN_QUOTE_SECONDS_TO_SIGN = 45
+
+/** Stellar base reserve: 0.5 XLM per entry, 2 entries minimum per account. */
+const BASE_RESERVE_STROOPS = 5_000_000n
 
 class StellarService {
   private horizonServer: Horizon.Server | null = null
@@ -152,7 +265,85 @@ class StellarService {
     logger.debug('wallet.disconnected')
   }
 
+  /**
+   * Sign the canonical wallet-binding challenge with Freighter.
+   *
+   * The wallet signs the `message` returned by the challenge endpoint exactly
+   * as it arrived (SEP-53). The base64 signature is returned untouched so the
+   * backend can verify it against the same message; unsigned or mismatched
+   * responses never reach the network.
+   */
+  async signWalletBindingMessage(message: string, address: string): Promise<string> {
+    if (!message) {
+      throw new Error('The wallet binding challenge is empty')
+    }
+
+    const result = await signMessage(message, { address })
+    if (result.error) {
+      // Freighter code -4 is the user declining the request.
+      if (result.error.code === -4) {
+        throw new WalletSignCancelledError()
+      }
+      throw new Error(result.error.message || 'The wallet rejected the message signature')
+    }
+    if (!result.signedMessage) {
+      throw new WalletSignCancelledError()
+    }
+    if (result.signerAddress !== address) {
+      throw new WalletSignerMismatchError()
+    }
+
+    return signatureToBase64(result.signedMessage)
+  }
+
   // ─── Soroban helpers ──────────────────────────────────────────────────────
+
+  /**
+   * XLM the account can actually spend right now: balance minus the selling
+   * liabilities it already committed, minus the base reserve of the account and
+   * its subentries. A Stellar account cannot spend below its reserve, so the raw
+   * balance would approve purchases the network then rejects.
+   *
+   * Returns `null` when the balance cannot be read: a Horizon hiccup must not
+   * block a purchase that the contract would accept, and the simulation still
+   * enforces the real balance.
+   */
+  async getNativeSpendableBalance(address: string): Promise<bigint | null> {
+    if (!this.horizonServer) {
+      return null
+    }
+    try {
+      const account = await this.horizonServer.loadAccount(address)
+      let balance: string | null = null
+      let sellingLiabilities = '0'
+      for (const line of account.balances) {
+        if (line.asset_type === 'native') {
+          balance = line.balance
+          sellingLiabilities = line.selling_liabilities || '0'
+          break
+        }
+      }
+      const balanceUnits = balance === null ? null : decimalToMinorUnits(balance)
+      const sellingUnits = decimalToMinorUnits(sellingLiabilities)
+      if (balanceUnits === null || sellingUnits === null) {
+        return null
+      }
+      // Base reserve of the account plus every entry it owns, adding the entries
+      // it sponsors and removing the ones a third party sponsors for it — the
+      // same formula the backend uses before it spends a treasury balance.
+      const entries =
+        2n +
+        BigInt(account.subentry_count || 0) +
+        BigInt(account.num_sponsoring || 0) -
+        BigInt(account.num_sponsored || 0)
+      const reserve = (entries > 0n ? entries : 0n) * BASE_RESERVE_STROOPS
+      const spendable = balanceUnits - sellingUnits - reserve
+      return spendable > 0n ? spendable : 0n
+    } catch (error) {
+      logger.warn('stellar.balance.unavailable', error)
+      return null
+    }
+  }
 
   /**
    * Build, simulate (to attach footprint + resource fees), sign via Freighter,
@@ -186,7 +377,23 @@ class StellarService {
     // Simulate to get the resource footprint
     const simResult = await this.rpcServer.simulateTransaction(tx)
     if (StellarRpc.Api.isSimulationError(simResult)) {
-      throw new Error(`Simulation failed (${functionName}): ${simResult.error}`)
+      // The RPC's one-line error cannot be acted on: `Error(WasmVm,
+      // InvalidAction)` covers "quote expired", "invalid nonce" and a dozen
+      // other `panic!`s of the same contract. Keep the entry point, the host
+      // error and the readable diagnostic strings, and let the view say
+      // something true about them.
+      const failure = classifySimulationFailure({
+        functionName,
+        error: simResult.error,
+        messages: simulationEventMessages(simResult),
+      })
+      logger.error('stellar.simulation.failed', {
+        function_name: failure.functionName,
+        host_error: failure.hostError,
+        failure_code: failure.code,
+        details: failure.messages,
+      })
+      throw new StellarSimulationError(failure)
     }
 
     // Assemble = attach the footprint + resource fees from simulation
@@ -245,6 +452,12 @@ class StellarService {
    *            total_payment, quote_id, nonce, expires_at, signature)
    *           on the LunarXY contract
    *
+   * Two preconditions run before the first signature: the signed authorization
+   * must still have `MIN_QUOTE_SECONDS_TO_SIGN` left, and — for a native XLM
+   * payment — the wallet must be able to spend the order's exact total. Both
+   * fail the flow with a specific error instead of an opaque simulation failure
+   * after a fee was already paid.
+   *
    * Every parameter comes from the backend response, including both contract
    * addresses: the invest has its own LunarXY contract, and the payment token
    * is chosen per invest too. Both addresses are part of the signed message,
@@ -257,6 +470,7 @@ class StellarService {
   async mintWithToken(
     sigResponse: StellarSignatureResponse,
     investId: string,
+    options: { nativePayment?: boolean } = {},
   ): Promise<StellarPaymentResult> {
     if (!this.rpcServer || !this.publicKey) {
       throw new Error('Wallet not connected or Stellar service not initialized')
@@ -281,16 +495,52 @@ class StellarService {
     logger.debug('stellar.mint.prepared', {
       invest_id: investId,
       amount: amount.toString(),
+      total_payment: paymentAmount.toString(),
     })
+
+    // ── Preconditions, before any signature ──────────────────────────────────
+    // The authorization is valid until `expires_at` and the whole two-signature
+    // flow (approve, confirmation, mint) runs inside that window. Signing the
+    // approve with seconds to spare burns a fee and leaves an allowance the
+    // expired mint can never spend, so the flow is abandoned here instead.
+    const remaining = quoteSecondsRemaining(sigResponse.expires_at)
+    if (remaining !== null && remaining < MIN_QUOTE_SECONDS_TO_SIGN) {
+      throw new MintAuthorizationError(
+        'expires_at',
+        `Mint authorization expires in ${remaining}s: too soon to pay`,
+      )
+    }
+
+    // The exact total is part of the signed message. When the payment asset is
+    // native XLM it is also the amount the wallet must be able to spend, and
+    // saying so here is the difference between "your balance is low" before
+    // anything is signed and an opaque simulation failure afterwards.
+    if (options.nativePayment) {
+      const spendable = await this.getNativeSpendableBalance(callerAddress)
+      if (spendable !== null) {
+        const issue = paymentBalanceIssue({ total: paymentAmount, spendable })
+        if (issue) {
+          logger.warn('stellar.balance.insufficient', {
+            needed: issue.needed,
+            available: issue.available,
+          })
+          throw new InsufficientPaymentBalanceError(issue.needed, issue.available)
+        }
+      }
+    }
+
+    const paymentAsset = stellarConfig.assetCode || 'XLM'
+    const paymentLabel =
+      formatMinorUnits(paymentAmount) || paymentAmount.toString()
 
     // ── Step 1 — approve ─────────────────────────────────────────────────────
     store.commit('BLOCKCHAIN_OP_PROGRESS', {
       op: 'stellarPayment',
       progress: true,
-      title: 'Pago Crypto',
+      title: 'views.PAGO CRYPTO',
       message: 'blockchainDialog.confirmTransaction',
       step: 1,
-      tokensToTransfer: `${sigResponse.payment_amount} tokens`,
+      tokensToTransfer: `${paymentLabel} ${paymentAsset}`,
     })
 
     // Get current ledger to compute expiration_ledger for the allowance
@@ -315,7 +565,7 @@ class StellarService {
     store.commit('BLOCKCHAIN_OP_PROGRESS', {
       op: 'stellarPayment',
       progress: true,
-      title: 'Pago Crypto',
+      title: 'views.PAGO CRYPTO',
       message: 'blockchainDialog.confirmTransaction',
       step: 2,
       tokensToTransfer: `${sigResponse.amount} tokens`,
@@ -335,7 +585,7 @@ class StellarService {
     store.commit('BLOCKCHAIN_OP_PROGRESS', {
       op: 'stellarPayment',
       progress: false,
-      title: 'Pago Crypto',
+      title: 'views.PAGO CRYPTO',
       message: 'views.Tus tokens aparecerán en la plataforma card_',
       step: 2,
     })

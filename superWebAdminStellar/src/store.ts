@@ -23,16 +23,18 @@ try {
 export default createStore({
   plugins: [createPersistedState({
     key: PERSIST_KEY,
-    // Only the CSRF value survives a reload: it is not a credential, and it is
-    // what lets the first refresh after a reload be accepted. The access token
-    // is memory-only and the refresh token never reaches script (task 8.1).
-    paths: ['csrf_token']
+    // Only the CSRF value and the UI locale survive a reload. The CSRF value
+    // is not a credential, and it is what lets the first refresh after a
+    // reload be accepted. The access token is memory-only and the refresh
+    // token never reaches script (task 8.1).
+    paths: ['csrf_token', 'locale']
   })],
   state: {
     token: '',
     csrf_token: '',
     current_wallet: '',
     expiration: 0,
+    locale: '',
   },
   mutations: {
     AUTH_SUCCESS(state, data) {
@@ -48,11 +50,15 @@ export default createStore({
     ADDRESS_CHANGED(state, data) {
       state.current_wallet = data
     },
+    LOCALE(state, locale) {
+      state.locale = locale
+    },
 
   },
   getters: {
     isLoggedIn: state => !!state.token && state.expiration > Date.UTC(new Date().getUTCFullYear(),new Date().getUTCMonth(), new Date().getUTCDate(), new Date().getUTCHours(), new Date().getUTCMinutes(), new Date().getUTCSeconds(), new Date().getUTCMilliseconds()),
     getCurrentWallet: state => state.current_wallet,
+    getLocale: state => state.locale,
   },
   actions: {
   },

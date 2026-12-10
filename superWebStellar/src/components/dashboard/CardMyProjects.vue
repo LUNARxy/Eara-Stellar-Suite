@@ -33,6 +33,7 @@ import {Options, Vue} from 'vue-class-component';
 import M from "materialize-css";
 import TableMyProjects from "@/components/dashboard/TableMyProjects.vue";
 import {chartOptions, formatDateFromServer, formatNumber, reInitTabs} from "@/functions";
+import {formatMoneyAmount} from "@/services/money";
 
 import UserServices from "@/services/UserServices";
 
@@ -126,11 +127,21 @@ export default class CardMyProjects extends Vue {
               }
             }
 
+            // La moneda del proyecto la manda el backend; sin ella no se puede
+            // elegir la escala (XLM son 7 decimales, el fiat 2).
+            const currency = element.currency || 'EUR'
+
+            // Cada fila muestra el rendimiento de ese periodo, no el acumulado:
+            // por eso se convierte a diferencia antes de formatear. Los importes
+            // llegan como cadena decimal (`profit_value_display`), que es la
+            // unica forma exacta de pasar de unidades minimas a mayores.
             let acumulated = 0
             if (element.list_history_profits != undefined) {
               for (let profit of element.list_history_profits) {
-                profit.profit_value -= acumulated
-                acumulated += profit.profit_value
+                const cumulative = Number(profit.profit_value_display ?? 0)
+                profit.profit_value_delta = cumulative - acumulated
+                acumulated = cumulative
+                profit.profit_value_display = formatMoneyAmount(profit.profit_value_delta, currency)
               }
             }
 
@@ -139,12 +150,13 @@ export default class CardMyProjects extends Vue {
             let list_balance = []
             let chart_last_invest_balance_xaxis = []
             for (let users_invest_buy_and_sold of element.list_balance){
-              list_balance.push(users_invest_buy_and_sold.value.toFixed(2))
+              list_balance.push(Number(users_invest_buy_and_sold.display ?? 0))
               chart_last_invest_balance_xaxis.push(formatDateFromServer(users_invest_buy_and_sold.date_created))
             }
 
             // los totales
             if (list_balance.length > 0) element.total_balance = list_balance[list_balance.length-1]
+            element.total_balance_display = formatMoneyAmount(element.total_balance, currency)
 
             element.percentage_balance = 0
             if (list_balance.length > 1) {
@@ -168,11 +180,12 @@ export default class CardMyProjects extends Vue {
             // ponemos los datos para la grafica de final_values
             let list_final_values = []
             for (let final_values of element.list_final_values){
-              list_final_values.push(final_values.value.toFixed(2))
+              list_final_values.push(Number(final_values.display ?? 0))
             }
 
             // los totales
             if (list_final_values.length > 0) element.total_final_values = list_final_values[list_final_values.length-1]
+            element.total_final_values_display = formatMoneyAmount(element.total_final_values, currency)
 
             element.percentage_final_values = 0
             if (list_final_values.length > 1) {
@@ -195,14 +208,15 @@ export default class CardMyProjects extends Vue {
             for (let profit of element.list_profits_to_chart) {
               if (element.id == profit.invest_id) {
                 if (profit.profit_value != undefined) {
-                  list_profit.push(profit.profit_value?.toFixed(2))
+                  list_profit.push(profit.profit_value_delta ?? 0)
                 } else {
-                  list_profit.push(profit.value?.toFixed(2))
+                  list_profit.push(Number(profit.display ?? 0))
                 }
                 chart_last_invest_profits_xaxis.push(formatDateFromServer(profit.date_created))
               }
             }
             element.total_profits = list_profit[list_profit.length - 1]
+            element.total_profits_display = formatMoneyAmount(element.total_profits, currency)
             element.percentage_profit = 0
             if (list_profit.length > 1) {
               let percentage_profit = 0;

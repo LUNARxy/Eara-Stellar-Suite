@@ -313,7 +313,7 @@ export default class ProfilePersonalData extends Vue {
     let date_in = JQuery('#' + value).val()
     if (date_in != undefined && date_in != "") {
       if (!isValidDate(date_in)) {
-        showAlertError("El formato de la fecha no es correcto", this)
+        showAlertError(this.$t('views.El formato de la fecha no es correcto'), this)
       }
     }
   }

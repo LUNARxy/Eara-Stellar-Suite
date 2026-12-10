@@ -22,7 +22,9 @@ import { normalizeApiError } from "./apiError";
 const access_token_refresh = 'v1/public/login/access_token_refresh'
 const logout_endpoint = 'v1/public/login/logout'
 
-export const PUBLIC_URL = process.env.VUE_APP_WHITE_LABEL_URL
+// Origin for `upload_files/...`; the rule lives in `services/assets.ts` so it is
+// unit-tested and there is exactly one place that decides it.
+export { PUBLIC_URL } from "./assets";
 const baseURL= process.env.VUE_APP_BASEURL;
 export const WHITE_LABEL_ACCESS_KEY = 'earastellar';
 const headers = {
@@ -36,6 +38,15 @@ const headers = {
 const session_endpoints = [access_token_refresh, logout_endpoint]
 const mutating_methods = ['post', 'put', 'patch', 'delete']
 const csrf_cookie_name = 'eara_csrf'
+
+// A wrong wallet signature is a content error, not an expired session. This
+// endpoint is the only one whose 401 must not refresh and replay: a replay
+// would answer 401 again and the interceptor would log the user out.
+const signature_endpoints = ['v1/private/wallet/binding']
+
+export function isSignatureEndpoint(url?: string): boolean {
+    return !!url && signature_endpoints.indexOf(url.replace(/^\/+/, '')) !== -1
+}
 
 // Private flags carried on the request config. `mergeConfig` copies unknown
 // keys, so they survive the replay in the response interceptor.
@@ -183,6 +194,11 @@ http.interceptors.response.use(
             return Promise.reject(normalizeApiError(err))
         }
         if (status !== 401) {
+            return Promise.reject(normalizeApiError(err))
+        }
+        // A rejected signature is not a stale token: reject it as-is so the
+        // caller can show "invalid signature" instead of a logout.
+        if (isSignatureEndpoint(original.url)) {
             return Promise.reject(normalizeApiError(err))
         }
         // A fresh access token was still refused: the session itself is over.

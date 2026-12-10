@@ -18,6 +18,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 
+import { formatMoney } from '../src/services/money'
 import { compile } from '@vue/compiler-dom'
 import { parse } from '@vue/compiler-sfc'
 import * as Vue from 'vue'
@@ -82,6 +83,8 @@ const HOSTILE_INVESTOR = {
   name: '<script>alert(2)</script>',
   surname: "O'Brien \"Jr\", Ltd",
   value: 12.5,
+  value_display: '12.50',
+  currency: 'EUR',
   bic: '<svg onload=alert(3)>',
   iban: 'ES00 0000, "cuenta"',
 }
@@ -128,6 +131,7 @@ describe('investor data is rendered as text', () => {
         is_completed: false,
         list_investors: [HOSTILE_INVESTOR],
         myFormatNumber: (value: unknown) => String(value),
+        moneyDisplay: formatMoney,
         formatDate: (value: unknown) => String(value),
       },
       ['Menu', 'router-link']
@@ -202,8 +206,9 @@ describe('admin markup safety guard', () => {
     }
   })
 
-  it('wallet and personal-data fields are bound with v-model, not markup', () => {
-    assert.match(readSource('src/components/ProfileWallet.vue'), /v-model="data_item\.wallet_address"/)
+  it('wallet and personal-data fields are bound with Vue bindings, not markup', () => {
+    // The wallet is read-only: it can only change through a signed challenge.
+    assert.match(readSource('src/components/ProfileWallet.vue'), /:value="wallet_address"/)
     const personalData = readSource('src/components/ProfilePersonalData.vue')
     assert.match(personalData, /v-model="data_item\.name"/)
     assert.match(personalData, /v-model="data_item\.dni"/)

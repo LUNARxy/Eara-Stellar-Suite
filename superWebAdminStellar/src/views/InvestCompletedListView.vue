@@ -37,7 +37,7 @@
                   <td>{{ item.name }}</td>
                   <td>{{ item.name }}</td>
                   <td>{{ myFormatNumber(item.num_tokens) }}</td>
-                  <td>{{ myFormatNumber(item.value) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                  <td>{{ moneyDisplay(item.value_display, item.currency) }}</td>
                   <td>{{ $t('views.white_label_name') }}_{{ $t('views.CIERRE') }}_{{invest_id}}</td>
                   <td>{{ item.bic }}</td>
                   <td>{{ item.iban }}</td>
@@ -67,6 +67,7 @@ import {
   showAlert,
   showAlertError, showAlertLoading
 } from "@/functions";
+import {formatMoney} from "@/services/money";
 import InvestServices from "@/services/InvestServices";
 
 @Options({
@@ -75,8 +76,6 @@ import InvestServices from "@/services/InvestServices";
   },
 })
 export default class InvestCompletedListView extends Vue {
-  VUE_APP_WHITE_LABEL_CURRENCY = '$'
-
   page_loaded = false
 
   list_investors = []
@@ -149,7 +148,7 @@ export default class InvestCompletedListView extends Vue {
         // CSV mantiene exactamente las mismas columnas que ve el operador.
         item.name,
         this.myFormatNumber(item.num_tokens),
-        this.myFormatNumber(item.value)+this.VUE_APP_WHITE_LABEL_CURRENCY,
+        this.moneyDisplay(item.value_display, item.currency),
         this.$t('views.white_label_name')+'_'+this.$t('views.CIERRE')+'_'+this.invest_id,
         item.bic,
         item.iban,
@@ -163,6 +162,10 @@ export default class InvestCompletedListView extends Vue {
   }
   myFormatNumber(val){
     return formatNumber(val)
+  }
+
+  moneyDisplay(display, currency){
+    return formatMoney(display, currency)
   }
 }
 

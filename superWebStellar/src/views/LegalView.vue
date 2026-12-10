@@ -13,7 +13,7 @@
     </div>
     <div class="col s12">
       <div class="card">
-        <div class="card-content padding-5" v-html="$t('page.legal')">
+        <div class="card-content padding-5" v-html="$t('views.legal')">
         </div>
       </div>
     </div>

@@ -3,7 +3,7 @@
   <Header/>
 
   <h4 v-if="is_dev_env" CLASS="text-center red-text margin-0">
-    ESTO ES UN ENTORNO DE PRUEBAS
+    {{ $t('views.ESTO ES UN ENTORNO DE PRUEBAS') }}
   </h4>
 
 
@@ -36,22 +36,22 @@
                     <li :class="{'green-text': passwordComplexity.length, 'red-text': !passwordComplexity.length}">
                       <i class="material-icons tiny left" v-if="passwordComplexity.length">check</i>
                       <i class="material-icons tiny left" v-else>close</i>
-                      {{ $t('Mínimo 8 caracteres') }}
+                      {{ $t('views.Mínimo 8 caracteres') }}
                     </li>
                     <li :class="{'green-text': passwordComplexity.uppercase, 'red-text': !passwordComplexity.uppercase}">
                       <i class="material-icons tiny left" v-if="passwordComplexity.uppercase">check</i>
                       <i class="material-icons tiny left" v-else>close</i>
-                      {{ $t('Al menos una mayúscula') }}
+                      {{ $t('views.Al menos una mayúscula') }}
                     </li>
                     <li :class="{'green-text': passwordComplexity.lowercase, 'red-text': !passwordComplexity.lowercase}">
                       <i class="material-icons tiny left" v-if="passwordComplexity.lowercase">check</i>
                       <i class="material-icons tiny left" v-else>close</i>
-                      {{ $t('Al menos una minúscula') }}
+                      {{ $t('views.Al menos una minúscula') }}
                     </li>
                     <li :class="{'green-text': passwordComplexity.special, 'red-text': !passwordComplexity.special}">
                       <i class="material-icons tiny left" v-if="passwordComplexity.special">check</i>
                       <i class="material-icons tiny left" v-else>close</i>
-                      {{ $t('Al menos un carácter especial') }}
+                      {{ $t('views.Al menos un carácter especial') }}
                     </li>
                   </ul>
                 </small>

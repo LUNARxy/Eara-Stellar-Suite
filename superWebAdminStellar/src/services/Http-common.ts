@@ -22,7 +22,32 @@ import { normalizeApiError } from "./apiError";
 const access_token_refresh = 'v1/public/login/access_token_refresh'
 const logout_endpoint = 'v1/public/login/logout'
 
-export const PUBLIC_URL = process.env.VUE_APP_WHITE_LABEL_URL;
+/*
+ * Base for uploaded files (`upload_files/...`). The backend stores them under
+ * its own origin and returns a *relative* path, so the client supplies the
+ * origin. This used `VUE_APP_WHITE_LABEL_URL`, which is the white-label site,
+ * not the storage origin: in development that is the remote
+ * `public.desa.lunarxy.com`, so an image uploaded to the local API resolved to
+ * a host that never had it (`NS_ERROR_DOM_NETWORK_ERR`).
+ *
+ * First non-empty value wins:
+ *   VUE_APP_ASSETS_URL        static/CDN origin, or `/` when uploads share the SPA origin
+ *   VUE_APP_BASEURL           the API origin, where the backend writes them
+ *   VUE_APP_WHITE_LABEL_URL   legacy fallback
+ *
+ * Every call site concatenates `PUBLIC_URL + <relative API path>`, so the value
+ * keeps a single trailing slash.
+ */
+function uploadBaseUrl(): string {
+    const base =
+        process.env.VUE_APP_ASSETS_URL ||
+        process.env.VUE_APP_BASEURL ||
+        process.env.VUE_APP_WHITE_LABEL_URL ||
+        '/'
+    return base.endsWith('/') ? base : base + '/'
+}
+
+export const PUBLIC_URL = uploadBaseUrl();
 const baseURL= process.env.VUE_APP_BASEURL;
 const headers = {
     "Content-type": "application/json"

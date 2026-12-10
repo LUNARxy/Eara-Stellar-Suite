@@ -36,13 +36,13 @@
               </div>
               <div class="col s12 m2 text-right">{{item.num_tokens_mine}}</div>
               <div class="col s12 m2 text-right">
-                {{myFormatNumber(item.total_balance)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}<br>
+                {{ item.total_balance_display }}<br>
               </div>
               <div class="col s12 m2 text-right">
-                {{myFormatNumber(item.total_profits)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}<br>
+                {{ item.total_profits_display }}<br>
               </div>
               <div class="col s12 m2 text-right">
-                {{myFormatNumber(item.total_final_values)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}<br>
+                {{ item.total_final_values_display }}<br>
               </div>
             </div>
 
@@ -64,13 +64,13 @@
                 <div class="col s12 padding-0 margin-0">{{ $t('views.N tokens') }}: {{item.num_tokens_mine}}</div>
                 <div class="col s12 padding-0 margin-0">
                   <span>{{ $t('views.Balance invertido') }}</span>
-                  : {{myFormatNumber(item.total_balance)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}
+                  : {{ item.total_balance_display }}
                 </div>
-                <div class="col s12 padding-0 margin-0">{{ $t('views.Rendimiento acumulado') }}: {{myFormatNumber(item.total_profits)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}
+                <div class="col s12 padding-0 margin-0">{{ $t('views.Rendimiento acumulado') }}: {{ item.total_profits_display }}
                 </div>
                 <div class="col s12 padding-0 margin-0">
                   <span>{{ $t('views.Valor inversión') }}</span>
-                  : {{myFormatNumber(item.total_final_values)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}
+                  : {{ item.total_final_values_display }}
                 </div>
               </div>
             </div>
@@ -82,7 +82,7 @@
                 <div class="col s12 ">
                   <div class="card bg-grey padding-3 text-center">
                     <h6 class="text-center">{{ $t('views.Proyecto finalizado') }}</h6>
-                    <p>{{ $t('views.El proyecto se ha completado y se ha efectuado una devolución a su favor de la inversión inicial por una cantidad_', {value: myFormatNumber(item.refund_value), currency: VUE_APP_WHITE_LABEL_CURRENCY}) }}</p>
+                    <p>{{ $t('views.El proyecto se ha completado y se ha efectuado una devolución a su favor de la inversión inicial por una cantidad_', {value: moneyDisplay(item.refund_value_display, item.currency), currency: ''}) }}</p>
                   </div>
                 </div>
               </div>
@@ -93,7 +93,7 @@
                   <div class="card bg-grey card-apex-padding-10" style="box-shadow: initial;">
                     <div class="card-content">
                       <h6 class="text-grey mb-1">{{ $t('views.Balance') }}</h6>
-                      <span class="bold mt-0 mb-0 mr-3" style="font-size: 2rem;">{{myFormatNumber(item.total_balance)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}</span>
+                      <span class="bold mt-0 mb-0 mr-3" style="font-size: 2rem;">{{ item.total_balance_display }}</span>
                     </div><br>
                     <apexchart type="area" :options="item.chart_last_invest_balance_config" :series="item.chart_last_invest_balance" height="250"></apexchart>
                   </div>
@@ -103,7 +103,7 @@
                   <div class="card bg-grey card-apex-padding-10" style="box-shadow: initial;">
                     <div class="card-content">
                       <h6 class="text-grey mb-1">{{ $t('views.Rendimiento') }}</h6>
-                      <span class="bold mt-0 mb-0 mr-3" style="font-size: 2rem;">{{myFormatNumber(item.total_profits)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}</span>
+                      <span class="bold mt-0 mb-0 mr-3" style="font-size: 2rem;">{{ item.total_profits_display }}</span>
                     </div><br>
                     <apexchart type="area"  :options="item.chart_last_invest_profit_config" :series="item.chart_last_invest_profits"></apexchart>
                   </div>
@@ -136,7 +136,7 @@
                         <td v-if="my_invest.profit_id != null">Reinversión</td>
                         <td>{{ formatDate(my_invest.date_created) }}</td>
                         <td>{{ myFormatNumber(my_invest.num_tokens) }}</td>
-                        <td>{{ myFormatNumber(my_invest.price_token, 9) }}</td>
+                        <td>{{ moneyDisplay(my_invest.price_token_display, my_invest.currency) }}</td>
                         <td>{{ myFormatNumber(my_invest.value) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
                       </tr>
                       </tbody>
@@ -163,9 +163,9 @@
                       <tbody>
                       <tr v-for="buy in item.list_invest_buy_market" :key="buy.phase">
                         <td>{{ formatDate(buy.date_created) }}</td>
-                        <td>{{ myFormatNumber(buy.price_token, 9) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                        <td>{{ moneyDisplay(buy.price_token_display, buy.currency) }}</td>
                         <td>{{ myFormatNumber(buy.num_tokens) }}</td>
-                        <td>{{ myFormatNumber(buy.num_tokens * buy.price_token)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                        <td>{{ moneyDisplay(buy.value_display, buy.currency) }}</td>
                       </tr>
                       </tbody>
                     </table>
@@ -190,9 +190,9 @@
                       <tbody>
                       <tr v-for="sale in item.list_invest_sold" :key="sale.phase">
                         <td>{{ formatDate(sale.date_created) }}</td>
-                        <td>{{ myFormatNumber(sale.price_token, 9) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                        <td>{{ moneyDisplay(sale.price_token_display, sale.currency) }}</td>
                         <td>{{ myFormatNumber(sale.num_tokens) }}</td>
-                        <td>{{ myFormatNumber((sale.num_tokens * sale.price_token))}}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                        <td>{{ moneyDisplay(sale.value_display, sale.currency) }}</td>
                       </tr>
                       </tbody>
                     </table>
@@ -220,7 +220,7 @@
                         <tr v-for="refund in item.list_user_invest_refund_platform" :key="refund.id">
                           <td>{{ formatDate(refund.date_created) }}</td>
                           <td>{{ $t('views.white_label_name')}}_{{refund.id}}</td>
-                          <td>{{ myFormatNumber(refund.value) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                          <td>{{ moneyDisplay(refund.value_display, refund.currency) }}</td>
                         </tr>
                         </tbody>
                       </table>
@@ -246,7 +246,7 @@
                           <td>{{ formatDate(profit.date_created) }}</td>
                           <td v-if="profit.type !== USERS_INVEST_TYPE_SOLD">{{ $t('views.Reparto') }}</td>
                           <td v-if="profit.type === USERS_INVEST_TYPE_SOLD">{{ $t('views.Venta') }}</td>
-                          <td>{{ myFormatNumber(profit.profit_value) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                          <td>{{ moneyDisplay(profit.profit_value_display, item.currency) }}</td>
                         </tr>
                         </tbody>
                       </table>
@@ -316,6 +316,7 @@
 
 import {Options, Vue} from 'vue-class-component';
 import {formatDateFromServer, formatNumber} from "@/functions";
+import {formatMoney} from "@/services/money";
 import {PUBLIC_URL} from "@/services/Http-common";
 import {
   INVEST_STATUS_FINANCING_PHASE,
@@ -385,6 +386,10 @@ export default class TableMyProjects extends Vue {
 
   myFormatNumber(val, decimals = 2){
     return formatNumber(val, decimals)
+  }
+
+  moneyDisplay(display, currency){
+    return formatMoney(display, currency)
   }
 
 }

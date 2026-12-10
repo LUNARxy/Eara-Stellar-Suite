@@ -193,6 +193,8 @@
     "Marcar si el proyecto está pendiente de lanzamiento": "Mark if the project is pending launch",
     "Marcar si el proyecto está completado": "Mark if the project is completed",
     "Dirección de la wallet": "Wallet address",
+    "Wallet vinculada": "Linked wallet",
+    "Esta cuenta no tiene una wallet vinculada": "This account has no linked wallet",
     "Porcentaje a retirar mensualmente sobre los beneficios generados": "Percentage to withdraw monthly from generated profits",
     "Disposición": "Drawdown",
     "Cantidad disponible": "Available amount",
@@ -447,6 +449,7 @@
     "Guarda esta clave p\u00fablica: hay que registrarla en el contrato desde la consola de gobernanza": "Keep this public key: register it on the contract from the governance console",
     "Clave p\u00fablica del firmante": "Signer public key",
     "Ir a la gobernanza": "Go to governance",
+    "Ver en el explorador de Stellar": "View in Stellar explorer",
     "Los tokens se acumulan en la tesorería del proyecto": "Tokens accumulate in the project treasury",
     "La tesorería no tiene XLM suficiente para pagar las comisiones": "The treasury does not hold enough XLM to pay the fees",
     "Hay que enviarle XLM antes de hacer aportaciones": "Send it XLM before making contributions",
@@ -757,6 +760,18 @@
     "Estas seguro de rechazar la compra de los tokens El equipo de_": "The Eara team must have processed the transfer operation in the bank account. If so, and the transfer was not found, you can reject the token purchase. This action is irreversible.",
     "Estas seguro de confirmar la compra de los tokens El equipo de_": "The Eara team must have processed the transfer operation in the bank account. If so, and the transfer was found, you can accept the token purchase. This action is irreversible.",
     "Tu wallet ya está verificada como emisor de confianza": "Your wallet is already verified as a trusted issuer",
-    "Comprobando conexión de wallet...": "Checking wallet connection..."
+    "Comprobando conexión de wallet...": "Checking wallet connection...",
+    "Otros datos del proyecto": "Other project data",
+    "Financiación total": "Total funding",
+    "Agotado": "Sold out",
+    "Ya estás apuntado a la whitelist": "You are already on the whitelist",
+    "Cambiar importe": "Change amount",
+    "Fecha de inicio de la financiación": "Funding start date",
+    "Retirada de inversión en proyecto": "Investment withdrawal from project",
+    "Cargo que ocupa": "Position",
+    "Documentos de la persona jurídica": "Legal entity documents",
+    "PasaporteOutsideUE": "Non-EU Passport",
+    "PasaporteOutsideUE Cara A": "Non-EU Passport front side",
+    "Rellene todos los campos": "Please fill in all the fields"
   }
 }

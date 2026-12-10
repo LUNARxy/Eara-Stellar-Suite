@@ -185,13 +185,6 @@ class UserServices {
         form.append('new_password', pass_new);
         return http.put("v1/private/users/update_password", form, {params: {user_id: user_id}})
     }
-    sendWallet(wallet:string, user_id) {
-        const form = new FormData();
-        form.append('wallet', wallet);
-        return http.put(apiPath("v1/private/users/wallet", idSegment(user_id, "user_id")), form)
-    }
-
-
     updateUser(data, user_id, is_kyc = false){
         const form = new FormData();
         if (!is_kyc){

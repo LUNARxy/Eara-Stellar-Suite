@@ -47,6 +47,7 @@ function buildCsp(env) {
 
   const imgSrc = ["'self'", 'data:', 'blob:']
   for (const origin of [
+    originOf(source.VUE_APP_ASSETS_URL || ''),
     originOf(source.VUE_APP_BASEURL || ''),
     originOf(source.VUE_APP_WHITE_LABEL_URL || '')
   ]) {

@@ -76,7 +76,7 @@
 
               <div class="text-center">
                 <h5>{{ $t('views.Compra de tokens del proyecto') }}</h5>
-                <p>{{ $t('views.Número de tokens a comprar') }} ({{ $t('views.mínimo') }} {{myFormatNumber(data_item.num_tokens_min_to_buy)}} y {{ $t('views.máximo') }} {{myFormatNumber(data_item.num_tokens_max_to_buy)}}):</p>
+                <p>{{ $t('views.Número de tokens a comprar') }} ({{ $t('views.Entre {min} y {max}', { min: myFormatNumber(data_item.num_tokens_min_to_buy), max: myFormatNumber(data_item.num_tokens_max_to_buy) }) }}):</p>
                 <div class="col s12">
                   <button type="button" class="btn-secondary mr-2" @click="changePrice(-1)">
                     <span type="button" style="padding: 8px 14px;">
@@ -133,19 +133,21 @@
               <div id="tab_buy_crypto" style="display: none">
                 <!-- Stellar payment UI -->
                 <div>
-                  <h6 class="col s12 bold mb-4 mt-3">{{ $t('views.Importe total') }}: {{myFormatNumber(invest_price_crypto)}} {{token_selected}}</h6>
                   <p class="mb-5">{{ $t('views.Para realizar la compra de tokens a través de Stellar deberás conectar tu wallet Freighter y confirmar la transacción') }}</p>
+                  <p class="mb-5 small">{{ $t('views.El importe en {token} se calcula al crear la orden con el precio de mercado del momento', { token: token_selected }) }}</p>
                 </div>
 
-                <button v-if="!is_contract_signed" :disabled="loading" @click="buyTokensAlert('crypto')" class="btn-primary mt-3">{{ $t('views.Realizar pago') }}</button>
+                <button :disabled="loading || data_item.contract_address == null" @click="buyTokensAlert('crypto')" class="btn-primary mt-3">{{ $t('views.Realizar pago') }}</button>
+                <p v-if="data_item.contract_address == null" class="mt-3">{{ $t('views.El proyecto todavía no tiene un contrato desplegado en Stellar, así que el pago crypto no está disponible') }}</p>
               </div>
             </div>
           </div>
         </div>
 
         <div v-if="purchase_state !== 'idle'" class="card" style="padding: 16px;">
-          <h6 class="bold">Estado de la compra: {{ purchase_state }}</h6>
+          <h6 class="bold">{{ $t('views.Estado de la compra') }}: {{ purchase_state_label }}</h6>
           <p v-if="purchase_message">{{ purchase_message }}</p>
+          <p v-if="purchase_total" class="small">{{ $t('views.Importe a pagar') }}: <strong>{{ purchase_total }}</strong></p>
           <p v-if="purchase_order_id" class="small" style="word-break: break-all;">order_id: {{ purchase_order_id }}</p>
           <p v-if="purchase_tx_hash" class="small" style="word-break: break-all;">tx_hash: {{ purchase_tx_hash }}</p>
         </div>
@@ -192,12 +194,42 @@ import {
   networkNameFromPassphrase,
 } from "@/services/stellar/purchaseAuthorization";
 import {
+  formatMinorUnits,
+  InsufficientPaymentBalanceError,
+  StellarSimulationError,
+  type SimulationFailure,
+} from "@/services/stellar/paymentDiagnostics";
+import {
   completePurchase,
   PurchaseFailedError,
   PurchaseTimeoutError,
 } from "@/services/purchaseConfirmation";
+import {
+  defaultTokenAmount,
+  validateTicket,
+  type PurchaseIssue,
+} from "@/services/purchaseForm";
 import type { StellarSignatureResponse } from "@/services/stellar/StellarTypes";
 import JQuery from "jquery";
+
+/**
+ * A wallet extension can stop answering — no extension installed, Freighter
+ * locked, or the approval popup never shown. Waiting on it forever leaves the
+ * buy button disabled with no message, which is exactly the "nothing happens"
+ * the flow must never produce again. Bound the connection attempt instead.
+ */
+const WALLET_TIMEOUT_MS = 20000
+const WALLET_TIMEOUT_CODE = 'wallet-connect-timeout'
+
+function withTimeout<T>(work: Promise<T>, ms: number, code: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(code)), ms)
+    work.then(
+        (value) => { window.clearTimeout(timer); resolve(value) },
+        (error) => { window.clearTimeout(timer); reject(error) },
+    )
+  })
+}
 
 
 @Options({
@@ -224,6 +256,8 @@ export default class PaymentView extends Vue {
   purchase_message = ''
   purchase_tx_hash = ''
   purchase_order_id = ''
+  /** Exact amount the order charges, in payment-token units (`"887.2405900 XLM"`). */
+  purchase_total = ''
 
   // eslint-disable-next-line
   data_item: any = {}
@@ -231,11 +265,12 @@ export default class PaymentView extends Vue {
   data_form = {"invest_id":0, "num_tokens":0, "payment_method": "", "signature_documents_id": 0}
   loading = false
   invest_price = 0
-  invest_price_crypto = 0
   remaining_tokens = 0
-  is_contract_signed = true
+  // No stored signature gates a purchase any more: the crypto flow is
+  // authorized by the order the backend signs. The flag that used to come from
+  // the never-registered `getSignatureData` getter stays false.
+  is_contract_signed = false
   signature_documents_id = 0
-  signature_tokens = 0
 
   balance = 0
 
@@ -254,12 +289,6 @@ export default class PaymentView extends Vue {
 
   mounted(){
     checkKYCValid(this)
-
-    this.is_contract_signed = store.getters.getSignatureData?.status == 'completed'
-    this.signature_documents_id = store.getters.getSignatureData?.id
-    if (store.getters.getSignatureData?.num_tokens) {
-      this.signature_tokens = store.getters.getSignatureData?.num_tokens
-    }
   }
 
   getData(){
@@ -294,11 +323,20 @@ export default class PaymentView extends Vue {
               })
             } else {
 
-              //se pone por defecto el ticket mínimo
-              this.data_form.num_tokens = this.signature_tokens
-              if (this.data_item.num_tokens_max_to_buy == null || this.data_item.num_tokens_max_to_buy > this.data_item.remaining_tokens) {
-                this.data_item.num_tokens_max_to_buy = this.data_item.remaining_tokens
+              if (this.data_item.num_tokens_max_to_buy == null || this.data_item.num_tokens_max_to_buy > this.remaining_tokens) {
+                this.data_item.num_tokens_max_to_buy = this.remaining_tokens
               }
+
+              // The form opens at the minimum ticket of the phase. The old
+              // default read `num_tokens` from a signed document that the
+              // crypto flow does not create, so it was always 0 and every
+              // click was rejected before anything happened.
+              this.data_form.num_tokens = defaultTokenAmount({
+                minimum: this.data_item.num_tokens_min_to_buy,
+                maximum: this.data_item.num_tokens_max_to_buy,
+                available: this.remaining_tokens,
+              })
+              this.calculatePrice()
 
               this.data_item.file = PUBLIC_URL + this.data_item.file
               this.data_item.file_top = PUBLIC_URL+this.data_item.file_top
@@ -335,6 +373,13 @@ export default class PaymentView extends Vue {
             self.$router.push('/project/' + self.$route.params.slug.toString())
           }
         })
+        .catch(error => {
+          // Without this, a failed load left `loading` true forever and the buy
+          // button stayed disabled: the click did nothing and said nothing.
+          this.loading = false
+          logger.error('payment.invest.load.failed', error)
+          showAlertError(error, this)
+        })
 
 
     UserServices.getUserWalletBalance()
@@ -345,7 +390,6 @@ export default class PaymentView extends Vue {
     // For Stellar, use the configured asset (XLM by default or custom token)
     this.token_data = []
     this.token_selected = stellarConfig.assetCode || "XLM"
-    this.changeSelectedCrypto()
 
 
     let tab = document.getElementById("tab_buy_crypto")
@@ -408,8 +452,6 @@ export default class PaymentView extends Vue {
     }
 
     this.invest_price = this.data_item.price_token * val
-
-    this.changeSelectedCrypto()
   }
   calculatePrice(){
     let val = parseInt(this.data_form.num_tokens?.toString())
@@ -434,10 +476,103 @@ export default class PaymentView extends Vue {
     }
 
     this.invest_price = this.data_item.price_token * val
-
-    this.changeSelectedCrypto()
   }
 
+  /** Locale key describing the current purchase state for the status card. */
+  get purchase_state_label(): string {
+    switch (this.purchase_state) {
+      case 'pending':
+        return this.$t('views.Compra pendiente')
+      case 'confirmed':
+        return this.$t('views.Compra confirmada')
+      case 'failed':
+        return this.$t('views.Compra fallida')
+      default:
+        return ''
+    }
+  }
+
+  /**
+   * Requirement the purchase is missing, or `null` when it can be submitted.
+   *
+   * Every rejection is a code plus the limit that produced it: the click must
+   * always end in either a request or a message that names the missing piece.
+   */
+  purchaseIssue(): PurchaseIssue | null {
+    if (!this.data_item || this.data_item.id === undefined) {
+      return { code: 'invest-not-loaded' }
+    }
+    if (!this.data_item.contract_address) {
+      return { code: 'invest-not-deployed' }
+    }
+    return validateTicket(this.data_form.num_tokens, {
+      minimum: this.data_item.num_tokens_min_to_buy,
+      maximum: this.data_item.num_tokens_max_to_buy,
+      available: this.remaining_tokens,
+    })
+  }
+
+  /** Explain in the active locale which requirement is missing. */
+  reportPurchaseIssue(issue: PurchaseIssue): void {
+    // Code only: amounts and wallets stay out of the console.
+    logger.debug('payment.precondition.failed', { reason: issue.code })
+
+    let message = ''
+    switch (issue.code) {
+      case 'invest-not-loaded':
+        message = this.$t('views.Los datos del proyecto todavía no se han cargado')
+        break
+      case 'invest-not-deployed':
+        message = this.$t('views.El proyecto todavía no tiene un contrato desplegado en Stellar, así que el pago crypto no está disponible')
+        break
+      case 'amount-missing':
+        message = this.$t('views.Indica cuantos tokens quieres comprar')
+        break
+      case 'amount-not-integer':
+        message = this.$t('views.El numero de tokens debe ser un numero entero')
+        break
+      case 'amount-below-minimum':
+        message = this.$t('views.El numero de tokens es inferior al ticket minimo de {minimum}', { minimum: issue.minimum })
+        break
+      case 'amount-above-maximum':
+        message = this.$t('views.El numero de tokens supera el maximo permitido de {maximum}', { maximum: issue.maximum })
+        break
+      case 'amount-above-available':
+        message = this.$t('views.Solo quedan {available} tokens disponibles en esta fase', { available: issue.available })
+        break
+    }
+    showAlert(this.$t('views.Compra de tokens'), message, false)
+  }
+
+  /**
+   * Locale key describing why the contract refused the call.
+   *
+   * A Soroban `panic!` reaches the client as `Error(WasmVm, InvalidAction)` with
+   * no message, so `contract-rejected` cannot name the exact guard: the sentence
+   * names the two causes that account for it in practice (an expired 5-minute
+   * authorization, or an operation that is no longer available) and says what to
+   * do. The raw host error is offered as the parameter for the unknown case.
+   */
+  simulationFailureMessage(failure: SimulationFailure): string {
+    switch (failure.code) {
+      case 'authorization-signature':
+        return 'views.La firma de la autorización de compra no es válida para esta transacción Vuelve a iniciar la compra'
+      case 'contract-rejected':
+        return 'views.El contrato rechazó la compra La autorización pudo caducar o la operación ya no está disponible Vuelve a iniciar la compra'
+      case 'insufficient-funds':
+        return 'views.Tu wallet no tiene saldo suficiente o la autorización de cobro ya no está disponible para esta compra'
+      case 'ledger-state':
+        return 'views.La red todavía no tiene los datos necesarios para esta compra Inténtalo de nuevo en unos minutos'
+      default:
+        return 'views.La operación fue rechazada al simular la transacción en la red Detalle {detail}'
+    }
+  }
+
+  /** Diagnostic text for the message. Strings only: no signature ever gets here. */
+  simulationFailureParams(failure: SimulationFailure): Record<string, string> {
+    const detail = [failure.hostError].concat(failure.messages).join(' · ')
+    return { detail: detail.slice(0, 300) }
+  }
 
   buyTokensAlert(type_buy){
 
@@ -451,21 +586,15 @@ export default class PaymentView extends Vue {
 
     this.data_form.payment_method = type_buy
 
-    if (isNaN(this.data_form.num_tokens) || this.data_form.num_tokens == 0
-        || this.data_form.num_tokens > this.data_item.remaining_tokens){
-      showAlert("","El número de tokens no es correcto")
-      return
-    } else if (this.data_item.num_tokens_min_to_buy == this.data_item.remaining_tokens && this.data_form.num_tokens < this.data_item.remaining_tokens) {
-      showAlert("", "El número de tokens no es correcto, el ticket mínimo es: " + this.data_item.remaining_tokens)
+    const issue = this.purchaseIssue()
+    if (issue) {
+      this.reportPurchaseIssue(issue)
       return
     }
 
-    if (this.data_form.payment_method === "virtual") {
-      const price = parseFloat(this.invest_price.toString().replace(/\./g, '').replace(',', '.'))
-      if (price > this.balance) {
-        showAlert(this.$t('views.Compra de tokens'), this.$t('views.No tienes suficiente saldo para comprar los tokens'), false)
-        return
-      }
+    if (this.data_form.payment_method === "virtual" && this.invest_price > this.balance) {
+      showAlert(this.$t('views.Compra de tokens'), this.$t('views.No tienes suficiente saldo para comprar los tokens'), false)
+      return
     }
 
     showAlert(this.$t('views.Compra de tokens'), this.$t('views.Estas seguro de que quieres comprar_', { num_tokens: self.data_form.num_tokens, total_value: self.invest_price, currency: this.VUE_APP_WHITE_LABEL_CURRENCY}), true, function() {
@@ -480,27 +609,21 @@ export default class PaymentView extends Vue {
       return;
     }
 
-    if (isNaN(this.data_form.num_tokens) || this.data_form.num_tokens == 0
-        || this.data_form.num_tokens > this.data_item.remaining_tokens){
-      showAlert("","El número de tokens no es correcto")
-    } else if (this.data_item.num_tokens_min_to_buy == this.data_item.remaining_tokens && this.data_form.num_tokens < this.data_item.remaining_tokens) {
-      showAlert("", "El número de tokens no es correcto, el ticket mínimo es: " + this.data_item.remaining_tokens)
-    } else if (!this.data_form.payment_method.length) {
-      showAlert("", "Seleccione un método de pago")
-    } else {
-      this.loading = true
-      this.data_form.invest_id = this.invest_id
-      this.data_form.signature_documents_id = this.signature_documents_id || 0
-
-      if (!this.token_selected){
-        showAlertError(this.$t('Debe seleccionar una stable coin'), this)
-        this.loading = false
-        return
-      }
-
-      // Use Stellar payment
-      await this.buyTokensWithStellar()
+    const issue = this.purchaseIssue()
+    if (issue) {
+      this.reportPurchaseIssue(issue)
+      return
     }
+    if (!this.data_form.payment_method.length) {
+      showAlert(this.$t('views.Compra de tokens'), this.$t('views.Selecciona un metodo de pago'), false)
+      return
+    }
+
+    this.data_form.invest_id = this.invest_id
+    this.data_form.signature_documents_id = this.signature_documents_id || 0
+    this.loading = true
+
+    await this.buyTokensWithStellar()
   }
 
 
@@ -509,38 +632,44 @@ export default class PaymentView extends Vue {
     return formatNumber(val)
   }
 
-
-  changeSelectedCrypto() {
-    this.invest_price_crypto = this.invest_price
+  /** Reuse the wallet the app already connected, otherwise ask for access. */
+  async ensureWalletConnected() {
+    const existing = await stellarService.checkWalletConnection()
+    if (existing) {
+      return existing
+    }
+    return stellarService.connectWallet()
   }
 
   async buyTokensWithStellar() {
     if (this.kyc_valid != 1) {
       showAlertKYC()
+      this.loading = false
       return
     }
 
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const self = this
     this.purchase_state = 'pending'
-    this.purchase_message = 'Conectando la wallet y solicitando la autorización de compra...'
+    this.purchase_message = this.$t('views.Conectando la wallet y solicitando la autorización de compra')
     this.purchase_tx_hash = ''
     this.purchase_order_id = ''
+    this.purchase_total = ''
 
     try {
       // Initialize Stellar service (idempotent)
       await stellarService.initialize()
 
       // Ensure wallet is connected
-      let walletConnection = await stellarService.checkWalletConnection()
+      const walletConnection = await withTimeout(
+          this.ensureWalletConnected(),
+          WALLET_TIMEOUT_MS,
+          WALLET_TIMEOUT_CODE,
+      )
       if (!walletConnection) {
-        walletConnection = await stellarService.connectWallet()
-      }
-      if (!walletConnection) {
-        showAlertError(this.$t('No se pudo conectar la wallet de Freighter (Stellar)'), this)
-        this.loading = false
+        showAlert(this.$t('views.Compra de tokens'), this.$t('views.No se pudo conectar la wallet de Freighter (Stellar)'), false)
         this.purchase_state = 'failed'
-        this.purchase_message = 'No se pudo conectar la wallet.'
+        this.purchase_message = this.$t('views.No se pudo conectar la wallet')
         return
       }
 
@@ -570,13 +699,27 @@ export default class PaymentView extends Vue {
         network: networkNameFromPassphrase(stellarConfig.networkPassphrase) || '',
       })
 
-      this.purchase_message = 'Autorización validada. Firmá la transacción en Freighter...'
+      // The order is created at market price, so the exact amount is only known
+      // now. Native XLM is the payment asset (7 decimals); that is the figure
+      // the wallet is about to be asked to authorize, and it is not the same
+      // number as the fiat total shown in the form.
+      const paymentIsNative = orderResponse.data.payment_token === 'native'
+      const exactTotal = paymentIsNative
+          ? formatMinorUnits(sigData.total_payment ?? sigData.payment_amount)
+          : null
+      this.purchase_total = exactTotal === null ? '' : `${exactTotal} ${this.token_selected}`
+
+      this.purchase_message = exactTotal === null
+          ? this.$t('views.Autorización validada Firma la transacción en Freighter')
+          : this.$t('views.Autorización validada Total a pagar {total} Firma la transacción en Freighter', {
+            total: `${exactTotal} ${this.token_selected}`,
+          })
 
       // Execute the two-step Soroban flow. The result is only `pending`: the
       // transaction has been submitted, not credited.
-      const result = await stellarService.mintWithToken(sigData, this.invest_id)
+      const result = await stellarService.mintWithToken(sigData, this.invest_id, { nativePayment: paymentIsNative })
       this.purchase_tx_hash = result.transactionHash
-      this.purchase_message = 'Transacción enviada. Esperando SUCCESS on-chain y acreditación del backend...'
+      this.purchase_message = this.$t('views.Transacción enviada Esperando confirmación on-chain y acreditación del backend')
 
       // Wait for on-chain SUCCESS, ask the backend to confirm, then poll the
       // order until the receipt is credited.
@@ -589,8 +732,7 @@ export default class PaymentView extends Vue {
       })
 
       this.purchase_state = 'confirmed'
-      this.purchase_message = 'Compra confirmada y acreditada on-chain.'
-      self.loading = false
+      this.purchase_message = this.$t('views.Compra confirmada y acreditada on-chain')
       showAlert(
           self.$t('views.Compra de tokens realizada con éxito'),
           self.$t('views.éxito compra, has comprado_', {
@@ -605,21 +747,60 @@ export default class PaymentView extends Vue {
           }
       )
     } catch (error) {
-      self.loading = false
       logger.error('stellar.payment.failed', error)
 
-      let message = 'La compra no se pudo completar.'
-      if (error instanceof MintAuthorizationError) {
-        message = 'Los datos firmados no coinciden con la orden mostrada. No se firmó ni se envió ninguna transacción.'
-        showAlertError(this.$t('Los datos de la compra no coinciden con la orden. No se firmó nada.'), this)
+      let message = this.$t('views.La compra no se pudo completar')
+      if (error instanceof StellarSimulationError) {
+        // The contract's own reason, not a guess about balances: `approve` and
+        // `user_mint_with_token` fail for very different causes and only the
+        // diagnostic text tells them apart.
+        message = this.$t('views.La simulación de {function} falló ({code})', {
+          function: error.failure.functionName,
+          code: error.failure.code,
+        })
+        showAlertError(
+            this.$t(
+                this.simulationFailureMessage(error.failure),
+                this.simulationFailureParams(error.failure),
+            ),
+            this,
+        )
+      } else if (error instanceof InsufficientPaymentBalanceError) {
+        message = this.$t('views.Saldo insuficiente para pagar la orden')
+        showAlertError(
+            self.$t('views.Tu wallet no tiene saldo suficiente para pagar esta compra Necesitas {needed} y tienes {available} disponibles', {
+              needed: `${error.needed} ${this.token_selected}`,
+              available: `${error.available} ${this.token_selected}`,
+            }),
+            this,
+        )
+      } else if (error instanceof MintAuthorizationError) {
+        if (error.field === 'expires_at') {
+          // The signed authorization is short-lived by design and a retry mints
+          // a fresh one; nothing was signed with the expired quote.
+          message = this.$t('views.La autorización de compra ha caducado No se firmó nada')
+          showAlertError(this.$t('views.La autorización de compra ha caducado Vuelve a iniciar la compra'), this)
+        } else {
+          message = this.$t('views.Los datos de la compra no coinciden con la orden No se firmó nada')
+          showAlertError(this.$t('views.Los datos de la compra no coinciden con la orden No se firmó nada'), this)
+        }
       } else if (error instanceof PurchaseTimeoutError) {
-        message = 'La transacción se envió pero la confirmación no llegó a tiempo. Revisá el estado de la orden antes de volver a comprar.'
-        showAlertError(this.$t('La compra quedó pendiente de confirmación. Revisá tu portfolio antes de volver a comprar.'), this)
+        message = this.$t('views.La transacción se envió pero la confirmación no llegó a tiempo Revisa el estado de la orden antes de volver a comprar')
+        showAlertError(this.$t('views.La transacción se envió pero la confirmación no llegó a tiempo Revisa el estado de la orden antes de volver a comprar'), this)
       } else if (error instanceof PurchaseFailedError) {
         message = error.message
-        showAlertError(this.$t('La compra falló y no fue acreditada.'), this)
+        showAlertError(this.$t('views.La compra falló y no fue acreditada'), this)
+      } else if ((error as { status?: number }).status === 406) {
+        // The backend signs only for the wallet bound to the account, so a
+        // different address in Freighter is a 406, not a retryable failure.
+        message = this.$t('views.La wallet conectada no es la vinculada a tu cuenta')
+        showAlert(
+            self.$t('views.Error al comprar tokens'),
+            self.$t('views.La wallet conectada no es la que esta vinculada a tu cuenta Conecta la wallet correcta en Freighter y vuelve a intentarlo'),
+            false
+        )
       } else if ((error as Error).message.includes('superado maximo numero de tokens')) {
-        message = 'Otro usuario compró los tokens antes de que se confirmara la operación.'
+        message = this.$t('views.Otro usuario compró los tokens antes de que se confirmara la operación')
         showAlert(
             self.$t('views.Error al comprar tokens'),
             self.$t('views.Antes de que realizases la compra de los tokens, otro usuario ha comprado uno o varios_'),
@@ -629,21 +810,32 @@ export default class PaymentView extends Vue {
             }
         )
       } else if ((error as Error).message.includes('Insufficient balance') || (error as Error).message.includes('op_underfunded')) {
-        message = 'Saldo insuficiente en la wallet de Stellar.'
-        showAlertError(this.$t('Saldo insuficiente en tu wallet de Stellar'), this)
+        message = this.$t('views.Saldo insuficiente en la wallet de Stellar')
+        showAlertError(this.$t('views.Saldo insuficiente en la wallet de Stellar'), this)
+      } else if ((error as Error).message === WALLET_TIMEOUT_CODE) {
+        // Freighter never answered: say so instead of leaving the button dead.
+        message = this.$t('views.Freighter no respondió a la petición de conexión')
+        showAlert(
+            self.$t('views.Compra de tokens'),
+            self.$t('views.Freighter no ha respondido Abre la extension desbloqueala y vuelve a intentarlo'),
+            false
+        )
       } else if ((error as Error).message.includes('not installed')) {
-        message = 'Freighter no está instalado.'
-        showAlertError(this.$t('Por favor instala la extensión Freighter para usar Stellar'), this)
+        message = this.$t('views.Freighter no está instalado')
+        showAlertError(this.$t('views.Por favor instala la extensión Freighter para usar Stellar'), this)
       } else if ((error as Error).name === 'WalletNetworkError') {
         // SNC-07: the wallet is on another network than the one this app pays on.
-        message = 'La red de Freighter no coincide con la de la plataforma. No se firmó ni se pagó nada.'
-        showAlertError(this.$t('La red configurada en Freighter no es la de la plataforma. Cambiala y vuelve a intentar: no se firmó ni se pagó nada.'), this)
+        message = this.$t('views.La red de Freighter no coincide con la de la plataforma No se firmó ni se pagó nada')
+        showAlertError(this.$t('views.La red configurada en Freighter no es la de la plataforma'), this)
       } else if ((error as Error).message.includes('rejected') || (error as Error).message.includes('denied')) {
-        message = 'La firma de la transacción fue rechazada.'
-        showAlertError(this.$t('La firma de la transacción fue rechazada'), this)
+        message = this.$t('views.La firma de la transacción fue rechazada')
+        showAlertError(this.$t('views.La firma de la transacción fue rechazada'), this)
       } else if ((error as Error).message.includes('Simulation failed')) {
-        message = 'La simulación de la transacción falló.'
-        showAlertError(this.$t('Error al simular la transacción Stellar. Verifica tu saldo y allowance.'), this)
+        // Fallback for a simulation failure raised outside the typed path: never
+        // claim the balance or the allowance is the problem, because neither is
+        // known at this point.
+        message = this.$t('views.La simulación de la transacción falló')
+        showAlertError(this.$t('views.No se pudo simular la transacción en la red'), this)
       } else {
         message = (error as Error).message || message
         showAlertError(error as Error, this)
@@ -651,6 +843,10 @@ export default class PaymentView extends Vue {
 
       this.purchase_state = 'failed'
       this.purchase_message = message
+    } finally {
+      // One exit for every path (including the wallet-not-connected return):
+      // the button must never stay disabled because a branch forgot to reset it.
+      self.loading = false
     }
   }
 }

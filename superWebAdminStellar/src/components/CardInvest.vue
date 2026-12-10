@@ -99,7 +99,7 @@
                   <hr style="border: 1px solid #e5e5e5;"/>
                 </div>
               </div>
-              <p class="col s12 text-center" style="font-size: 0.8rem;">Financiación total</p>
+              <p class="col s12 text-center" style="font-size: 0.8rem;">{{ $t('views.Financiación total') }}</p>
               <div class="row">
                 <div class="col s6">
                   <p class="col s12 padding-0 pt-6" style="color: black">{{myFormatNumber(data_item.sold_tokens_value_first_to_last)}}{{VUE_APP_WHITE_LABEL_CURRENCY}}</p>
@@ -158,7 +158,7 @@
         </div>
       </div>
     </div>
-    <img v-if="is_all_collected" src="@/assets/img/sold_out.png" class="img_sold_out" alt="sold out">
+    <img v-if="is_all_collected" src="@/assets/img/sold_out.png" class="img_sold_out" :alt="$t('views.Agotado')">
   </div>
 
 

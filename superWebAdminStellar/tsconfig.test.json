@@ -13,6 +13,7 @@
   },
   "include": [
     "src/services/safeUrl.ts",
+    "src/services/money.ts",
     "src/services/stellar/proposalDigest.ts",
     "src/services/stellar/proposalReview.ts",
     "src/services/stellar/compliantIdDigest.ts",
@@ -20,6 +21,7 @@
     "src/services/stellar/StellarTypes.ts",
     "src/services/stellar/walletNetwork.ts",
     "src/services/stellar/contractFlags.ts",
+    "src/services/stellar/contractExplorer.ts",
     "tests/**/*.ts"
   ]
 }

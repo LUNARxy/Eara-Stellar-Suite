@@ -38,8 +38,8 @@
                   <td><router-link :to="'/UserDetail/'+item.user_id">{{ item.email }}</router-link></td>
                   <td>{{ item.phase }}</td>
                   <td>{{ myFormatNumber(item.num_tokens) }}</td>
-                  <td>{{ myFormatNumber(item.price_token, 10) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
-                  <td>{{ myFormatNumber(item.value, 10) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                  <td>{{ moneyDisplay(item.price_token_display, item.currency) }}</td>
+                  <td>{{ moneyDisplay(item.value_display, item.currency) }}</td>
                 </tr>
                 </tbody>
                 <tfoot>
@@ -48,7 +48,7 @@
                   <th></th>
                   <th></th>
                   <th></th>
-                  <th>{{ $t('views.Total') }}: {{ myFormatNumber(total_value_investors, 10) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</th>
+                  <th>{{ $t('views.Total') }}: {{ moneyDisplayMinor(total_value_investors, currency) }}</th>
                 </tr>
                 </tfoot>
               </table>
@@ -74,6 +74,7 @@ import {
   formatNumber,
   showAlertError,
 } from "@/functions";
+import {formatMoney, formatMoneyMinor} from "@/services/money";
 import UserServices from "@/services/UserServices";
 
 @Options({
@@ -92,6 +93,7 @@ export default class InvestProjectsUserInvestListView extends Vue {
   invest_id
   link = ''
   total_value_investors = 0
+  currency = 'EUR'
 
   // eslint-disable-next-line
   data_item: any = {}
@@ -114,6 +116,8 @@ export default class InvestProjectsUserInvestListView extends Vue {
         .then(response => {
           this.data_item = response.data;
           this.list_investors = response.data.list_users_tokens;
+          // Todas las filas son del mismo proyecto, asi que comparten moneda.
+          this.currency = this.list_investors[0]?.currency || 'EUR'
           for (const item of this.list_investors) {
             this.total_value_investors += item.value
           }
@@ -149,6 +153,14 @@ export default class InvestProjectsUserInvestListView extends Vue {
   }
   myFormatNumber(val, decimals = 2){
     return formatNumber(val, decimals)
+  }
+
+  moneyDisplay(display, currency){
+    return formatMoney(display, currency)
+  }
+
+  moneyDisplayMinor(minor, currency){
+    return formatMoneyMinor(minor, currency)
   }
 
 

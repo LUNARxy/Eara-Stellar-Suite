@@ -37,6 +37,9 @@ if (store.getters.getLocale == '' || store.getters.getLocale == undefined) {
 } else {
     defaultLocale = store.getters.getLocale
 }
+// Keep the document language in sync with the messages actually rendered
+// (`index.html` ships an empty `lang`). Same value in every mode.
+document.documentElement.lang = defaultLocale
 const i18n = createI18n({
     messages,
     locale: defaultLocale,

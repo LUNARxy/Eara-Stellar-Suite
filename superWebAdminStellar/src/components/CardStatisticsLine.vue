@@ -45,20 +45,22 @@ export default class CardStatisticsLine extends Vue {
           let lists_server = response.data
           let chart_xaxis = []
           let list_balance = []
+          // `display` es el importe exacto en unidades mayores con su escala;
+          // `value` es la forma antigua (XLM llegaba en stroops) y no se puede
+          // graficar sin saber la moneda.
           for (let balance of lists_server.list_balance){
-            list_balance.push(parseFloat(balance.value+"").toFixed(2))
+            list_balance.push(Number(balance.display ?? 0))
             chart_xaxis.push(balance.date_created)
-            this.total_balance = balance.value
+            this.total_balance = Number(balance.display ?? 0)
           }
 
           let list_profits = []
           for (let profits of lists_server.list_profits){
-            let val = parseFloat(profits.value+"").toFixed(2)
-            list_profits.push(val)
+            list_profits.push(Number(profits.display ?? 0))
           }
           let list_final_values = []
           for (let final_values of lists_server.list_final_values){
-            list_final_values.push(parseFloat(final_values.value+"").toFixed(2))
+            list_final_values.push(Number(final_values.display ?? 0))
           }
 
           this.chart_balance_profits_final_values_config = chartOptions(chart_xaxis)

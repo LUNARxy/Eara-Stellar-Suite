@@ -32,6 +32,7 @@ const APP_ROOT = path.resolve(__dirname, '..', '..')
 const PRODUCTION_ENV = {
   NODE_ENV: 'production',
   VUE_APP_BASEURL: 'https://api.example.com/',
+  VUE_APP_ASSETS_URL: 'https://assets.example.com/',
   VUE_APP_WHITE_LABEL_URL: 'https://public.example.com/',
   VUE_APP_STELLAR_HORIZON_URL: 'https://horizon-testnet.stellar.org',
   VUE_APP_STELLAR_RPC_URL: 'https://soroban-testnet.stellar.org'
@@ -88,6 +89,10 @@ describe('production CSP', () => {
     assert.match(parsed.get('img-src'), /https:\/\/api\.example\.com/)
     assert.match(parsed.get('img-src'), /data:/)
     assert.match(parsed.get('img-src'), /blob:/)
+  })
+
+  it('allows the upload origin for images', () => {
+    assert.match(parsed.get('img-src'), /https:\/\/assets\.example\.com/)
   })
 
   it('does not need a websocket outside development', () => {

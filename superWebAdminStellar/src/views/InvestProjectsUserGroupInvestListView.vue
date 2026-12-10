@@ -25,8 +25,8 @@
                 <tr v-for="item in list_investors" :key="item.user_id">
                   <td><router-link :to="'/UserDetail/'+item.user_id">{{ item.email }}</router-link></td>
                   <td>{{ myFormatNumber(item.num_tokens) }}</td>
-                  <td>{{ myFormatNumber(item.price_token, 10) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
-                  <td>{{ myFormatNumber(item.value, 10) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                  <td>{{ moneyDisplay(item.price_token_display, item.currency) }}</td>
+                  <td>{{ moneyDisplayMinor(item.value, item.currency) }}</td>
                 </tr>
                 </tbody>
               </table>
@@ -53,6 +53,7 @@ import {
   showAlert,
   showAlertError,
 } from "@/functions";
+import {formatMoney, formatMoneyMinor} from "@/services/money";
 import UserServices from "@/services/UserServices";
 
 @Options({
@@ -93,6 +94,8 @@ export default class InvestProjectsUserGroupInvestListView extends Vue {
                       value: 0,
                       num_tokens: 0,
                       price_token: 0,
+                      price_token_display: item.price_token_display,
+                      currency: item.currency,
                     };
                   }
                   acc[item.user_id].num_tokens += item.num_tokens;
@@ -114,6 +117,16 @@ export default class InvestProjectsUserGroupInvestListView extends Vue {
 
   myFormatNumber(val, decimals = 2){
     return formatNumber(val, decimals)
+  }
+
+  moneyDisplay(display, currency){
+    return formatMoney(display, currency)
+  }
+
+  // `value` se calcula en el cliente como tokens x precio unitario, que sigue
+  // estando en unidades minimas: se formatea como tal, sin dividir a mano.
+  moneyDisplayMinor(minor, currency){
+    return formatMoneyMinor(minor, currency)
   }
 }
 

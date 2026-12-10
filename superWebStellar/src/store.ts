@@ -1,7 +1,17 @@
 import { createStore } from 'vuex'
 import createPersistedState from "vuex-persistedstate";
+// Relative import on purpose: store.ts is loaded by the `node --test` harness,
+// which has no webpack `@/` alias (only `tests/alias.ts` installs one, and not
+// every suite imports it).
+import { currentLocaleOverride } from "./services/localeOverride";
 
 const PERSIST_KEY = 'earastellar'
+
+// Demo door (`?lang=en`): pins the UI language for this page load. It is kept
+// out of the store state on purpose — committing `LOCALE` would persist it
+// through the plugin below and the override would survive the demo. Empty
+// unless the URL asks for a supported locale, so the normal path is unchanged.
+const LOCALE_OVERRIDE = currentLocaleOverride()
 
 // Task 8.1: older builds kept `token` and `token_refresh` in localStorage. The
 // access token now lives in memory only and the refresh token is an HttpOnly
@@ -82,7 +92,7 @@ export default createStore({
     getKYCValid: state => state.kyc_valid,
     getUrlImgProfile: state => state.url_img_profile,
     getCurrentWallet: state => state.current_wallet,
-    getLocale: state => state.locale,
+    getLocale: state => LOCALE_OVERRIDE || state.locale,
     getBlockchainOpProgress: state => state.blockchain_op_progress,
     getUserId: state => state.user_id,
   },

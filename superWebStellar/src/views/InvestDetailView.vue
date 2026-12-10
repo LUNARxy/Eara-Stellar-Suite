@@ -352,13 +352,13 @@
                           <td style="font-size: 0.8rem; width: 120px;">{{ formatDate(item.date_created) }}</td>
                           <td>{{ item.phase }}</td>
                           <td>{{ myFormatNumber(item.num_tokens) }}</td>
-                          <td>{{ myFormatNumber(item.price_token) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
-                          <td>{{ myFormatNumber(item.value) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+                          <td>{{ moneyDisplay(item.price_token_display, item.currency) }}</td>
+                          <td>{{ moneyDisplay(item.value_display, item.currency) }}</td>
                           <td>
                             <span>{{ $t('views.Pago crypto') }}</span>
                           </td>
                           <td>
-                            <a v-if="scanUrl(item.tx)" :href="scanUrl(item.tx)" target="_blank" rel="noopener noreferrer"><img src="@/assets/img/polygon-matic-icon.png" class="ml-6" style="min-width: 40px; width: 40px"></a>
+                            <a v-if="scanUrl(item.tx)" :href="scanUrl(item.tx)" target="_blank" rel="noopener noreferrer" :title="$t('views.Ver transacción en Stellar')"><img src="@/assets/img/stellar-icon.svg" class="ml-6" style="min-width: 40px; width: 40px" :alt="$t('views.Ver transacción en Stellar')"></a>
                           </td>
                         </tr>
                         </tbody>
@@ -437,6 +437,7 @@ import store from "@/store";
 import MenuUser from "@/components/dashboard/MenuUser.vue";
 import {checkKYCValid, countDown, formatDateFromServer, formatNumber, funcGetImgUrl, hideAlertLoading, numbersOnly, reInitTabs, showAlert, showAlertError, showAlertLoading} from "@/functions";
 import {PUBLIC_URL} from "@/services/Http-common"
+import {formatMoney} from "@/services/money";
 import JQuery from 'jquery';
 import {Locales} from "@/locales/locales";
 import GallerySpide from "@/components/GallerySpide.vue";
@@ -669,6 +670,10 @@ export default class InvestDetailView extends Vue {
     return formatNumber(val)
   }
 
+  moneyDisplay(display, currency){
+    return formatMoney(display, currency)
+  }
+
 
   getImgUrl(pic) {
     return funcGetImgUrl(pic)
@@ -686,31 +691,21 @@ export default class InvestDetailView extends Vue {
     return formatDateFromServer(date)
   }
   myFormatDateCompletedText(fechaString){
-    // Crear un objeto Date a partir de la cadena proporcionada
+    // Locale-aware date + time: the widget is rendered in the user's language,
+    // never with a hardcoded weekday/month list.
     const fecha = new Date(fechaString);
-
-    // Obtener el nombre del día de la semana
-    const diasSemana = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-    const nombreDiaSemana = diasSemana[fecha.getDay()];
-
-    // Obtener el nombre del mes
-    const meses = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-    const nombreMes = meses[fecha.getMonth()];
-
-    // Obtener el día del mes
-    const diaMes = fecha.getDate();
-
-    // Obtener el año
-    const año = fecha.getFullYear();
-
-    // Obtener la hora y minutos
-    const horas = fecha.getHours();
-    const minutos = fecha.getMinutes();
-
-    // Construir la cadena formateada
-    const resultado = `${nombreDiaSemana} ${diaMes} de ${nombreMes} de ${año} a las ${horas}:${minutos}`;
-
-    return resultado;
+    if (isNaN(fecha.getTime())) {
+      return fechaString;
+    }
+    const locale = store.getters.getLocale === Locales.ES ? 'es-ES' : 'en-GB';
+    return new Intl.DateTimeFormat(locale, {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(fecha);
   }
   myNumbersOnly(evt, decimals = false){
     numbersOnly(evt, decimals)

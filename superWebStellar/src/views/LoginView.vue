@@ -3,7 +3,7 @@
   <Header/>
 
   <h4 v-if="is_dev_env" CLASS="text-center red-text">
-    ESTO ES UN ENTORNO DE PRUEBAS
+    {{ $t('views.ESTO ES UN ENTORNO DE PRUEBAS') }}
   </h4>
 
 
@@ -180,7 +180,7 @@ export default class LoginView extends Vue {
           if (error.response != null && error.response.status === 429) {
             const seconds = retryAfterSeconds(error)
             showAlert("Error!", seconds
-                ? self.$t('views.Demasiados intentos. Inténtalo de nuevo en {seconds} segundos', {seconds: seconds})
+                ? self.$t('views.Demasiados intentos Inténtalo de nuevo en {seconds} segundos', {seconds: seconds})
                 : self.$t('server.Too many attempts, try again later'))
             return
           }

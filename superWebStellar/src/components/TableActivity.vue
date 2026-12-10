@@ -25,8 +25,8 @@
             <td><router-link :to="item.slug" class="color-base">{{item.invest_name}}</router-link></td>
             <td>{{ item.phase }}</td>
             <td>{{ myFormatNumber(item.num_tokens) }}</td>
-            <td>{{ myFormatNumber(item.price_token, 9) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
-            <td>{{ myFormatNumber(item.value, 2) }}{{VUE_APP_WHITE_LABEL_CURRENCY}}</td>
+            <td>{{ moneyDisplay(item.price_token_display, item.currency) }}</td>
+            <td>{{ moneyDisplay(item.value_display, item.currency) }}</td>
             <td>
               <span v-if="item.type === USERS_INVEST_TYPE_BUY">{{ $t('views.Pago crypto') }}</span>
               <span v-if="item.type === USERS_INVEST_TYPE_BUY_REJECTED">{{ $t('views.Compra rechazada') }}</span>
@@ -49,7 +49,7 @@
               <span v-if="item.type === USERS_INVEST_TYPE_DEPOSIT && item.buy_subtype === DEPOSIT_SUBTYPE_REFERRAL">{{ $t('views.Usuarios referidos')}}</span>
             </td>
             <td>
-              <a v-if="item.tx && item.type === USERS_INVEST_TYPE_BUY && scanUrl(item.tx)" :href="scanUrl(item.tx)" target="_blank" rel="noopener noreferrer"><img src="@/assets/img/polygon-matic-icon.png" class="ml-6" style="min-width: 40px; width: 40px"></a>
+              <a v-if="item.tx && item.type === USERS_INVEST_TYPE_BUY && scanUrl(item.tx)" :href="scanUrl(item.tx)" target="_blank" rel="noopener noreferrer" :title="$t('views.Ver transacción en Stellar')"><img src="@/assets/img/stellar-icon.svg" class="ml-6" style="min-width: 40px; width: 40px" :alt="$t('views.Ver transacción en Stellar')"></a>
               <span v-if="item.show_ok" class="green-text">{{ $t("views.Transferencia verificada") }} ({{ $t('views.ID') }}: {{item.child_id}})</span>
               <span v-if="item.show_ko" class="red-text">{{ $t("views.Transferencia rechazada") }} ({{ $t('views.ID') }}: {{item.child_id}})</span>
             </td>
@@ -72,6 +72,7 @@
 
 import {Options, Vue} from "vue-class-component";
 import {formatDateFromServer, formatNumber, showAlert, showAlertError} from "@/functions";
+import {formatMoney} from "@/services/money";
 import UserServices from "@/services/UserServices";
 import { safeExternalUrl } from "@/services/safeUrl";
 import PaginationDynamic from "@/components/pagination/PaginationDynamic.vue";
@@ -105,8 +106,6 @@ import {
   },
 })
 export default class TableActivity extends Vue {
-  VUE_APP_WHITE_LABEL_CURRENCY = '$'
-
   USERS_INVEST_TYPE_BUY = USERS_INVEST_TYPE_BUY
   USERS_INVEST_TYPE_BUY_REJECTED = USERS_INVEST_TYPE_BUY_REJECTED
   USERS_INVEST_TYPE_PROFITS = USERS_INVEST_TYPE_PROFITS
@@ -178,6 +177,10 @@ export default class TableActivity extends Vue {
 
   myFormatNumber(val, decimals = 2){
     return formatNumber(val, decimals)
+  }
+
+  moneyDisplay(display, currency){
+    return formatMoney(display, currency)
   }
 
   formatDate(date) {

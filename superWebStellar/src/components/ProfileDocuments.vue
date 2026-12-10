@@ -35,7 +35,7 @@
                           v-if="!document_errors[documents_controls[doc]['img']]"
                           @error="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">
                         <span v-else class="required small">
-                          {{ $t('views.El enlace del documento ha caducado. Pulsa para volver a cargarlo.') }}
+                          {{ $t('views.El enlace del documento ha caducado') }}
                           <a href="#" @click.prevent="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">{{ $t('views.Reintentar') }}</a>
                         </span>
                         <a
@@ -84,7 +84,7 @@
                           v-if="!document_errors[documents_controls[doc]['img']]"
                           @error="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">
                         <span v-else class="required small">
-                          {{ $t('views.El enlace del documento ha caducado. Pulsa para volver a cargarlo.') }}
+                          {{ $t('views.El enlace del documento ha caducado') }}
                           <a href="#" @click.prevent="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">{{ $t('views.Reintentar') }}</a>
                         </span>
                         <a
@@ -135,7 +135,7 @@
                           v-if="!document_errors[documents_controls[doc]['img']]"
                           @error="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">
                         <span v-else class="required small">
-                          {{ $t('views.El enlace del documento ha caducado. Pulsa para volver a cargarlo.') }}
+                          {{ $t('views.El enlace del documento ha caducado') }}
                           <a href="#" @click.prevent="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">{{ $t('views.Reintentar') }}</a>
                         </span>
                         <a
@@ -172,7 +172,7 @@
                           v-if="!document_errors[documents_controls[doc]['img']]"
                           @error="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">
                         <span v-else class="required small">
-                          {{ $t('views.El enlace del documento ha caducado. Pulsa para volver a cargarlo.') }}
+                          {{ $t('views.El enlace del documento ha caducado') }}
                           <a href="#" @click.prevent="onDocumentError(documents_by_type[doc], documents_controls[doc]['img'])">{{ $t('views.Reintentar') }}</a>
                         </span>
                         <a

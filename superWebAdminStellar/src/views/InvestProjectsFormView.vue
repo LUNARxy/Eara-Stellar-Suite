@@ -51,7 +51,7 @@
                 </div>
 
                 <div class="input-field col s12">
-                  <h5>Otros datos del proyecto</h5>
+                  <h5>{{ $t('views.Otros datos del proyecto') }}</h5>
                 </div>
                 <div class="row pl-2">
                   <div class="input-field col s12 m9">
