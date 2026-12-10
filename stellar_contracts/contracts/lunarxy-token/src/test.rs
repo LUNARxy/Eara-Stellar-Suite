@@ -20,7 +20,42 @@ use crate::storage_types::{
 // Helpers
 // ============================================================
 
-fn create_token<'a>(env: &Env) -> (LunarxyTokenClient<'a>, [Address; 5]) {
+/// Seed of the signer key the constructor installs on a test token. It is a
+/// real Ed25519 key so it passes the D-09 validation the constructor applies.
+const DEFAULT_SIGNER_SEED: [u8; 32] = [0x51; 32];
+
+fn default_signer_key(env: &Env) -> BytesN<32> {
+    let signing_key = SigningKey::from_bytes(&DEFAULT_SIGNER_SEED);
+    BytesN::from_array(env, &signing_key.verifying_key().to_bytes())
+}
+
+/// Register a `LunarxyToken` with the full constructor, so a test can choose
+/// the compliance registry, the signer key and the initial allowlist.
+fn register_token<'a>(
+    env: &'a Env,
+    admins: soroban_sdk::Vec<Address>,
+    threshold: u32,
+    compliance_registry: &Address,
+    signer_key: &BytesN<32>,
+    payment_tokens: soroban_sdk::Vec<Address>,
+) -> LunarxyTokenClient<'a> {
+    let contract_id = env.register(
+        LunarxyToken,
+        (
+            admins,
+            threshold,
+            String::from_str(env, "LUNARXY"),
+            String::from_str(env, "LUNARXY"),
+            test_network_id(env),
+            compliance_registry.clone(),
+            signer_key.clone(),
+            payment_tokens,
+        ),
+    );
+    LunarxyTokenClient::new(env, &contract_id)
+}
+
+fn create_token<'a>(env: &'a Env) -> (LunarxyTokenClient<'a>, [Address; 5]) {
     let admins = [
         Address::generate(env),
         Address::generate(env),
@@ -38,19 +73,15 @@ fn create_token<'a>(env: &Env) -> (LunarxyTokenClient<'a>, [Address; 5]) {
         admins[4].clone(),
     ];
 
-    let contract_id = env.register(
-        LunarxyToken,
-        (
-            admin_vec,
-            3u32,
-            String::from_str(env, "LUNARXY"),
-            String::from_str(env, "LUNARXY"),
-            test_network_id(env),
-        ),
+    let registry_id = env.register(MockComplianceRegistry, (true,));
+    let client = register_token(
+        env,
+        admin_vec,
+        3,
+        &registry_id,
+        &default_signer_key(env),
+        soroban_sdk::Vec::new(env),
     );
-
-    let client = LunarxyTokenClient::new(env, &contract_id);
-    install_compliance_registry(env, &client);
     (client, admins)
 }
 
@@ -86,9 +117,8 @@ impl<'a> TestMint for LunarxyTokenClient<'a> {
 // registry (14.4), so a fixture that only cares about balances still needs a
 // registry that answers. This mock stands in for `compliant-id` and lets a test
 // flip an address between compliant and non-compliant, pause the registry or
-// simulate an unreachable one. `create_token` wires it the way a deployment
-// does after the M-of-N registry proposal, so the existing fixtures keep
-// working unchanged.
+// simulate an unreachable one. `create_token` passes it to the constructor,
+// exactly as a deployment does, so the token is immediately usable.
 // ============================================================
 
 #[soroban_sdk::contract]
@@ -179,16 +209,6 @@ impl MockLegacyComplianceRegistry {
         let key = MockRegistryData::Compliant(user);
         env.storage().persistent().set(&key, &compliant);
     }
-}
-
-fn install_compliance_registry<'a>(
-    env: &'a Env,
-    client: &LunarxyTokenClient,
-) -> MockComplianceRegistryClient<'a> {
-    let registry_id = env.register(MockComplianceRegistry, (true,));
-    let registry = MockComplianceRegistryClient::new(env, &registry_id);
-    set_compliance_registry(env, client, &registry.address);
-    registry
 }
 
 fn set_compliance_registry(env: &Env, client: &LunarxyTokenClient, registry: &Address) {
@@ -330,15 +350,13 @@ fn test_admins_initialized() {
 fn test_constructor_too_few_admins() {
     let env = Env::default();
     let admins = vec![&env, Address::generate(&env), Address::generate(&env)];
-    env.register(
-        LunarxyToken,
-        (
-            admins,
-            2u32,
-            String::from_str(&env, "LUNARXY"),
-            String::from_str(&env, "LUNARXY"),
-            test_network_id(&env),
-        ),
+    register_token(
+        &env,
+        admins,
+        2u32,
+        &Address::generate(&env),
+        &default_signer_key(&env),
+        soroban_sdk::Vec::new(&env),
     );
 }
 
@@ -352,15 +370,13 @@ fn test_constructor_threshold_exceeds_admins() {
         Address::generate(&env),
         Address::generate(&env),
     ];
-    env.register(
-        LunarxyToken,
-        (
-            admins,
-            5u32,
-            String::from_str(&env, "LUNARXY"),
-            String::from_str(&env, "LUNARXY"),
-            test_network_id(&env),
-        ),
+    register_token(
+        &env,
+        admins,
+        5u32,
+        &Address::generate(&env),
+        &default_signer_key(&env),
+        soroban_sdk::Vec::new(&env),
     );
 }
 
@@ -370,15 +386,161 @@ fn test_constructor_duplicate_admins() {
     let env = Env::default();
     let dup = Address::generate(&env);
     let admins = vec![&env, dup.clone(), dup.clone(), Address::generate(&env)];
-    env.register(
+    register_token(
+        &env,
+        admins,
+        2u32,
+        &Address::generate(&env),
+        &default_signer_key(&env),
+        soroban_sdk::Vec::new(&env),
+    );
+}
+
+fn three_admins(env: &Env) -> soroban_sdk::Vec<Address> {
+    vec![
+        env,
+        Address::generate(env),
+        Address::generate(env),
+        Address::generate(env),
+    ]
+}
+
+/// A freshly constructed token is fully configured: registry, signer and
+/// payment allowlist come from the constructor, so `user_mint_with_token`
+/// works with no proposal and no timelock.
+#[test]
+fn test_constructor_configures_a_usable_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let registry = register_second_registry(&env);
+    let signing_key = SigningKey::from_bytes(&[0x71; 32]);
+    let signer_key = BytesN::from_array(&env, &signing_key.verifying_key().to_bytes());
+
+    let caller = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let amount: i128 = 500;
+    let total_payment: i128 = 100;
+    let payment_token = register_payment_token(&env, 0, 0, &caller, total_payment);
+    let allowlist = vec![&env, payment_token.address.clone()];
+
+    let client = register_token(
+        &env,
+        three_admins(&env),
+        2u32,
+        &registry.address,
+        &signer_key,
+        allowlist.clone(),
+    );
+
+    assert_eq!(
+        client.get_compliance_registry(),
+        Some(registry.address.clone())
+    );
+    assert_eq!(client.get_signer_key(), Some(signer_key.clone()));
+    assert_eq!(client.get_payment_tokens(), allowlist);
+    assert!(client.get_compliance_proposal().is_none());
+    assert!(client.get_signer_rotation_proposal().is_none());
+    assert!(client.get_payment_token_proposal().is_none());
+
+    let quote_id = BytesN::from_array(&env, &[0x71; 16]);
+    let signature = sign_user_mint_with_token(
+        &env,
+        &client,
+        &signing_key,
+        &caller,
+        amount,
+        total_payment,
+        &quote_id,
+        0,
+        EXPIRES_AT,
+        &payment_token.address,
+        &treasury,
+    );
+    client.user_mint_with_token(
+        &caller,
+        &amount,
+        &payment_token.address,
+        &treasury,
+        &total_payment,
+        &quote_id,
+        &0u64,
+        &EXPIRES_AT,
+        &signature,
+    );
+
+    assert_eq!(client.balance(&caller), amount);
+    assert_eq!(payment_token.balance(&treasury), total_payment);
+}
+
+#[test]
+#[should_panic(expected = "invalid signer key")]
+fn test_constructor_rejects_invalid_signer_key() {
+    let env = Env::default();
+    register_token(
+        &env,
+        three_admins(&env),
+        2u32,
+        &Address::generate(&env),
+        &BytesN::from_array(&env, &[0u8; 32]),
+        soroban_sdk::Vec::new(&env),
+    );
+}
+
+#[test]
+#[should_panic(expected = "compliance registry cannot be the token contract")]
+fn test_constructor_rejects_registry_as_self() {
+    let env = Env::default();
+    let contract_id = Address::generate(&env);
+    env.register_at(
+        &contract_id,
         LunarxyToken,
         (
-            admins,
+            three_admins(&env),
             2u32,
             String::from_str(&env, "LUNARXY"),
             String::from_str(&env, "LUNARXY"),
             test_network_id(&env),
+            contract_id.clone(),
+            default_signer_key(&env),
+            soroban_sdk::Vec::<Address>::new(&env),
         ),
+    );
+}
+
+#[test]
+#[should_panic(expected = "payment token cannot be the token contract")]
+fn test_constructor_rejects_payment_token_as_self() {
+    let env = Env::default();
+    let contract_id = Address::generate(&env);
+    env.register_at(
+        &contract_id,
+        LunarxyToken,
+        (
+            three_admins(&env),
+            2u32,
+            String::from_str(&env, "LUNARXY"),
+            String::from_str(&env, "LUNARXY"),
+            test_network_id(&env),
+            Address::generate(&env),
+            default_signer_key(&env),
+            vec![&env, contract_id.clone()],
+        ),
+    );
+}
+
+#[test]
+#[should_panic(expected = "duplicate payment token")]
+fn test_constructor_rejects_duplicate_payment_tokens() {
+    let env = Env::default();
+    let token = Address::generate(&env);
+    register_token(
+        &env,
+        three_admins(&env),
+        2u32,
+        &Address::generate(&env),
+        &default_signer_key(&env),
+        vec![&env, token.clone(), token],
     );
 }
 
@@ -761,17 +923,14 @@ fn test_cannot_remove_admin_below_threshold() {
         Address::generate(&env),
         Address::generate(&env),
     ];
-    let contract_id = env.register(
-        LunarxyToken,
-        (
-            admins_vec.clone(),
-            3u32,
-            String::from_str(&env, "LUNARXY"),
-            String::from_str(&env, "LUNARXY"),
-            test_network_id(&env),
-        ),
+    let client = register_token(
+        &env,
+        admins_vec.clone(),
+        3u32,
+        &Address::generate(&env),
+        &default_signer_key(&env),
+        soroban_sdk::Vec::new(&env),
     );
-    let client = LunarxyTokenClient::new(&env, &contract_id);
 
     // Try to remove one: 3 admins, threshold 3 -> 3 <= 3, cannot remove
     client.propose_remove_admin(&admins_vec.get(0).unwrap(), &admins_vec.get(2).unwrap());
@@ -1031,22 +1190,11 @@ fn setup_user_mint<'a>(
     env: &'a Env,
 ) -> (LunarxyTokenClient<'a>, [Address; 5], SigningKey, BytesN<32>) {
     env.mock_all_auths();
+    // `create_token` installs `DEFAULT_SIGNER_SEED`'s public key through the
+    // constructor, so the fresh contract can mint without a rotation proposal.
     let (client, admins) = create_token(env);
-    // Seeded, not random: snapshots record the key and its signatures, and a
-    // random fixture would make every run rewrite them.
-    let signing_key = SigningKey::from_bytes(&[0x51; 32]);
-    let verifying_key: [u8; 32] = signing_key.verifying_key().to_bytes();
-    let signer_key = BytesN::from_array(env, &verifying_key);
-
-    // A zero timelock lets the fixture bootstrap the signer immediately, which
-    // is what a fresh deployment does in development. The timelock itself is
-    // exercised by the rotation tests.
-    set_governance_timelock(env, &client, 0);
-    client.propose_signer_rotation(&admins[0], &signer_key);
-    approve_signer_rotation_signed(&client, &admins[1]);
-    approve_signer_rotation_signed(&client, &admins[2]);
-    let hash = client.get_signer_rotation_hash().unwrap();
-    client.execute_signer_rotation(&admins[0], &hash);
+    let signing_key = SigningKey::from_bytes(&DEFAULT_SIGNER_SEED);
+    let signer_key = default_signer_key(env);
 
     (client, admins, signing_key, signer_key)
 }
@@ -1376,8 +1524,12 @@ fn test_user_mint_replay_attack() {
 fn test_user_mint_no_signer_key() {
     let env = Env::default();
     env.mock_all_auths();
-    // Do NOT register a signer key.
     let (client, _admins) = create_token(&env);
+    // The constructor configures a signer; remove it to prove the mint path
+    // still fails closed when the key is absent.
+    env.as_contract(&client.address, || {
+        env.storage().instance().remove(&DataKey::SignerKey);
+    });
 
     let caller = Address::generate(&env);
     let signing_key = SigningKey::from_bytes(&[0x53; 32]);
@@ -1592,15 +1744,13 @@ fn test_v2_rejects_cross_contract() {
         Address::generate(&env),
         Address::generate(&env),
     ];
-    let other_contract = env.register(
-        LunarxyToken,
-        (
-            other_admins,
-            2u32,
-            String::from_str(&env, "OTHER"),
-            String::from_str(&env, "OTHER"),
-            test_network_id(&env),
-        ),
+    let other_contract = register_token(
+        &env,
+        other_admins,
+        2u32,
+        &Address::generate(&env),
+        &default_signer_key(&env),
+        soroban_sdk::Vec::new(&env),
     );
 
     let caller = Address::generate(&env);
@@ -1621,7 +1771,7 @@ fn test_v2_rejects_cross_contract() {
         None,
         None,
     );
-    mint.contract_id = address_key(&env, &other_contract);
+    mint.contract_id = address_key(&env, &other_contract.address);
     let signature = sign_preimage(&env, &signing_key, &mint);
 
     let result = client.try_user_mint(
@@ -3546,7 +3696,10 @@ fn assert_signer_key_refused(client: &LunarxyTokenClient, admins: &[Address; 5],
     let result = client.try_propose_signer_rotation(&admins[0], key);
     assert!(result.is_err(), "key accepted: {:?}", key.to_array());
     assert!(client.get_signer_rotation_proposal().is_none());
-    assert_eq!(client.get_signer_key(), None);
+    assert_eq!(
+        client.get_signer_key(),
+        Some(default_signer_key(&client.env))
+    );
 }
 
 #[test]
@@ -3703,7 +3856,7 @@ fn test_execute_revalidates_the_stored_signer_key() {
     let result = client.try_execute_signer_rotation(&admins[0], &hash);
 
     assert!(result.is_err());
-    assert_eq!(client.get_signer_key(), None);
+    assert_eq!(client.get_signer_key(), Some(default_signer_key(&env)));
 }
 
 #[test]
@@ -3722,8 +3875,32 @@ fn test_signer_rotation_single_admin_refused() {
     let result = client.try_execute_signer_rotation(&admins[0], &hash);
 
     assert!(result.is_err());
-    assert_eq!(client.get_signer_key(), None);
+    assert_eq!(client.get_signer_key(), Some(default_signer_key(&env)));
     assert!(client.get_signer_rotation_proposal().is_some());
+}
+
+#[test]
+fn test_signer_rotation_still_requires_the_timelock_after_construction() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admins) = create_token(&env);
+    let initial = client.get_signer_key().unwrap();
+    let new_key = signer_key_from_seed(&env, 0x72);
+
+    client.propose_signer_rotation(&admins[0], &new_key);
+    approve_signer_rotation_signed(&client, &admins[1]);
+    approve_signer_rotation_signed(&client, &admins[2]);
+    let hash = client.get_signer_rotation_hash().unwrap();
+
+    // Full threshold reached, but the 72 h review window has not elapsed.
+    assert!(client
+        .try_execute_signer_rotation(&admins[0], &hash)
+        .is_err());
+    assert_eq!(client.get_signer_key(), Some(initial));
+
+    advance_past_the_timelock(&env);
+    client.execute_signer_rotation(&admins[0], &hash);
+    assert_eq!(client.get_signer_key(), Some(new_key));
 }
 
 #[test]
@@ -3749,14 +3926,14 @@ fn test_signer_key_rotated_event_contents() {
     approve_signer_rotation_signed(&client, &admins[2]);
 
     // Reaching the threshold does not rotate anything: execution is explicit.
-    assert_eq!(client.get_signer_key(), None);
+    assert_eq!(client.get_signer_key(), Some(default_signer_key(&env)));
 
     client.execute_signer_rotation(&admins[0], &proposal_id);
 
     // Read the events immediately: the test host keeps only the events of the
     // last contract invocation.
     let expected = crate::event::SignerKeyRotated {
-        old_signer: None,
+        old_signer: Some(default_signer_key(&env)),
         new_signer: new_key.clone(),
         proposal_id,
         approvals: vec![
@@ -3999,7 +4176,7 @@ fn test_emergency_pause_independent_of_upgrade() {
 // ============================================================
 
 fn create_token_with<'a>(
-    env: &Env,
+    env: &'a Env,
     admin_count: u32,
     threshold: u32,
 ) -> (LunarxyTokenClient<'a>, soroban_sdk::Vec<Address>) {
@@ -4007,17 +4184,16 @@ fn create_token_with<'a>(
     for _ in 0..admin_count {
         admins.push_back(Address::generate(env));
     }
-    let contract_id = env.register(
-        LunarxyToken,
-        (
-            admins.clone(),
-            threshold,
-            String::from_str(env, "LUNARXY"),
-            String::from_str(env, "LUNARXY"),
-            test_network_id(env),
-        ),
+    let registry_id = env.register(MockComplianceRegistry, (true,));
+    let client = register_token(
+        env,
+        admins.clone(),
+        threshold,
+        &registry_id,
+        &default_signer_key(env),
+        soroban_sdk::Vec::new(env),
     );
-    (LunarxyTokenClient::new(env, &contract_id), admins)
+    (client, admins)
 }
 
 #[test]
@@ -5490,21 +5666,11 @@ fn test_expired_registry_replacement_emits_superseded_event() {
     );
 }
 
-/// End-to-end bootstrap of the registry on a freshly deployed token.
-///
-/// A new token has no inspector configured, so `transfer` and `user_mint` fail
-/// closed until the administrator committee proposes, approves and executes the
-/// registry change and the 72 h timelock elapses. This test deliberately builds
-/// the token without `install_compliance_registry` (which writes the address
-/// straight into storage) and drives the real proposal lifecycle instead.
-///
-/// Finding: the constructor does not accept a registry address, so **every**
-/// new deployment starts inside the fail-closed window and needs a full
-/// M-of-N proposal plus timelock before it can move a holder position. That is
-/// documented rather than fixed: widening the constructor would change the
-/// deployment ABI and bypass the review the proposal exists to provide.
+/// A freshly constructed token is fully configured: the constructor stores the
+/// registry, so `transfer` works with no proposal and no timelock. A later
+/// registry change still needs the M-of-N flow and the 72 h review window.
 #[test]
-fn test_registry_bootstrap_end_to_end() {
+fn test_constructor_configures_registry_and_later_change_is_timelocked() {
     let env = Env::default();
     env.mock_all_auths();
 
@@ -5515,68 +5681,61 @@ fn test_registry_bootstrap_end_to_end() {
         Address::generate(&env),
         Address::generate(&env),
     ];
-    let contract_id = env.register(
-        LunarxyToken,
-        (
-            vec![
-                &env,
-                admins[0].clone(),
-                admins[1].clone(),
-                admins[2].clone(),
-                admins[3].clone(),
-                admins[4].clone(),
-            ],
-            3u32,
-            String::from_str(&env, "LUNARXY"),
-            String::from_str(&env, "LUNARXY"),
-            test_network_id(&env),
-        ),
-    );
-    let client = LunarxyTokenClient::new(&env, &contract_id);
-
-    // No registry: every position move is denied.
-    assert_eq!(client.get_compliance_registry(), None);
-    let holder = Address::generate(&env);
-    let recipient = Address::generate(&env);
-    seed_balance(&env, &contract_id, &holder, 500);
-
-    assert!(client.try_transfer(&holder, &recipient, &10).is_err());
-    assert_eq!(client.balance(&recipient), 0);
-    assert!(client
-        .try_user_mint(
-            &holder,
-            &1,
-            &1,
-            &BytesN::from_array(&env, &[0u8; 16]),
-            &0,
-            &EXPIRES_AT,
-            &BytesN::from_array(&env, &[0u8; 64]),
-        )
-        .is_err());
-
-    // Real bootstrap path: propose, approve to threshold, wait, execute.
     let registry = register_second_registry(&env);
-    client.propose_compliance_registry(&admins[0], &registry.address);
-    approve_registry_signed(&client, &admins[1]);
-    approve_registry_signed(&client, &admins[2]);
+    let client = register_token(
+        &env,
+        vec![
+            &env,
+            admins[0].clone(),
+            admins[1].clone(),
+            admins[2].clone(),
+            admins[3].clone(),
+            admins[4].clone(),
+        ],
+        3u32,
+        &registry.address,
+        &default_signer_key(&env),
+        soroban_sdk::Vec::new(&env),
+    );
 
-    // Still inside the window: the address has not changed.
-    assert_eq!(client.get_compliance_registry(), None);
-    assert!(client.try_transfer(&holder, &recipient, &10).is_err());
-
-    advance_past_the_timelock(&env);
-    let hash = client.get_compliance_proposal_hash().unwrap();
-    client.execute_compliance_registry(&admins[0], &hash);
-
+    // No bootstrap proposal: the constructor already wired the registry.
     assert_eq!(
         client.get_compliance_registry(),
         Some(registry.address.clone())
     );
     assert!(client.get_compliance_proposal().is_none());
 
-    // With the registry wired, the same transfer now succeeds.
+    let holder = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    seed_balance(&env, &client.address, &holder, 500);
+
     client.transfer(&holder, &recipient, &10);
     assert_eq!(client.balance(&recipient), 10);
+
+    // A later registry change is not instant: threshold reached is not applied
+    // until the timelock elapses and an administrator executes it.
+    let replacement = register_second_registry(&env);
+    client.propose_compliance_registry(&admins[0], &replacement.address);
+    approve_registry_signed(&client, &admins[1]);
+    approve_registry_signed(&client, &admins[2]);
+
+    let hash = client.get_compliance_proposal_hash().unwrap();
+    assert!(client
+        .try_execute_compliance_registry(&admins[0], &hash)
+        .is_err());
+    assert_eq!(
+        client.get_compliance_registry(),
+        Some(registry.address.clone())
+    );
+
+    advance_past_the_timelock(&env);
+    client.execute_compliance_registry(&admins[0], &hash);
+
+    assert_eq!(
+        client.get_compliance_registry(),
+        Some(replacement.address.clone())
+    );
+    assert!(client.get_compliance_proposal().is_none());
 }
 
 #[test]

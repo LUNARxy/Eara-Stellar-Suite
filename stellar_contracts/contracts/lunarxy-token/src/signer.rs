@@ -76,10 +76,10 @@ fn is_canonical_y(bytes: &[u8; 32]) -> bool {
 /// The host only uses the key when it verifies a signature, and standard
 /// Ed25519 verification accepts any point that decompresses, including the
 /// small-order ones. This check is therefore the only place a malformed key is
-/// refused. It runs both when the rotation is proposed and again when it
-/// executes, so a proposal can never install a key the current code would
-/// reject.
-fn validate_signer_key(key: &BytesN<32>) {
+/// refused. It runs at construction, when a rotation is proposed and again when
+/// it executes, so neither the constructor nor a proposal can install a key the
+/// current code would reject.
+pub(crate) fn validate_signer_key(key: &BytesN<32>) {
     let bytes = key.to_array();
     if bytes == [0u8; 32] {
         panic!("invalid signer key");

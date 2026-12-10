@@ -3,15 +3,15 @@
 | Contract | Tests |
 |---|---|
 | `compliant-id` | 72 |
-| `lunarxy-token` | 207 |
+| `lunarxy-token` | 213 |
 | `simple-token` | 11 |
-| **Total** | **290** |
+| **Total** | **296** |
 
-The counts are the `#[test]` functions in the workspace on 2026-12-04, run with `cargo test` from
+The counts are the `#[test]` functions in the workspace on 2026-12-08, run with `cargo test` from
 `stellar_contracts/`. Per-scenario traceability for the security work lives in
 `docs/security-test-matrix.md` at the repository root.
 
-The 2026-12-04 count includes the ten tests added by commit `9d776b7` (post-hardening adversarial
+The count includes the ten tests added by commit `9d776b7` (post-hardening adversarial
 review):
 
 - `compliant-id` (5): `test_expired_issuer_proposal_can_be_replaced_and_executed`,
@@ -21,9 +21,16 @@ review):
 - `lunarxy-token` (5): `test_recovery_approval_rejected_after_expiry`,
   `test_expired_recovery_replacement_emits_superseded_event`,
   `test_registry_approval_rejected_after_expiry`,
-  `test_expired_registry_replacement_emits_superseded_event`, and the registry bootstrap
-  end-to-end test `test_registry_bootstrap_end_to_end` (propose, approve and execute a
-  `compliance_registry` change, then exercise the token against the live registry).
+  `test_expired_registry_replacement_emits_superseded_event`, and the registry end-to-end test
+  `test_registry_bootstrap_end_to_end`, reworked in the constructor-configuration change as
+  `test_constructor_configures_registry_and_later_change_is_timelocked` (a fresh token is usable
+  from the constructor; a later `compliance_registry` change still needs propose, approve and the
+  timelock).
+
+The 2026-12-08 constructor-configuration change added six more: `test_constructor_configures_a_usable_token`,
+`test_constructor_rejects_invalid_signer_key`, `test_constructor_rejects_registry_as_self`,
+`test_constructor_rejects_payment_token_as_self`, `test_constructor_rejects_duplicate_payment_tokens`
+and `test_signer_rotation_still_requires_the_timelock_after_construction`.
 
 ---
 

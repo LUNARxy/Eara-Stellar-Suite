@@ -73,7 +73,7 @@ pub fn read_registry(e: &Env) -> Option<Address> {
     e.storage().instance().get(&DataKey::ComplianceRegistry)
 }
 
-fn write_registry(e: &Env, registry: &Address) {
+pub(crate) fn write_registry(e: &Env, registry: &Address) {
     e.storage()
         .instance()
         .set(&DataKey::ComplianceRegistry, registry);

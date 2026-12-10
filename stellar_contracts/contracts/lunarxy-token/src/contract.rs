@@ -49,6 +49,20 @@ pub struct LunarxyToken;
 // and any caller of the removed entry points (`LunarxyAdminService.mint` /
 // `setSignerKey`, `scripts/set-signer-key.sh`) must move to the new flow.
 //
+// Constructor note: `__constructor` now takes the compliance registry, the
+// mint signer key and the initial payment-token allowlist, so a freshly
+// deployed token is fully configured and can mint without any proposal or
+// timelock. Those three values are validated at construction with the same
+// checks later changes use (D-09 key validation, no self-addresses, no
+// duplicate payment tokens); an empty allowlist is allowed for a fiat-only
+// token. Later changes are unchanged: registry and signer replacements still go
+// through the M-of-N `propose_/approve_/execute_*` flow with the 72 h timelock.
+//
+// Storage note: `DataKey` only gained variants at the end, so existing
+// balances, nonces and configuration keep their encodings. Proposal structs
+// gained trailing fields, so cancel any active proposal before upgrading a
+// live contract; otherwise its stored bytes will not decode.
+//
 // Recovery and registry windows (D-10): `RecoveryProposal` and
 // `ComplianceRegistryProposal` now carry `execute_after` and `expires_at`, both
 // use the governance timelock (72 h default) and the 7-day `PROPOSAL_VALIDITY`,
@@ -181,6 +195,9 @@ impl LunarxyToken {
         name: String,
         symbol: String,
         network_id: BytesN<32>,
+        compliance_registry: Address,
+        signer_key: BytesN<32>,
+        payment_tokens: Vec<Address>,
     ) {
         if threshold < 1 {
             panic!("threshold must be at least 1");
@@ -191,6 +208,14 @@ impl LunarxyToken {
 
         check_no_duplicate_admins(&admins);
         check_admin_set_bounds(admins.len());
+
+        // Validate every configuration value before writing anything, so a bad
+        // deployment leaves no half-configured contract behind.
+        if compliance_registry == env.current_contract_address() {
+            panic!("compliance registry cannot be the token contract");
+        }
+        signer::validate_signer_key(&signer_key);
+        payment::validate_payment_tokens(&env, &payment_tokens);
 
         admin::write_admins(&env, &admins);
         admin::write_threshold(&env, threshold);
@@ -204,6 +229,15 @@ impl LunarxyToken {
         env.storage()
             .instance()
             .set(&DataKey::GovernanceEpoch, &1u32);
+
+        // A new token is usable immediately: the registry it consults, the
+        // signer key that authorizes mints and the payment-token allowlist are
+        // set here instead of waiting for a proposal and the 72 h timelock.
+        compliance::write_registry(&env, &compliance_registry);
+        env.storage()
+            .instance()
+            .set(&DataKey::SignerKey, &signer_key);
+        payment::write_payment_tokens(&env, &payment_tokens);
 
         // Start the instance clock at the bump amount, so governance and
         // configuration entries are not immediately close to archival.

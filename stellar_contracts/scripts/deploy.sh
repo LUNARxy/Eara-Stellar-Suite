@@ -17,7 +17,10 @@
 #       --admin-keys "admin1,admin2,admin3" \
 #       --threshold 2 \
 #       --name "LUNARXY" \
-#       --symbol "LUNARXY"
+#       --symbol "LUNARXY" \
+#       --compliance-registry CXXXXXXXXX... \
+#       --signer-key <64-char-ed25519-public-key-hex> \
+#       --payment-tokens CTOKEN1...,CTOKEN2...
 #
 #   ./scripts/deploy.sh upgrade \
 #       --network testnet \
@@ -154,6 +157,26 @@ admins_to_json() {
 }
 
 # ---------------------------------------------------------------------------
+# Derive the constructor's network_id (SHA-256 of the network passphrase).
+# `local` has no canonical passphrase, so it needs an explicit --network-id.
+# ---------------------------------------------------------------------------
+network_passphrase() {
+  case "$1" in
+    testnet)   echo "Test SDF Network ; September 2015" ;;
+    mainnet)   echo "Public Global Stellar Network ; September 2015" ;;
+    futurenet) echo "Test SDF Future Network ; October 2022" ;;
+    *)         echo "" ;;
+  esac
+}
+
+network_id_from_network() {
+  local passphrase
+  passphrase=$(network_passphrase "$1")
+  [[ -z "$passphrase" ]] && return 1
+  printf '%s' "$passphrase" | sha256sum | awk '{print $1}'
+}
+
+# ---------------------------------------------------------------------------
 # Save deployment state to deployed/<network>.env
 # ---------------------------------------------------------------------------
 save_deployed_env() {
@@ -215,16 +238,21 @@ _invoke_view() {
 # ---------------------------------------------------------------------------
 subcmd_deploy() {
   local network="" source="" admins="" admin_keys="" threshold="" name="" symbol=""
+  local compliance_registry="" signer_key="" payment_tokens="" network_id=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --network)    network="$2";    shift 2 ;;
-      --source)     source="$2";     shift 2 ;;
-      --admins)     admins="$2";     shift 2 ;;
-      --admin-keys) admin_keys="$2"; shift 2 ;;
-      --threshold)  threshold="$2";  shift 2 ;;
-      --name)       name="$2";       shift 2 ;;
-      --symbol)     symbol="$2";     shift 2 ;;
+      --network)             network="$2";             shift 2 ;;
+      --source)              source="$2";              shift 2 ;;
+      --admins)              admins="$2";              shift 2 ;;
+      --admin-keys)          admin_keys="$2";          shift 2 ;;
+      --threshold)           threshold="$2";           shift 2 ;;
+      --name)                name="$2";                shift 2 ;;
+      --symbol)              symbol="$2";              shift 2 ;;
+      --compliance-registry) compliance_registry="$2"; shift 2 ;;
+      --signer-key)          signer_key="$2";          shift 2 ;;
+      --payment-tokens)      payment_tokens="$2";      shift 2 ;;
+      --network-id)          network_id="$2";          shift 2 ;;
       *) die "Unknown flag for deploy: $1" ;;
     esac
   done
@@ -247,8 +275,21 @@ subcmd_deploy() {
   fi
   [[ -z "$name"      ]] && die "--name is required (token name)"
   [[ -z "$symbol"    ]] && die "--symbol is required (token symbol)"
+  [[ -z "$compliance_registry" ]] && die "--compliance-registry is required (Compliant-ID contract address)"
+  [[ -z "$signer_key" ]] && die "--signer-key is required (64-char Ed25519 public key hex)"
+  [[ "$signer_key" =~ ^[0-9a-fA-F]{64}$ ]] \
+    || die "--signer-key must be 64 hex characters (32-byte Ed25519 public key)"
 
   network=$(validate_network "$network")
+
+  # The constructor binds the token to a network; derive the id from the
+  # passphrase unless the caller supplied one (local networks need it).
+  if [[ -z "$network_id" ]]; then
+    network_id=$(network_id_from_network "$network" || true)
+    [[ -z "$network_id" ]] && die "--network-id is required for network '${network}' (64-char hex SHA-256 of the passphrase)"
+  fi
+  [[ "$network_id" =~ ^[0-9a-fA-F]{64}$ ]] \
+    || die "--network-id must be 64 hex characters"
 
   # Validate admin count (contract enforces min 3, max 10)
   local admin_count
@@ -272,14 +313,21 @@ subcmd_deploy() {
   local wasm_hash
   wasm_hash=$(upload_wasm "$source" "$network")
 
-  local admins_json
+  local admins_json payment_tokens_json
   admins_json=$(admins_to_json "$admins")
+  payment_tokens_json="[]"
+  if [[ -n "$payment_tokens" ]]; then
+    payment_tokens_json=$(admins_to_json "$payment_tokens")
+  fi
 
   header "Deploying contract on ${network}"
   info "Admins (${admin_count}): ${admins_json}"
   info "Threshold:  ${threshold}"
   info "Name:       ${name}"
   info "Symbol:     ${symbol}"
+  info "Registry:   ${compliance_registry}"
+  info "Signer key: ${signer_key}"
+  info "Pay tokens: ${payment_tokens_json}"
 
   # Use --alias so the CLI stores the contract-id; use tee to capture output
   # without $() to avoid any interactive-mode issues. The capture file lives in
@@ -300,6 +348,10 @@ subcmd_deploy() {
     --threshold "${threshold}" \
     --name "${name}" \
     --symbol "${symbol}" \
+    --network_id "${network_id}" \
+    --compliance_registry "${compliance_registry}" \
+    --signer_key "${signer_key}" \
+    --payment_tokens "${payment_tokens_json}" \
     2>&1 | tee "${deploy_out}" >&2
 
   # Parse contract ID (C + 55 base32 chars)
@@ -324,7 +376,8 @@ subcmd_deploy() {
   echo "  # Verify deployment:" >&2
   echo "  ./scripts/deploy.sh info --network ${network}" >&2
   echo >&2
-  echo "  # Propose the Ed25519 signer key for user_mint (M-of-N rotation):" >&2
+  echo "  # The signer key, registry and payment allowlist are already configured." >&2
+  echo "  # To change the signer later, use the M-of-N rotation (72 h timelock):" >&2
   echo "  ./scripts/set-signer-key.sh propose --network ${network} \\" >&2
   echo "    --source <ADMIN_PROFILE> --signer-key <ED25519_PUBLIC_KEY_HEX>" >&2
   echo >&2
@@ -510,6 +563,11 @@ ${BOLD}Flags — deploy:${RESET}
   --threshold <n>                     Minimum approvals for multi-sig actions (required)
   --name <str>                        Token name (required)
   --symbol <str>                      Token symbol (required)
+  --compliance-registry <C...>        Compliant-ID registry the token consults (required)
+  --signer-key <hex>                  32-byte Ed25519 public key that authorizes mints (required)
+  --payment-tokens <C...,C...>        Initial payment-token allowlist (optional, empty = fiat only)
+  --network-id <hex>                  32-byte network id; derived from --network when omitted
+                                      (required for `local`)
 
 ${BOLD}Flags — upgrade:${RESET}
   --network <testnet|mainnet|local>   Target network (required)
@@ -530,7 +588,10 @@ ${BOLD}Examples:${RESET}
       --admins "GAAA...,GBBB...,GCCC..." \\
       --threshold 2 \\
       --name "LUNARXY" \\
-      --symbol "LUNARXY"
+      --symbol "LUNARXY" \\
+      --compliance-registry "CREGISTRY..." \\
+      --signer-key "<64-hex-ed25519-public-key>" \\
+      --payment-tokens "CTOKEN..."
 
   # Initial deploy using stellar keys profile names (auto-resolves to G... addresses)
   ./scripts/deploy.sh deploy \\
@@ -539,7 +600,9 @@ ${BOLD}Examples:${RESET}
       --admin-keys "admin1,admin2,admin3" \\
       --threshold 2 \\
       --name "LUNARXY" \\
-      --symbol "LUNARXY"
+      --symbol "LUNARXY" \\
+      --compliance-registry "CREGISTRY..." \\
+      --signer-key "<64-hex-ed25519-public-key>"
 
   # Propose an upgrade (after editing the contract source)
   ./scripts/deploy.sh upgrade \\

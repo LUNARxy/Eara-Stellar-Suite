@@ -2,8 +2,10 @@
 //!
 //! `user_mint_with_token` accepts payment only in tokens on this list, so a
 //! substituted or malicious token contract cannot be used to fake a payment.
-//! The list is empty at construction (default deny) and changes only when the
-//! configured threshold of administrators approves the same proposal.
+//! The constructor may seed the list (an empty list is valid: the contract then
+//! supports fiat-only issuance until a token is allowlisted), and every later
+//! change needs the configured threshold of administrators to approve the same
+//! proposal.
 
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
@@ -32,7 +34,28 @@ pub fn require_allowed_payment_token(e: &Env, token: &Address) {
     }
 }
 
-fn write_payment_tokens(e: &Env, tokens: &Vec<Address>) {
+/// Reject a constructor-supplied allowlist that could never be used safely:
+/// a duplicate entry (the removal path would leave an ambiguous list) and the
+/// token's own address (it is not a payment asset, and paying itself would be
+/// a no-op that fakes the treasury delta). An empty list is accepted: a token
+/// deployed for fiat-only purchases has no allowlisted asset until the
+/// committee adds one.
+pub(crate) fn validate_payment_tokens(e: &Env, tokens: &Vec<Address>) {
+    let self_address = e.current_contract_address();
+    for i in 0..tokens.len() {
+        let token = tokens.get(i).unwrap();
+        if token == self_address {
+            panic!("payment token cannot be the token contract");
+        }
+        for j in (i + 1)..tokens.len() {
+            if tokens.get(j).unwrap() == token {
+                panic!("duplicate payment token");
+            }
+        }
+    }
+}
+
+pub(crate) fn write_payment_tokens(e: &Env, tokens: &Vec<Address>) {
     e.storage().instance().set(&DataKey::PaymentTokens, tokens);
     extend_instance_ttl(e);
 }
