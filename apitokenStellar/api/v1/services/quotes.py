@@ -35,7 +35,15 @@ from blockchain.stellar.stellar_utils import resolve_payment_token_address
 MAX_QUOTE_AMOUNT = 10**15
 MAX_QUOTE_TOTAL_PAYMENT = 2**127 - 1
 
-DEFAULT_QUOTE_TTL_SECONDS = 300
+# A self-service (crypto) quote is authorised twice in the wallet — `approve` on
+# the payment token, then `user_mint_with_token` on the invest contract — and the
+# first signature has to be confirmed on chain before the second one is
+# simulated. The window therefore covers two wallet prompts plus at least one
+# ledger close, which 5 minutes did not: the mint simulation then hit
+# `check_quote_not_expired` and surfaced only as an opaque contract panic. 15
+# minutes bounds how long a quoted price stays executable; callers that need
+# another window pass `ttl_seconds` (still capped by `MAX_QUOTE_TTL_SECONDS`).
+DEFAULT_QUOTE_TTL_SECONDS = 900
 MAX_QUOTE_TTL_SECONDS = 3600
 
 ROUNDING_QUANTUM = Decimal("1")

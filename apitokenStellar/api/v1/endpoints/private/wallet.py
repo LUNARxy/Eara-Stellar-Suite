@@ -19,7 +19,7 @@ from api.v1.base.base_wallet import _get_wallet_value
 from api.v1.emails import emails
 from api.v1.models import models_user, models_invest
 from api.v1.services.idempotency import run_idempotent
-from api.v1.services.money import display_minor, to_minor_http
+from api.v1.services.money import display_minor, display_string_minor, normalize_currency, to_minor_http
 from api.v1.services.wallet_ledger import debit
 from api.v1.services.wallet_identity import bind_wallet, create_challenge
 
@@ -148,6 +148,10 @@ def read_wallet_data_all_users(
             aux.user_id = item.UsersInvest.user_id
             aux.user_email = item.User.email
             aux.value = display_minor(item.UsersInvest.value, item.UsersInvest.currency)
+            aux.value_display = display_string_minor(
+                item.UsersInvest.value, item.UsersInvest.currency
+            )
+            aux.currency = normalize_currency(item.UsersInvest.currency)
             aux.iban = item.UsersInvest.iban
             aux.type = item.UsersInvest.type
             aux.buy_subtype = item.UsersInvest.buy_subtype
@@ -192,6 +196,10 @@ def read_wallet_data_user(
         aux = Object()
         aux.id = item.UsersInvest.id
         aux.value = display_minor(item.UsersInvest.value, item.UsersInvest.currency)
+        aux.value_display = display_string_minor(
+            item.UsersInvest.value, item.UsersInvest.currency
+        )
+        aux.currency = normalize_currency(item.UsersInvest.currency)
         aux.parent_id = item.UsersInvest.parent_id
         aux.type = item.UsersInvest.type
         aux.iban = item.UsersInvest.iban

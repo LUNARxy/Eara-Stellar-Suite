@@ -14,7 +14,7 @@ from api.v1.base.base_user import _get_profit_percentage_invest_user
 from api.v1.endpoints.private.portfolio_nuevo import _get_list_balance_invest_profits
 from api.v1.models import models_user, models_invest
 from api.v1.services.currency import currency_for as _currency_for
-from api.v1.services.money import display_minor
+from api.v1.services.money import display_minor, display_money, display_string_minor
 
 
 def _get_user_invest_all_for_activity(
@@ -56,10 +56,23 @@ def _get_user_invest_all_for_activity(
         aux.price_token = display_minor(
             item.UsersInvest.price_token, item.UsersInvest.currency
         )
+        # `price_token` / `value` keep their legacy shape (fiat in major units,
+        # XLM still in stroops) for the consumers that already read them. The
+        # display pair below is what a screen should render: it carries the
+        # scale and the currency, so no client can assume `$` or an exponent.
+        aux.price_token_display, aux.currency = display_money(
+            item.UsersInvest.price_token, item.UsersInvest.currency
+        )
         aux.num_tokens = item.UsersInvest.num_tokens
         aux.phase = item.UsersInvest.phase
         aux.value = display_minor(item.UsersInvest.value, item.UsersInvest.currency)
+        aux.value_display = display_string_minor(
+            item.UsersInvest.value, item.UsersInvest.currency
+        )
         aux.fees = display_minor(item.UsersInvest.fees, item.UsersInvest.currency)
+        aux.fees_display = display_string_minor(
+            item.UsersInvest.fees, item.UsersInvest.currency
+        )
         aux.type = item.UsersInvest.type
         aux.buy_subtype = item.UsersInvest.buy_subtype
         aux.tx = item.UsersInvest.tx
@@ -221,9 +234,9 @@ def _get_value_profits_in_date(
     if total_profit and total_profit.total_value:
         total_profit_value = total_profit.total_value
 
-    return display_minor(
-        total_sold + total_profit_value, _currency_for(db, user_id, invest_id)
-    )
+    currency = _currency_for(db, user_id, invest_id)
+    total = total_sold + total_profit_value
+    return display_minor(total, currency), display_string_minor(total, currency)
 
 
 def _get_value_tokens_in_date(
@@ -279,8 +292,12 @@ def _get_users_invest_buy(
         obj.phase = item.phase
         obj.type = item.type
         obj.price_token = display_minor(item.price_token, item.currency)
+        obj.price_token_display, obj.currency = display_money(
+            item.price_token, item.currency
+        )
         obj.num_tokens = item.num_tokens
         obj.value = display_minor(item.value, item.currency)
+        obj.value_display = display_string_minor(item.value, item.currency)
         obj.date_created = item.date_created
         obj.other_user_id = item.other_user_id
         obj.profit_id = item.profit_id
@@ -340,8 +357,12 @@ def _get_users_invest_refund(
         obj.phase = item.phase
         obj.type = item.type
         obj.price_token = display_minor(item.price_token, item.currency)
+        obj.price_token_display, obj.currency = display_money(
+            item.price_token, item.currency
+        )
         obj.num_tokens = item.num_tokens
         obj.value = display_minor(item.value, item.currency)
+        obj.value_display = display_string_minor(item.value, item.currency)
         obj.date_created = item.date_created
         obj.other_user_id = item.other_user_id
         list_invest_out.append(obj)
@@ -376,8 +397,12 @@ def _get_users_invest_sold(
         obj.invest_id = item.invest_id
         obj.type = item.type
         obj.price_token = display_minor(item.price_token, item.currency)
+        obj.price_token_display, obj.currency = display_money(
+            item.price_token, item.currency
+        )
         obj.num_tokens = item.num_tokens
         obj.value = display_minor(item.value, item.currency)
+        obj.value_display = display_string_minor(item.value, item.currency)
         obj.date_created = item.date_created
         list_out.append(obj)
     return list_out
@@ -426,10 +451,16 @@ def _get_invest_data_for_invest_user(
         q = q.filter(models_user.UsersInvest.user_id == user_id)
         q = q.filter(models_user.UsersInvest.type == const.USERS_INVEST_TYPE_CLOSE_PROJECT_REFUND)
         refund_value = q.first()
+        # La moneda es la de las transacciones del usuario en ese proyecto, no
+        # la de la devolución: el proyecto puede no tener devolución y aun así
+        # necesitar su escala para los importes de la tabla.
+        invest_currency = _currency_for(db, user_id, item_invest.id)
+        refund_value_display = None
         if refund_value:
-            refund_value = display_minor(
-                refund_value.value, _currency_for(db, user_id, item_invest.id)
+            refund_value_display = display_string_minor(
+                refund_value.value, invest_currency
             )
+            refund_value = display_minor(refund_value.value, invest_currency)
 
         obj = Object()
         obj.id = item_invest.id
@@ -442,7 +473,9 @@ def _get_invest_data_for_invest_user(
         obj.file = item_invest.file
         obj.token_abbreviation = item_invest.token_abbreviation
         obj.status = status_invest
+        obj.currency = invest_currency
         obj.refund_value = refund_value
+        obj.refund_value_display = refund_value_display
         list_invest_out.append(obj)
     return list_invest_out
 
@@ -474,7 +507,7 @@ def _get_invest_profits_acumulated(
         aux.invest_id = invest_id
         aux.type = item.type
         aux.date_created = item.date_created
-        aux.profit_value = _get_value_profits_in_date(db=db, date_end=item.date_created, invest_id=invest_id, user_id=user_id, category_id=category_id)
+        aux.profit_value, aux.profit_value_display = _get_value_profits_in_date(db=db, date_end=item.date_created, invest_id=invest_id, user_id=user_id, category_id=category_id)
         list_profits.append(aux)
 
     return list_profits

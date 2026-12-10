@@ -19,7 +19,7 @@ from api.v1.services.access import require_platform_admin
 from api.v1.services.html_sanitizer import sanitize_html
 
 from api.v1.deps import _get_db
-from api.v1.services.money import display_minor
+from api.v1.services.money import display_minor, display_string_minor
 from api.v1.services.currency import currency_for
 from api.v1.emails import emails, emails_admin
 from api.v1.models import models_invest, models_user
@@ -353,6 +353,8 @@ def read_investors_to_close_invest(
     investors = _get_users_invest_list_to_close_project(db=db, invest_id=invest_id)
     currency = currency_for(db, invest_id=invest_id)
     for investor in investors:
+        investor.value_display = display_string_minor(investor.value, currency)
+        investor.currency = currency
         investor.value = display_minor(investor.value, currency)
     aux.list_investors = investors
     return aux

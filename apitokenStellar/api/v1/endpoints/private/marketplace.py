@@ -45,7 +45,7 @@ from api.v1.services.fiat_issuance import approve_and_issue
 from api.v1.services.custodial_delivery import deliver_position, get_position
 from api.v1.services.idempotency import run_idempotent
 from api.v1.services.access import require_invest_access
-from api.v1.services.money import display_minor
+from api.v1.services.money import display_minor, display_string_minor
 from api.v1.services.orders import (
     CREATED,
     CRYPTO_KIND,
@@ -191,7 +191,11 @@ def read_users_investors_projects(
         aux.email = user_invest.email
         aux.user_invest_id = user_invest.id
         aux.value = user_invest.num_tokens * user_invest.price_token
+        aux.value_display = display_string_minor(aux.value, user_invest.currency)
         aux.price_token = user_invest.price_token
+        aux.price_token_display = display_string_minor(
+            user_invest.price_token, user_invest.currency
+        )
         aux.currency = user_invest.currency
         aux.num_tokens = user_invest.num_tokens
         aux.phase = user_invest.phase
@@ -263,7 +267,10 @@ def read_investors_refund_list(
         aux.user_id = item.user_id
         aux.num_tokens = item.num_tokens
         aux.price_token = item.price_token
+        aux.price_token_display = item.price_token_display
         aux.value = item.value
+        aux.value_display = item.value_display
+        aux.currency = item.currency
         aux.phase = item.phase
         list_out.append(aux)
 

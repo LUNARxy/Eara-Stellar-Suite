@@ -11,6 +11,9 @@ are strict on purpose:
     `SecretBackendError`; falling back to a plaintext column would resurrect a
     key the operator believes is retired.
   - Writes are idempotent (create-or-update), so rotation is just a store.
+  - Creation only happens through `ensure_invest_signer` / `ensure_invest_relayer`
+    with `cas=0`: the key is written once, when it is absent, and every later
+    caller adopts it. Nothing else mints a key behind an operator's back.
   - A denied read is explicit (`SecretPermissionError`) and never falls back to
     another source. The token is per workload: the API, the seed job and a
     deployment worker each get their own policy (docker/vault/policies), so a
@@ -184,38 +187,9 @@ class VaultClient:
         value the contract will ever verify. An existing key is never overwritten:
         replacing it would silently invalidate the on-chain `signer_key`.
         """
-        path = self.invest_signer_path(invest_id)
-
-        try:
-            return self._get(path), False
-        except SecretNotFoundError:
-            pass
-
-        candidate = factory()
-        if not candidate:
-            raise ValueError("refusing to store an empty signer secret")
-
-        try:
-            self.client.secrets.kv.v2.create_or_update_secret(
-                path=path,
-                secret={"value": candidate},
-                mount_point=_KV_MOUNT,
-                cas=0,
-            )
-        except (hvac.exceptions.Forbidden, hvac.exceptions.Unauthorized) as exc:
-            logging.error("Vault denied creating %s: %s", path, exc)
-            raise SecretPermissionError(path, str(exc)) from exc
-        except Exception as exc:  # hvac raises bare exceptions
-            # Either the write failed or another writer created the entry first.
-            # Re-read: if a value is there, it is the authoritative one.
-            try:
-                return self._get(path), False
-            except SecretNotFoundError:
-                logging.error("Vault backend error creating %s: %s", path, exc)
-                raise SecretBackendError(path, str(exc)) from exc
-
-        logging.info("Created signer for invest %s in Vault", invest_id)
-        return candidate, True
+        return self._ensure_secret(
+            self.invest_signer_path(invest_id), factory, "signer", invest_id
+        )
 
     def get_invest_relayer(self, invest_id: int) -> str:
         """Soroban source account for custodial mints (`user_mint`).
@@ -226,6 +200,20 @@ class VaultClient:
 
     def store_invest_relayer(self, invest_id: int, secret: str) -> None:
         self._put(self.invest_relayer_path(invest_id), secret)
+
+    def ensure_invest_relayer(self, invest_id: int, factory: Callable[[], str]) -> Tuple[str, bool]:
+        """Return `(secret, created)` for the invest treasury key, created once.
+
+        Same compare-and-swap contract as the signer: `cas=0`, so a concurrent
+        caller adopts the winner's key instead of racing it, and an existing key
+        is never overwritten. Unlike the signer, the relayer is not referenced
+        on-chain — no contract stores its address — so creating it lazily is
+        safe. Overwriting it is not: the account holds every custodial mint of
+        the investment, and a rotation would strand that balance.
+        """
+        return self._ensure_secret(
+            self.invest_relayer_path(invest_id), factory, "relayer", invest_id
+        )
 
     def get_invest_relayer_address(self, invest_id: int) -> str:
         """Public address of the invest treasury, derived from the relayer key.
@@ -267,6 +255,47 @@ class VaultClient:
         self._put(self.platform_compliance_admin_path(), secret)
 
     # ─── Internals ────────────────────────────────────────────────────────────
+
+    def _ensure_secret(
+        self, secret_path: str, factory: Callable[[], str], kind: str, invest_id: int
+    ) -> Tuple[str, bool]:
+        """Create-or-adopt a single-field secret; the caller's factory fills it.
+
+        Read first so an existing secret is returned untouched, then write with
+        `cas=0` so two racing callers cannot both mint a key. A failed write is
+        re-read: if a value appeared, it is the authoritative one and the caller
+        adopts it. Anything else is a hard backend error.
+        """
+        try:
+            return self._get(secret_path), False
+        except SecretNotFoundError:
+            pass
+
+        candidate = factory()
+        if not candidate:
+            raise ValueError(f"refusing to store an empty {kind} secret")
+
+        try:
+            self.client.secrets.kv.v2.create_or_update_secret(
+                path=secret_path,
+                secret={"value": candidate},
+                mount_point=_KV_MOUNT,
+                cas=0,
+            )
+        except (hvac.exceptions.Forbidden, hvac.exceptions.Unauthorized) as exc:
+            logging.error("Vault denied creating %s: %s", secret_path, exc)
+            raise SecretPermissionError(secret_path, str(exc)) from exc
+        except Exception as exc:  # hvac raises bare exceptions
+            # Either the write failed or another writer created the entry first.
+            # Re-read: if a value is there, it is the authoritative one.
+            try:
+                return self._get(secret_path), False
+            except SecretNotFoundError:
+                logging.error("Vault backend error creating %s: %s", secret_path, exc)
+                raise SecretBackendError(secret_path, str(exc)) from exc
+
+        logging.info("Created %s for invest %s in Vault", kind, invest_id)
+        return candidate, True
 
     def _get(self, secret_path: str) -> str:
         try:

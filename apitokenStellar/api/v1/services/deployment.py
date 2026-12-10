@@ -13,16 +13,26 @@ Rules this module enforces, in order:
 2. **Bounded retries.** The claim stores an idempotency key derived from the
    invest and the constructor arguments. A retry must present the same key, so a
    failed attempt cannot be replayed with different admins.
-3. **Signer before deployment.** The per-invest signer is generated and written
-   to Vault with compare-and-swap (`cas=0`) before the contract exists, and
-   reused on retry. It is never overwritten.
-4. **Deterministic contract id.** The salt is derived from the idempotency key,
+3. **Treasury and signer before deployment.** The per-invest signer is generated
+   and written to Vault with compare-and-swap (`cas=0`) before the contract
+   exists, and reused on retry. It is never overwritten. Its public key goes into
+   the constructor, so the instance verifies signed mints immediately instead of
+   waiting for a signer-rotation proposal. The relayer (invest treasury) is
+   provisioned the same way, just before the signer: without it the invest would
+   be deployed but impossible to buy.
+4. **Server-derived constructor.** The compliance registry (config), the signer
+   key (Vault) and the payment tokens (network + invest configuration) are
+   resolved by the backend. The request never supplies them, and a missing value
+   fails closed before any network call. Only the signer is a new write, and it
+   happens once, before deployment.
+5. **Deterministic contract id.** The salt is derived from the idempotency key,
    so the contract id is known before the transaction is sent. A retry first
    probes that id and adopts an already-created contract instead of deploying a
-   second one.
-5. **Recorded once.** `contract_address` and `wasm_hash` are only ever filled,
+   second one. Server-derived values are left out of the key on purpose: a
+   config change must not move the id a retry is supposed to adopt.
+6. **Recorded once.** `contract_address` and `wasm_hash` are only ever filled,
    never overwritten; a divergence is reported, not silently replaced.
-6. **No false success.** An external failure leaves `failed` with a reason and
+7. **No false success.** An external failure leaves `failed` with a reason and
    any evidence already recorded, so `reconcile_deployments` or an operator can
    finish the job. It never reports `deployed` without a contract id.
 """
@@ -42,6 +52,8 @@ from stellar_sdk import Keypair, StrKey
 
 from api.v1 import const
 from api.v1.models import models_invest
+from api.v1.services.pricing import PRICE_TOKEN_SYMBOL
+from blockchain.stellar.network import is_contract_address
 from blockchain.stellar.stellar_deploy import (
     ContractProbeError,
     DeploymentResult,
@@ -50,6 +62,11 @@ from blockchain.stellar.stellar_deploy import (
     derive_contract_id,
     read_contract_wasm_hash,
 )
+from blockchain.stellar.stellar_utils import (
+    NATIVE_ASSET_MARKER,
+    resolve_payment_token_address,
+)
+from config import STELLAR_NETWORKS, settings
 from vault.vault_client import SecretBackendError, SecretNotFoundError, get_vault_client
 
 # A `deploying` claim with no contract id older than this is treated as an
@@ -87,7 +104,13 @@ class ClaimResult:
 def deployment_idempotency_key(
     invest_id: int, admins: List[str], threshold: int, name: str, symbol: str
 ) -> str:
-    """Digest of the deployment request; a retry must reproduce it exactly."""
+    """Digest of the deployment request; a retry must reproduce it exactly.
+
+    Only the operator's input is included. The registry, the signer key and the
+    payment tokens are server-derived and deliberately left out: hashing them
+    would change the salt when one of them changes, so a retry could no longer
+    recognise (and adopt) a contract the previous attempt already created.
+    """
     payload = {
         "invest_id": int(invest_id),
         "admins": sorted(admins),
@@ -213,6 +236,46 @@ def _record_signer(
         _touch_claim(db, invest_id, **values)
 
 
+def ensure_relayer(invest_id: int) -> Dict[str, object]:
+    """Create-or-adopt the invest treasury key before the contract exists.
+
+    The relayer is the account every custodial mint credits and the treasury the
+    self-service purchase pays, so an invest without one is deployed but cannot
+    be bought. It is not part of the constructor and no contract stores its
+    address, which is why creating it here is safe and why there is no column to
+    record: the public address is always derived from the key.
+
+    Idempotent: an existing key is adopted, never rotated — it holds the
+    investment's balance. Vault failures propagate as 409/503 for the caller to
+    turn into a failed (retryable) deployment.
+    """
+    try:
+        secret, created = get_vault_client().ensure_invest_relayer(
+            invest_id, lambda: Keypair.random().secret
+        )
+    except SecretNotFoundError as exc:
+        # The write did not land and no value is readable: fail closed rather
+        # than deploy an invest whose treasury nobody can resolve.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Relayer key could not be provisioned in Vault",
+        ) from exc
+    except SecretBackendError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Vault is unreachable",
+        ) from exc
+
+    public_key = Keypair.from_secret(secret).public_key
+    logging.info(
+        "Invest %s relayer %s (%s)",
+        invest_id,
+        public_key,
+        "created" if created else "reused",
+    )
+    return {"public_key": public_key, "created": created}
+
+
 def ensure_signer(db: Session, invest_id: int) -> Dict[str, str]:
     """Create-or-adopt the invest signer, then persist its public form."""
     try:
@@ -245,6 +308,113 @@ def ensure_signer(db: Session, invest_id: int) -> Dict[str, str]:
         "public_key": public_key,
         "public_key_hex": public_key_hex,
     }
+
+
+def signer_key_bytes(public_key_hex: str) -> bytes:
+    """Raw 32-byte Ed25519 public key the contract compares against."""
+    try:
+        key = bytes.fromhex(str(public_key_hex or ""))
+    except ValueError as exc:
+        raise ValueError("signer public key is not hexadecimal") from exc
+    if len(key) != 32:
+        raise ValueError("signer public key must be 32 bytes long")
+    return key
+
+
+def resolve_compliance_registry() -> str:
+    """Compliant-ID registry of the active network, or fail closed.
+
+    The value is configuration, never input: the contract stores it at
+    construction and checks eligibility through it, so a registry from another
+    network would silently verify the wrong chain's records. `config.py` already
+    validates this at startup; this is the per-deployment guard for a settings
+    object that was changed or patched after import.
+    """
+    registry = str(getattr(settings, "COMPLIANT_ID_CONTRACT_ID", "") or "").strip()
+    network = str(getattr(settings, "STELLAR_NETWORK", "") or "").strip()
+
+    if not registry:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "server.Compliance registry is not configured; set "
+                "COMPLIANT_ID_CONTRACT_ID before deploying"
+            ),
+        )
+    if not is_contract_address(registry):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "server.Compliance registry is not a Soroban contract address "
+                "(C...); refusing to deploy an instance that cannot check compliance"
+            ),
+        )
+
+    expected = (STELLAR_NETWORKS.get(network) or {}).get("compliant_id_contract_id")
+    if expected and registry != expected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"server.Compliance registry does not belong to {network}; "
+                "refusing to deploy against another network's registry"
+            ),
+        )
+    for other_name, other_row in STELLAR_NETWORKS.items():
+        if other_name == network:
+            continue
+        if other_row.get("compliant_id_contract_id") == registry:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    f"server.Compliance registry is the {other_name} registry, "
+                    f"not {network}"
+                ),
+            )
+    return registry
+
+
+def resolve_invest_payment_tokens(db: Session, invest_id: int) -> List[str]:
+    """SEP-41 contracts the new instance accepts as payment.
+
+    The invest's configured payment token is used when it exists; the native
+    XLM SAC is always included because it is the asset every purchase is
+    actually paid in (`token_address = 'native'` is only a marker and has no
+    address of its own). A stored token that is not a contract address is a
+    configuration error, not something to drop silently: deploying without it
+    would produce a contract the purchases of that invest could never pay.
+    """
+    native = str(resolve_payment_token_address(NATIVE_ASSET_MARKER) or "").strip()
+    if not is_contract_address(native):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "server.Native payment token is not configured; the XLM Stellar "
+                "Asset Contract address could not be derived"
+            ),
+        )
+
+    tokens = [native]
+    row = (
+        db.query(models_invest.InvestMintERC20Tokens)
+        .filter(
+            models_invest.InvestMintERC20Tokens.invest_id == int(invest_id),
+            models_invest.InvestMintERC20Tokens.token_symbol == PRICE_TOKEN_SYMBOL,
+        )
+        .first()
+    )
+    if row is not None and str(row.token_address or "").strip():
+        address = str(resolve_payment_token_address(row.token_address) or "").strip()
+        if not is_contract_address(address):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "server.Invest payment token is not a Soroban contract "
+                    "address (C...); fix the investment before deploying"
+                ),
+            )
+        if address not in tokens:
+            tokens.append(address)
+    return tokens
 
 
 def record_contract(
@@ -351,6 +521,35 @@ def run_deployment(
             detail="server.This invest cannot be deployed in its current state",
         )
 
+    # Everything the constructor needs beyond the operator's input is derived
+    # here, never received from the request. Resolving before the signer, the
+    # probe and the transaction means a missing registry or payment token fails
+    # without creating a key and without touching the network.
+    try:
+        compliance_registry = resolve_compliance_registry()
+        payment_tokens = resolve_invest_payment_tokens(db, invest_id)
+    except HTTPException as exc:
+        detail = str(getattr(exc, "detail", "") or "")
+        _fail(db, invest_id, detail.removeprefix("server."))
+        raise
+    except Exception as exc:  # noqa: BLE001 - must not leave `deploying`
+        logging.exception("Could not resolve the constructor args for invest %s", invest_id)
+        _fail(db, invest_id, "could not resolve the contract configuration")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Contract deployment failed",
+        ) from exc
+
+    # The treasury comes first: it is the prerequisite for selling the invest at
+    # all, it is not part of the constructor, and creating it cannot leave a
+    # half-deployed contract behind. It fails the attempt (retryable) rather than
+    # producing a contract nobody can buy from.
+    try:
+        ensure_relayer(invest_id)
+    except HTTPException:
+        _fail(db, invest_id, "could not provision the invest relayer")
+        raise
+
     try:
         signer = ensure_signer(db, invest_id)
     except HTTPException:
@@ -358,6 +557,15 @@ def run_deployment(
         # `deploying` forever.
         _fail(db, invest_id, "could not record the invest signer")
         raise
+
+    try:
+        signer_key = signer_key_bytes(signer["public_key_hex"])
+    except ValueError as exc:
+        _fail(db, invest_id, "the invest signer is not a valid Ed25519 key")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Invest signer key is invalid",
+        ) from exc
 
     try:
         salt = deployment_salt(key)
@@ -406,6 +614,9 @@ def run_deployment(
             threshold=threshold,
             name=name,
             symbol=symbol,
+            compliance_registry=compliance_registry,
+            signer_key=signer_key,
+            payment_tokens=payment_tokens,
             salt=salt,
         )
     except ValueError as exc:

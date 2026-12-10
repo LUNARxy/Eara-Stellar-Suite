@@ -40,6 +40,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette import status
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.cors import CORSMiddleware
+from starlette.staticfiles import StaticFiles
 
 import config
 from api.v1.db_revision import assert_database_is_current
@@ -86,12 +87,37 @@ app.add_middleware(
     allow_origins=list(config.settings.CORS_ALLOWED_ORIGINS),
     allow_credentials=bool(config.settings.CORS_ALLOWED_ORIGINS),
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-CSRF-Token",
+        "X-Request-ID",
+        "white-label-access-key",
+    ],
     expose_headers=["X-Request-ID", "Retry-After"],
     max_age=600,
 )
 
 app.include_router(api_router)
+
+# Public uploads (project cover/top images, gallery, news, team): the endpoints
+# store them under `public/upload_files/...` and return that *relative* path, and
+# each frontend prepends the storage origin it was built with (its `PUBLIC_URL`,
+# derived from VUE_APP_ASSETS_URL / VUE_APP_BASEURL). In production an external
+# static host rooted at `public/` serves them (public.desa.lunarxy.com); this
+# mount gives the local stack the same URL shape, so pointing that origin at the
+# API is enough to load the images without a second server. Only the
+# `upload_files` subtree is exposed — never `private/`, never all of `public/` —
+# and StaticFiles does not list directories. The path is CWD-relative on purpose:
+# `base_files._create_file_in_folder` writes through the same relative root, so
+# the reader cannot drift from the writer. `check_dir` stays off because the
+# runtime image creates `public/` empty: a missing directory means "no uploads
+# yet", not a startup failure.
+app.mount(
+    "/upload_files",
+    StaticFiles(directory="public/upload_files", check_dir=False),
+    name="public-uploads",
+)
 
 # Body-size admission (task 11.4). Declared `Content-Length` over the limit is
 # answered with 413 before any `receive()` call, so the multipart parser never

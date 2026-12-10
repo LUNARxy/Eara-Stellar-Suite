@@ -24,6 +24,7 @@ from api.v1.services.quotes import (
     consume_quote,
     create_quote,
     derive_payment_context,
+    ensure_quote_is_usable,
     load_quote,
     new_quote_id,
     quantize_price,
@@ -82,6 +83,49 @@ def test_quote_consumed_once(db):
 
     with pytest.raises(QuoteConsumed):
         consume_quote(db, quote.quote_id)
+
+
+def test_default_quote_ttl_covers_the_two_signature_flow(db):
+    """15 minutes, not 5: the crypto flow needs two wallet signatures.
+
+    The first one (`approve`) has to reach a closed ledger before the mint is
+    simulated, and the old 300 s window regularly ran out in between, which the
+    contract reported only as an opaque `quote expired` panic.
+    """
+    quote = create_quote(db, order=make_order(), wallet_address=WALLET)
+
+    assert quotes.DEFAULT_QUOTE_TTL_SECONDS == 900
+    assert quotes.MAX_QUOTE_TTL_SECONDS == 3600
+    assert quote.expires_at - quote.date_created == timedelta(
+        seconds=quotes.DEFAULT_QUOTE_TTL_SECONDS
+    )
+
+    # Still usable ten minutes in: approve confirmed, mint about to be signed.
+    ten_minutes = quote.date_created + timedelta(minutes=10)
+    ensure_quote_is_usable(quote, now=ten_minutes)
+    consumed = consume_quote(db, quote.quote_id, now=ten_minutes)
+    assert consumed.consumed_at == ten_minutes
+
+
+def test_default_quote_expires_after_the_window(db):
+    quote = create_quote(db, order=make_order(), wallet_address=WALLET)
+
+    sixteen_minutes = quote.date_created + timedelta(minutes=16)
+    with pytest.raises(QuoteExpired):
+        ensure_quote_is_usable(quote, now=sixteen_minutes)
+    with pytest.raises(QuoteExpired):
+        consume_quote(db, quote.quote_id, now=sixteen_minutes)
+    assert load_quote(db, quote.quote_id).consumed_at is None
+
+
+def test_explicit_ttl_is_still_capped(db):
+    with pytest.raises(InvalidAmount):
+        create_quote(
+            db,
+            order=make_order(),
+            wallet_address=WALLET,
+            ttl_seconds=quotes.MAX_QUOTE_TTL_SECONDS + 1,
+        )
 
 
 def test_expired_quote_rejected(db):

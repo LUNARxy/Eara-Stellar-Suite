@@ -405,6 +405,11 @@ async def deploy_contract(
     La orquestación (claim condicional, signer en Vault con CAS, contract id
     determinista, registro idempotente) vive en `services.deployment`. Aquí solo
     se valida la entrada y se traducen los errores a HTTP.
+
+    El cuerpo solo aporta los valores que teclea el operador (admins, threshold,
+    name, symbol). El registro de compliance, la clave del firmante y los tokens
+    de pago los deriva el servidor (config, Vault y BD) y se ignoran si llegan
+    como campos del formulario: un cliente no puede configurar el contrato.
     """
     invest_project = db.query(models_invest.Invest).filter(models_invest.Invest.id == invest_id).first()
     if not invest_project:

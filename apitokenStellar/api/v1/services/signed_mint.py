@@ -6,15 +6,18 @@ every check passes:
 1. the quote is the caller's own and still usable;
 2. the order still yields the same payment token and treasury the quote was
    issued for (a substituted address refuses to sign);
-3. on-chain compliance says the current wallet may buy;
-4. the nonce is read and parsed, with bounded retries, or the request fails
+3. the treasury exists on chain and can pay mint fees, so the self-service mint
+   does not fail after the investor already paid for the `approve`;
+4. on-chain compliance says the current wallet may buy;
+5. the nonce is read and parsed, with bounded retries, or the request fails
    with `503`;
-5. the signer key is read from Vault;
-6. only then is the v2 preimage built, signed, and the quote claimed.
+6. the signer key is read from Vault;
+7. only then is the v2 preimage built, signed, and the quote claimed.
 
-Any failure before step 6 leaves the quote unused and returns no signature.
-`HTTPException` status codes are preserved as required: `409` for an unspent
-Vault secret or a stale quote, `503` for an unreachable registry or RPC.
+Any failure before step 7 leaves the quote unused and returns no signature.
+`HTTPException` status codes are preserved as required: `409` for an unfunded
+treasury, an unspent Vault secret or a stale quote, `503` for an unreachable
+registry or RPC.
 """
 
 import calendar
@@ -44,6 +47,7 @@ from blockchain.stellar.mint_preimage import (
 )
 from blockchain.stellar.network import current_network_id, current_network_name
 from api.v1.services.compliance import assert_wallet_compliance
+from blockchain.nft_utils import _require_relayer_funds
 from blockchain.stellar.stellar_utils import (
     NonceUnavailableError,
     get_user_nonce_strict,
@@ -160,6 +164,10 @@ def _sign_and_consume(
     now: Optional[datetime] = None,
 ) -> dict:
     """Build the v2 digest, sign it and consume the quote atomically."""
+    # Read once, from the value that is on the row, and use the same number for
+    # the digest and for the response: a client that rebuilds the preimage must
+    # never see a different `expires_at` from the one that was signed.
+    expires_at_seconds = _expires_at_seconds(quote.expires_at)
     try:
         network_id = current_network_id()
         premium = dict(
@@ -171,7 +179,7 @@ def _sign_and_consume(
             total_payment=int(quote.total_payment),
             quote_id=quote.quote_id,
             nonce=nonce,
-            expires_at=_expires_at_seconds(quote.expires_at),
+            expires_at=expires_at_seconds,
         )
         if function == FUNCTION_USER_MINT_WITH_TOKEN:
             # The payment suffix is part of the digest, so the payment token
@@ -220,7 +228,7 @@ def _sign_and_consume(
         "amount": int(quote.amount),
         "total_payment": int(quote.total_payment),
         "nonce": nonce,
-        "expires_at": _expires_at_seconds(quote.expires_at),
+        "expires_at": expires_at_seconds,
         "signature": signature.hex(),
         "signer_public_key": StrKey.decode_ed25519_public_key(
             keypair.public_key
@@ -274,6 +282,14 @@ def sign_quote(
             status_code=status.HTTP_409_CONFLICT,
             detail="server.Invest contract not deployed",
         )
+
+    # `user_mint_with_token` reads `balance(treasury)` before pulling the
+    # payment, so a treasury that does not exist on chain makes the mint revert
+    # with the SAC's `AccountMissingError` (#6) *after* the investor has paid for
+    # the `approve`: the wallet signs, pays a fee, and the purchase can never
+    # settle. The check the custodial paths already use turns that into a 409
+    # that names the address, before anything is signed or the quote consumed.
+    _require_relayer_funds(treasury_address)
 
     require_compliant_wallet(
         db, user=user, wallet_address=wallet_address, expected_country=order.country

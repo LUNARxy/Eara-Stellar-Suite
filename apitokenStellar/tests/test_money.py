@@ -7,6 +7,8 @@ import pytest
 from api.v1.services.money import (
     MoneyError,
     display_minor,
+    display_money,
+    display_string_minor,
     from_minor,
     multiply_minor,
     to_minor,
@@ -54,3 +56,25 @@ def test_multiply_requires_integers():
         multiply_minor(Decimal("1"), 2)
     with pytest.raises(MoneyError):
         multiply_minor(-1, 2)
+
+
+def test_display_string_minor_keeps_the_scale_exact():
+    """XLM is 7 decimals, fiat is 2; the string is never a float."""
+    assert display_string_minor(90_597_764, "XLM") == "9.0597764"
+    assert display_string_minor(9_059_776_400, "XLM") == "905.9776400"
+    assert display_string_minor(91_160_196, "XLM") == "9.1160196"
+    assert display_string_minor(9_116_019_600, "XLM") == "911.6019600"
+    assert display_string_minor(650, "EUR") == "6.50"
+    assert display_string_minor(1, "EUR") == "0.01"
+    assert display_string_minor(0, "XLM") == "0.0000000"
+    assert display_string_minor(None, "XLM") is None
+
+
+def test_display_money_pairs_the_amount_with_its_currency():
+    display, currency = display_money(90_597_764, "xlm")
+    assert display == "9.0597764"
+    assert currency == "XLM"
+
+    display, currency = display_money(650, None)
+    assert display == "6.50"
+    assert currency == "EUR"

@@ -18,7 +18,10 @@ from api.v1.database import SessionLocal
 from api.v1.models import models_invest, models_user
 from api.v1.services import deployment
 from blockchain.stellar.stellar_deploy import DeploymentResult
-from stellar_sdk import Keypair
+from blockchain.stellar.stellar_utils import resolve_payment_token_address
+from config import settings
+from stellar_sdk import Keypair, StrKey
+from vault.vault_client import SecretBackendError
 
 PASSWORD = "S3cure-Passphrase-For-Tests"
 ADMINS = [
@@ -44,6 +47,8 @@ class _Vault:
         self.signers = {}
         self.signers_created = 0
         self.signers_returned = 0
+        self.relayers = {}
+        self.relayers_created = 0
 
     def ensure_invest_signer(self, invest_id, factory):
         self.signers_returned += 1
@@ -52,6 +57,14 @@ class _Vault:
         secret = factory()
         self.signers[invest_id] = secret
         self.signers_created += 1
+        return secret, True
+
+    def ensure_invest_relayer(self, invest_id, factory):
+        if invest_id in self.relayers:
+            return self.relayers[invest_id], False
+        secret = factory()
+        self.relayers[invest_id] = secret
+        self.relayers_created += 1
         return secret, True
 
 
@@ -103,10 +116,28 @@ class _World:
         finally:
             session.close()
 
+    def payment_token(self, invest_id, token_address, symbol="XLM", decimals=7):
+        session = SessionLocal()
+        try:
+            row = models_invest.InvestMintERC20Tokens(
+                invest_id=invest_id,
+                token_symbol=symbol,
+                token_address=token_address,
+                token_decimals=decimals,
+            )
+            session.add(row)
+            session.commit()
+            return {"id": row.id}
+        finally:
+            session.close()
+
     def cleanup(self):
         session = SessionLocal()
         try:
             if self.invest_ids:
+                session.query(models_invest.InvestMintERC20Tokens).filter(
+                    models_invest.InvestMintERC20Tokens.invest_id.in_(self.invest_ids)
+                ).delete(synchronize_session=False)
                 session.query(models_invest.Invest).filter(
                     models_invest.Invest.id.in_(self.invest_ids)
                 ).delete(synchronize_session=False)
@@ -153,18 +184,21 @@ def _login(client, username):
     return response.json()["access_token"]
 
 
-def _deploy(client, invest_id, token, symbol="LUN", key=None):
+def _deploy(client, invest_id, token, symbol="LUN", key=None, extra=None):
     headers = {"Authorization": f"Bearer {token}"}
     if key:
         headers["Idempotency-Key"] = key
+    data = {
+        "admins": json.dumps(ADMINS),
+        "threshold": 2,
+        "name": "Lunar Test",
+        "symbol": symbol,
+    }
+    if extra:
+        data.update(extra)
     return client.post(
         f"/v1/private/invest/phases_mint/deploy_contract/{invest_id}",
-        data={
-            "admins": json.dumps(ADMINS),
-            "threshold": 2,
-            "name": "Lunar Test",
-            "symbol": symbol,
-        },
+        data=data,
         headers=headers,
     )
 
@@ -270,10 +304,73 @@ def test_retry_reuses_stored_signer(client, world, vault, no_contract_on_chain, 
     assert _read(invest["id"]).deploy_state == const.DEPLOY_STATUS_DEPLOYED
 
 
+def test_deploy_provisions_the_treasury_and_reuses_it_on_retry(
+    client, world, vault, no_contract_on_chain, monkeypatch
+):
+    """A new invest gets its relayer at deploy time; a retry adopts the same key.
+
+    Without this an invest is deployed but unsellable: order creation and the
+    quote need a treasury address, and that address only exists once the key
+    does.
+    """
+    invest = world.invest()
+    admin = world.admin()
+    token = _login(client, admin["user"])
+
+    def failing_deploy(**_):
+        raise RuntimeError("upload failed")
+
+    monkeypatch.setattr(deployment, "deploy_lunarxy_contract", failing_deploy)
+    assert _deploy(client, invest["id"], token).status_code == 503
+    assert vault.relayers_created == 1
+
+    monkeypatch.setattr(
+        deployment,
+        "deploy_lunarxy_contract",
+        lambda **_: DeploymentResult(contract_id=CONTRACT, wasm_hash=WASM_HASH),
+    )
+    response = _deploy(client, invest["id"], token)
+    assert response.status_code == 200, response.text
+    assert vault.relayers_created == 1
+
+
+def test_relayer_provisioning_failure_fails_the_deployment_closed(
+    client, world, vault, no_contract_on_chain, monkeypatch
+):
+    """Vault unreachable -> 503, `failed`, no signer and no contract.
+
+    Failing here is deliberate: a contract nobody can buy from is worse than a
+    deployment the operator can retry.
+    """
+
+    class _Down(_Vault):
+        def ensure_invest_relayer(self, invest_id, factory):
+            raise SecretBackendError("eara/invests/x/relayer", "connection refused")
+
+    monkeypatch.setattr(deployment, "get_vault_client", lambda: _Down())
+    invest = world.invest()
+    admin = world.admin()
+    token = _login(client, admin["user"])
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("no contract may be deployed without a treasury")
+
+    monkeypatch.setattr(deployment, "read_contract_wasm_hash", must_not_run)
+    monkeypatch.setattr(deployment, "deploy_lunarxy_contract", must_not_run)
+
+    response = _deploy(client, invest["id"], token)
+    assert response.status_code == 503, response.text
+    assert vault.signers_created == 0
+
+    row = _read(invest["id"])
+    assert row.deploy_state == const.DEPLOY_STATUS_FAILED
+    assert row.contract_address is None
+    assert "relayer" in (row.deploy_failed_reason or "").lower()
+
+
 # ---------------------------------------------------------------------------
 # 10.3 - idempotent recording and reconciliation
 # ---------------------------------------------------------------------------
-
 
 def test_derive_contract_id_is_deterministic():
     """The recorded/pre-computed id must match a retry's target exactly."""
@@ -395,15 +492,11 @@ def test_network_id_is_sha256_of_passphrase():
     )
 
 
-def test_deploy_sends_network_id_as_fifth_constructor_arg(monkeypatch):
-    """The constructor takes 5 args; the last is the active network id."""
+def _fake_chain(monkeypatch, captured, passphrase=TESTNET_PASSPHRASE):
+    """Fake upload/create pair that records the constructor arguments."""
     from types import SimpleNamespace
 
     from blockchain.stellar import stellar_deploy
-    from stellar_sdk import xdr
-
-    admins = [Keypair.random().public_key for _ in range(3)]
-    captured = {}
 
     class FakeContractClient:
         @staticmethod
@@ -424,62 +517,96 @@ def test_deploy_sends_network_id_as_fifth_constructor_arg(monkeypatch):
         lambda: SimpleNamespace(get_platform_deploy=lambda: secret),
     )
     monkeypatch.setattr(
-        stellar_deploy, "STELLAR_NETWORK_PASSPHRASE", TESTNET_PASSPHRASE
+        stellar_deploy, "STELLAR_NETWORK_PASSPHRASE", passphrase
     )
+    return stellar_deploy
+
+
+def _signer_key_bytes():
+    from stellar_sdk import StrKey
+
+    return StrKey.decode_ed25519_public_key(Keypair.random().public_key)
+
+
+def test_deploy_sends_eight_constructor_args_in_abi_order(monkeypatch):
+    """ABI: admins, threshold, name, symbol, network_id, registry, signer, tokens."""
+    from stellar_sdk import Address, xdr
+
+    admins = [Keypair.random().public_key for _ in range(3)]
+    captured = {}
+    stellar_deploy = _fake_chain(monkeypatch, captured)
+    signer_key = _signer_key_bytes()
+    payment_tokens = [
+        resolve_payment_token_address("native"),
+        "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+    ]
 
     result = stellar_deploy.deploy_lunarxy_contract(
         admins=admins,
         threshold=2,
         name="Lunar Test",
         symbol="LUN",
+        compliance_registry=CONTRACT,
+        signer_key=signer_key,
+        payment_tokens=payment_tokens,
         wasm=b"\0asm",
         salt=bytes(32),
     )
 
     args = captured["constructor_args"]
-    assert len(args) == 5
+    assert len(args) == 8
+
+    # 0-3: the operator's input.
+    assert args[0].type == xdr.SCValType.SCV_VEC
+    assert [
+        entry.address.to_xdr_bytes() for entry in args[0].vec.sc_vec
+    ] == [Address(admin).to_xdr_sc_address().to_xdr_bytes() for admin in admins]
+    assert args[1].type == xdr.SCValType.SCV_U32
+    assert args[1].u32.uint32 == 2
+    assert args[2].str.sc_string == b"Lunar Test"
+    assert args[3].str.sc_string == b"LUN"
+
+    # 4: the network the signed preimage is bound to.
     assert args[4].type == xdr.SCValType.SCV_BYTES
     assert bytes(args[4].bytes.sc_bytes) == TESTNET_NETWORK_ID
+
+    # 5: the compliance registry, as a contract address.
+    assert args[5].type == xdr.SCValType.SCV_ADDRESS
+    assert args[5].address.type == xdr.SCAddressType.SC_ADDRESS_TYPE_CONTRACT
+    assert (
+        args[5].address.to_xdr_bytes()
+        == Address(CONTRACT).to_xdr_sc_address().to_xdr_bytes()
+    )
+
+    # 6: the invest signer key, 32 raw bytes.
+    assert args[6].type == xdr.SCValType.SCV_BYTES
+    assert bytes(args[6].bytes.sc_bytes) == signer_key
+
+    # 7: every accepted payment token, native XLM first.
+    assert args[7].type == xdr.SCValType.SCV_VEC
+    assert [
+        entry.address.to_xdr_bytes() for entry in args[7].vec.sc_vec
+    ] == [Address(token).to_xdr_sc_address().to_xdr_bytes() for token in payment_tokens]
+
     assert result.contract_id == CONTRACT
 
 
 def test_deploy_network_id_changes_with_the_network(monkeypatch):
     """A different passphrase must produce a different constructor network id."""
-    from types import SimpleNamespace
-
-    from blockchain.stellar import stellar_deploy
     from blockchain.stellar.mint_preimage import network_id_from_passphrase
 
     admins = [Keypair.random().public_key for _ in range(3)]
     captured = {}
-
-    class FakeContractClient:
-        @staticmethod
-        def upload_contract_wasm(**_):
-            return bytes(range(32))
-
-        @staticmethod
-        def create_contract(**kwargs):
-            captured.update(kwargs)
-            return CONTRACT
-
-    secret = Keypair.random().secret
-    monkeypatch.setattr(stellar_deploy, "ContractClient", FakeContractClient)
-    monkeypatch.setattr(stellar_deploy, "SorobanServer", lambda _url: object())
-    monkeypatch.setattr(
-        stellar_deploy,
-        "get_vault_client",
-        lambda: SimpleNamespace(get_platform_deploy=lambda: secret),
-    )
-    monkeypatch.setattr(
-        stellar_deploy, "STELLAR_NETWORK_PASSPHRASE", MAINNET_PASSPHRASE
-    )
+    stellar_deploy = _fake_chain(monkeypatch, captured, passphrase=MAINNET_PASSPHRASE)
 
     stellar_deploy.deploy_lunarxy_contract(
         admins=admins,
         threshold=2,
         name="Lunar Test",
         symbol="LUN",
+        compliance_registry=CONTRACT,
+        signer_key=_signer_key_bytes(),
+        payment_tokens=[resolve_payment_token_address("native")],
         wasm=b"\0asm",
         salt=bytes(32),
     )
@@ -487,6 +614,253 @@ def test_deploy_network_id_changes_with_the_network(monkeypatch):
     network_id = bytes(captured["constructor_args"][4].bytes.sc_bytes)
     assert network_id == network_id_from_passphrase(MAINNET_PASSPHRASE)
     assert network_id != TESTNET_NETWORK_ID
+
+
+def test_deploy_refuses_an_invalid_registry_before_uploading(monkeypatch):
+    """A non-contract registry is rejected locally, never sent to the network."""
+    admins = [Keypair.random().public_key for _ in range(3)]
+    captured = {}
+    stellar_deploy = _fake_chain(monkeypatch, captured)
+
+    with pytest.raises(ValueError, match="compliance_registry"):
+        stellar_deploy.deploy_lunarxy_contract(
+            admins=admins,
+            threshold=2,
+            name="Lunar Test",
+            symbol="LUN",
+            compliance_registry="GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+            signer_key=_signer_key_bytes(),
+            payment_tokens=[resolve_payment_token_address("native")],
+            wasm=b"\0asm",
+            salt=bytes(32),
+        )
+    assert captured == {}
+
+
+def test_deploy_refuses_a_short_signer_key(monkeypatch):
+    """The contract compares a BytesN<32>; a shorter key would never verify."""
+    admins = [Keypair.random().public_key for _ in range(3)]
+    captured = {}
+    stellar_deploy = _fake_chain(monkeypatch, captured)
+
+    with pytest.raises(ValueError, match="signer_key"):
+        stellar_deploy.deploy_lunarxy_contract(
+            admins=admins,
+            threshold=2,
+            name="Lunar Test",
+            symbol="LUN",
+            compliance_registry=CONTRACT,
+            signer_key=b"\x01" * 31,
+            payment_tokens=[resolve_payment_token_address("native")],
+            wasm=b"\0asm",
+            salt=bytes(32),
+        )
+    assert captured == {}
+
+
+def test_deploy_refuses_an_empty_payment_token_list(monkeypatch):
+    """An instance with no payment token could not pull any funds."""
+    admins = [Keypair.random().public_key for _ in range(3)]
+    captured = {}
+    stellar_deploy = _fake_chain(monkeypatch, captured)
+
+    with pytest.raises(ValueError, match="payment_tokens"):
+        stellar_deploy.deploy_lunarxy_contract(
+            admins=admins,
+            threshold=2,
+            name="Lunar Test",
+            symbol="LUN",
+            compliance_registry=CONTRACT,
+            signer_key=_signer_key_bytes(),
+            payment_tokens=[],
+            wasm=b"\0asm",
+            salt=bytes(32),
+        )
+    assert captured == {}
+
+
+# ---------------------------------------------------------------------------
+# 10.3c - server-derived constructor config (registry, signer, payment tokens)
+# ---------------------------------------------------------------------------
+
+TESTNET_REGISTRY = "CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC"
+
+
+def _capture_deploy(monkeypatch):
+    captured = {}
+
+    def deploy(**kwargs):
+        captured.update(kwargs)
+        return DeploymentResult(contract_id=CONTRACT, wasm_hash=WASM_HASH)
+
+    monkeypatch.setattr(deployment, "deploy_lunarxy_contract", deploy)
+    return captured
+
+
+def test_endpoint_derives_registry_signer_and_payment_token(
+    client, world, vault, no_contract_on_chain, monkeypatch
+):
+    """The route fills the last three constructor args from server state."""
+    invest = world.invest()
+    admin = world.admin()
+    token = _login(client, admin["user"])
+    captured = _capture_deploy(monkeypatch)
+
+    response = _deploy(client, invest["id"], token)
+    assert response.status_code == 200, response.text
+
+    assert captured["compliance_registry"] == settings.COMPLIANT_ID_CONTRACT_ID
+    assert captured["compliance_registry"] == TESTNET_REGISTRY
+
+    signer_hex = response.json()["signer_public_key_hex"]
+    assert captured["signer_key"] == bytes.fromhex(signer_hex)
+    assert len(captured["signer_key"]) == 32
+
+    # No payment-token row yet: the native XLM SAC is still configured.
+    assert captured["payment_tokens"] == [resolve_payment_token_address("native")]
+
+    # The signer recorded in the DB is the one the constructor received.
+    assert _read(invest["id"]).signer_public_key_hex == signer_hex
+
+
+def test_body_cannot_supply_constructor_configuration(
+    client, world, vault, no_contract_on_chain, monkeypatch
+):
+    """Posting registry/signer/payment tokens does not change what is deployed."""
+    invest = world.invest()
+    admin = world.admin()
+    token = _login(client, admin["user"])
+    captured = _capture_deploy(monkeypatch)
+
+    response = _deploy(
+        client,
+        invest["id"],
+        token,
+        extra={
+            "compliance_registry": CONTRACT_TWO,
+            "signer_key": "00" * 32,
+            "payment_tokens": json.dumps([CONTRACT_TWO]),
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    assert captured["compliance_registry"] == TESTNET_REGISTRY
+    assert captured["compliance_registry"] != CONTRACT_TWO
+    assert captured["signer_key"] == bytes.fromhex(
+        response.json()["signer_public_key_hex"]
+    )
+    assert captured["signer_key"] != b"\x00" * 32
+    assert captured["payment_tokens"] == [resolve_payment_token_address("native")]
+
+
+def test_invest_payment_token_is_included_when_configured(
+    client, world, vault, no_contract_on_chain, monkeypatch
+):
+    """A configured SEP-41 payment token is added after the native SAC."""
+    invest = world.invest()
+    world.payment_token(invest["id"], CONTRACT_TWO)
+    admin = world.admin()
+    token = _login(client, admin["user"])
+    captured = _capture_deploy(monkeypatch)
+
+    response = _deploy(client, invest["id"], token)
+    assert response.status_code == 200, response.text
+
+    assert captured["payment_tokens"] == [
+        resolve_payment_token_address("native"),
+        CONTRACT_TWO,
+    ]
+
+
+def test_missing_registry_fails_closed_without_touching_the_network(
+    client, world, vault, monkeypatch
+):
+    """No registry -> 503 naming the setting; no signer, no probe, no deploy."""
+    invest = world.invest()
+    admin = world.admin()
+    token = _login(client, admin["user"])
+    monkeypatch.setattr(deployment.settings, "COMPLIANT_ID_CONTRACT_ID", "")
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("the network must not be called without a registry")
+
+    monkeypatch.setattr(deployment, "read_contract_wasm_hash", must_not_run)
+    monkeypatch.setattr(deployment, "deploy_lunarxy_contract", must_not_run)
+
+    response = _deploy(client, invest["id"], token)
+    assert response.status_code == 503, response.text
+    assert "registry" in response.text.lower()
+    assert vault.signers_created == 0
+
+    row = _read(invest["id"])
+    assert row.contract_address is None
+    assert row.deploy_state == const.DEPLOY_STATUS_FAILED
+    assert "registry" in (row.deploy_failed_reason or "").lower()
+
+
+def test_foreign_network_registry_fails_closed(client, world, vault, monkeypatch):
+    """A registry from another network is refused even when it is valid StrKey."""
+    invest = world.invest()
+    admin = world.admin()
+    token = _login(client, admin["user"])
+    # `futurenet` has no configured registry, so this value belongs to no row;
+    # the testnet row is the expected value and any other C... conflicts.
+    monkeypatch.setattr(
+        deployment.settings, "COMPLIANT_ID_CONTRACT_ID", CONTRACT_TWO
+    )
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("the network must not be called")
+
+    monkeypatch.setattr(deployment, "read_contract_wasm_hash", must_not_run)
+    monkeypatch.setattr(deployment, "deploy_lunarxy_contract", must_not_run)
+
+    response = _deploy(client, invest["id"], token)
+    assert response.status_code == 503, response.text
+    assert _read(invest["id"]).contract_address is None
+
+
+def test_missing_native_payment_token_fails_closed(client, world, vault, monkeypatch):
+    """No derivable native SAC -> 503 before the signer or the network."""
+    invest = world.invest()
+    admin = world.admin()
+    token = _login(client, admin["user"])
+    monkeypatch.setattr(deployment, "resolve_payment_token_address", lambda _v: "")
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("the network must not be called")
+
+    monkeypatch.setattr(deployment, "read_contract_wasm_hash", must_not_run)
+    monkeypatch.setattr(deployment, "deploy_lunarxy_contract", must_not_run)
+
+    response = _deploy(client, invest["id"], token)
+    assert response.status_code == 503, response.text
+    assert "payment token" in response.text.lower()
+    assert vault.signers_created == 0
+    assert _read(invest["id"]).contract_address is None
+
+
+def test_invalid_invest_payment_token_fails_closed(
+    client, world, vault, monkeypatch
+):
+    """A stored token that is not a contract address is refused, not dropped."""
+    invest = world.invest()
+    world.payment_token(invest["id"], "0x1234")
+    admin = world.admin()
+    token = _login(client, admin["user"])
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("the network must not be called")
+
+    monkeypatch.setattr(deployment, "read_contract_wasm_hash", must_not_run)
+    monkeypatch.setattr(deployment, "deploy_lunarxy_contract", must_not_run)
+
+    response = _deploy(client, invest["id"], token)
+    assert response.status_code == 409, response.text
+    assert "payment token" in response.text.lower()
+    assert _read(invest["id"]).contract_address is None
+
+
 
 
 def test_wasm_hash_parser_reads_ledger_entry_result():

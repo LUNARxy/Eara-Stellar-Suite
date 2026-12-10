@@ -11,6 +11,8 @@ previous binding moves to history, KYC resets, `token_version` increases and
 active sessions are revoked.
 """
 
+import base64
+import binascii
 import calendar
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -21,13 +23,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette import status
 from stellar_sdk import Keypair, StrKey
+from stellar_sdk.exceptions import BadSignatureError
 
 from api.v1.models import models_security
 from blockchain.stellar.network import UnknownNetworkError, current_network_name
 
 WALLET_BINDING_DOMAIN = "eara-stellar"
 CHALLENGE_TTL_SECONDS = 300
-MAX_SIGNATURE_HEX = 128
+MAX_SIGNATURE_TEXT = 128
+SIGNATURE_LENGTH = 64
 
 
 def _utcnow() -> datetime:
@@ -48,6 +52,73 @@ def _validate_wallet(wallet: str) -> str:
             detail="server.Invalid wallet address",
         ) from exc
     return value
+
+
+def _invalid_signature() -> HTTPException:
+    """422, never 401: a bad signature is not an expired access token.
+
+    The detail slug becomes the stable `invalid_signature` error code in the
+    response envelope. The frontends treat `401` as "refresh or log out", so
+    using it here made a real Freighter signature look like a dead session.
+    """
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail="server.Invalid signature",
+    )
+
+
+def _decode_signature(signature: str) -> bytes:
+    """Decode one 64-byte Ed25519 signature from base64 or hex.
+
+    Browser wallets return base64 (SEP-53 `signMessage`), while CLI scripts and
+    the existing tests submit hex. Base64 is tried first, hex is the fallback,
+    and anything that does not decode to exactly 64 bytes is rejected. Arbitrary
+    text is never accepted: both paths are strict decoders.
+    """
+    value = str(signature or "").strip()
+    if not value or len(value) > MAX_SIGNATURE_TEXT:
+        raise _invalid_signature()
+
+    candidate = value
+    padding = (-len(candidate)) % 4
+    if padding:
+        candidate += "=" * padding
+    try:
+        decoded = base64.b64decode(candidate, validate=True)
+    except (binascii.Error, ValueError):
+        decoded = None
+    if decoded is not None and len(decoded) == SIGNATURE_LENGTH:
+        return decoded
+
+    try:
+        decoded = bytes.fromhex(value)
+    except ValueError as exc:
+        raise _invalid_signature() from exc
+    if len(decoded) != SIGNATURE_LENGTH:
+        raise _invalid_signature()
+    return decoded
+
+
+def _signature_matches(wallet: str, message: bytes, signature: bytes) -> bool:
+    """True when the signature is valid raw or as a SEP-53 message.
+
+    Raw Ed25519 over the UTF-8 message keeps CLI/scripts working; SEP-53 is what
+    `signMessage` in Freighter and other browser wallets actually signs. Both
+    are checked against the same wallet key, and `verify_message` applies the
+    `Stellar Signed Message:\\n` prefix so a signature cannot be reused across
+    protocols.
+    """
+    verifier = Keypair.from_public_key(wallet)
+    try:
+        verifier.verify(message, signature)
+        return True
+    except BadSignatureError:
+        pass
+    try:
+        verifier.verify_message(message, signature)
+        return True
+    except BadSignatureError:
+        return False
 
 
 def canonical_message(
@@ -138,19 +209,7 @@ def bind_wallet(
     signature: str,
 ) -> Dict:
     wallet = _validate_wallet(wallet)
-    signature_hex = str(signature or "").strip().lower()
-    if len(signature_hex) != MAX_SIGNATURE_HEX:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="server.Invalid signature",
-        )
-    try:
-        signature_bytes = bytes.fromhex(signature_hex)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="server.Invalid signature",
-        ) from exc
+    signature_bytes = _decode_signature(signature)
 
     challenge = (
         db.query(models_security.WalletBindingChallenge)
@@ -200,13 +259,8 @@ def bind_wallet(
         stored_issued,
         stored_expires,
     )
-    try:
-        Keypair.from_public_key(wallet).verify(message, signature_bytes)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="server.Signature does not prove control of this wallet",
-        ) from exc
+    if not _signature_matches(wallet, message, signature_bytes):
+        raise _invalid_signature()
 
     other = (
         db.query(models_security.WalletBinding)

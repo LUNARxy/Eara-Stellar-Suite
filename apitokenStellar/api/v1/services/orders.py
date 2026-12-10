@@ -83,8 +83,32 @@ def _user_country(db: Session, user_id: int) -> Optional[str]:
 
 
 def _relayer_address(invest_id: int) -> str:
+    """Treasury address for this invest, provisioning the key if it is missing.
+
+    Read first: a provisioned relayer is the normal case and must never be
+    touched, because the account holds the investment's balance. An invest
+    deployed before the key was provisioned at deploy time (or created straight
+    in the database) has no treasury yet, and refusing to quote would leave it
+    permanently unsellable, so the missing key is created here once. The write
+    is compare-and-swap, so a concurrent purchase adopts the same key instead of
+    creating a second treasury.
+    """
+    client = get_vault_client()
     try:
-        return get_vault_client().get_invest_relayer_address(invest_id)
+        return client.get_invest_relayer_address(invest_id)
+    except SecretNotFoundError:
+        pass
+    except SecretBackendError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="server.Vault is unreachable",
+        ) from exc
+
+    from stellar_sdk import Keypair
+
+    try:
+        client.ensure_invest_relayer(invest_id, lambda: Keypair.random().secret)
+        return client.get_invest_relayer_address(invest_id)
     except SecretNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

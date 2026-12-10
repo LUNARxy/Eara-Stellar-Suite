@@ -127,6 +127,37 @@ def display_minor(amount, currency: str = DEFAULT_FIAT_CURRENCY):
     return from_minor(minor, normalized)
 
 
+def display_string_minor(amount, currency: str = DEFAULT_FIAT_CURRENCY):
+    """Canonical, locale-neutral decimal string in major units.
+
+    `display_minor` cannot be used to render XLM (it returns stroops), which is
+    why the investor screens printed `90.597.764 $` for 9.0597764 XLM. This
+    helper keeps the scale in one place for every currency and returns the exact
+    amount as a string, so no client has to guess the exponent or divide by a
+    float:
+
+        90_597_764 stroops  -> "9.0597764"
+        9_059_776_400       -> "905.9776400"
+        650 cents (EUR)     -> "6.50"
+
+    The digits are exact (`Decimal`, never `float`). Grouping and the currency
+    code belong to the presentation layer.
+    """
+    if amount is None:
+        return None
+    return format(from_minor(int(amount), currency), "f")
+
+
+def display_money(amount, currency: str = DEFAULT_FIAT_CURRENCY):
+    """`(display_string, currency)` for responses that must carry both.
+
+    Pairing them keeps the client from assuming a currency: the amount alone is
+    ambiguous, and that ambiguity is what produced the hardcoded `$`.
+    """
+    normalized = normalize_currency(currency)
+    return display_string_minor(amount, normalized), normalized
+
+
 def multiply_minor(unit_minor: int, quantity: int) -> int:
     """Exact integer product for price-per-unit times quantity."""
     if not isinstance(unit_minor, int) or not isinstance(quantity, int):

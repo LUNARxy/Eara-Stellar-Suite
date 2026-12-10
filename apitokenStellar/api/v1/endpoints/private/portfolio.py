@@ -12,7 +12,7 @@ from api.v1.base.base import _can_access_roles, Object
 
 from api.v1.base.base_invest import _get_users_invest_buy_tokens_value, _get_users_invest_active_group
 from api.v1.services.currency import currency_for
-from api.v1.services.money import display_minor
+from api.v1.services.money import display_minor, display_string_minor
 from api.v1.base.base_invest_mint_phases import _get_invest_status_calculated, _get_actual_phase_or_next
 from api.v1.base.base_portfolio import _get_user_invest_all_for_activity, _get_all_portfolio_table, \
     _get_count_type_invest
@@ -47,9 +47,9 @@ def read_list_my_invest_active(
 
     items = _get_users_invest_active_group(db=db,  user_id=user_id, category_id=category_id, only_invest_ids=current_user.invest_ids)
     for item in items:
-        item.value = display_minor(
-            item.value, currency_for(db, user_id=user_id, invest_id=item.id)
-        )
+        item.currency = currency_for(db, user_id=user_id, invest_id=item.id)
+        item.value_display = display_string_minor(item.value, item.currency)
+        item.value = display_minor(item.value, item.currency)
     return items
 
 

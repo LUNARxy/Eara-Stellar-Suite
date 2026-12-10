@@ -132,15 +132,17 @@ def main() -> int:
 
             # The relayer has no legacy column to preserve: nobody ever wrote
             # one, which is why the custodial path used to fail with
-            # Address('None'). Generate it and print the address to fund.
+            # Address('None'). Generate it (adopting a legacy plaintext value if
+            # one is still there) and print the address to fund. The write is
+            # compare-and-swap, the same one the API uses, so a seed running
+            # alongside a live API cannot create a second treasury.
             legacy_relayer = _legacy_value(db, "invest", "pooled_wallet_key", invest.id)
-            try:
-                client.get_invest_relayer(invest.id)
-                print(f"{label} relayer: already provisioned, leaving it untouched")
-            except SecretNotFoundError:
-                relayer_secret = legacy_relayer or StellarKeypair.random().secret
-                client.store_invest_relayer(invest.id, relayer_secret)
-                print(f"{label} relayer: stored")
+            _secret, created = client.ensure_invest_relayer(
+                invest.id,
+                lambda v=legacy_relayer: v or StellarKeypair.random().secret,
+            )
+            status = "stored" if created else "already provisioned, leaving it untouched"
+            print(f"{label} relayer: {status}")
 
             relayer_secret = client.get_invest_relayer(invest.id)
             relayer_address = StellarKeypair.from_secret(relayer_secret).public_key

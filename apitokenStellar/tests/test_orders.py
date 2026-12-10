@@ -211,6 +211,9 @@ def stubs(seeded, monkeypatch):
         compliance, "check_compliance_with_country", lambda *a, **k: True
     )
     monkeypatch.setattr(fiat_issuance, "_require_relayer_funds", lambda *a, **k: None)
+    # The crypto path checks the same treasury; keep the unit tests off the
+    # network. The check itself is covered in tests/test_signing.py.
+    monkeypatch.setattr(signed_mint, "_require_relayer_funds", lambda *a, **k: None)
 
     class _Transit:
         def __init__(self):

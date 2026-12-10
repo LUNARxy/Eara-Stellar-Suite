@@ -1,6 +1,8 @@
 """Signed wallet binding tests (OpenSpec 6.4/6.5)."""
 
+import base64
 import calendar
+import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -81,6 +83,15 @@ def _sign(keypair, message: str) -> str:
     return keypair.sign(message.encode("utf-8")).hex()
 
 
+SEP53_PREFIX = b"Stellar Signed Message:\n"
+
+
+def _sign_sep53(keypair, message: str) -> str:
+    """Sign like Freighter `signMessage`: SEP-53 digest, base64 output."""
+    digest = hashlib.sha256(SEP53_PREFIX + message.encode("utf-8")).digest()
+    return base64.b64encode(keypair.sign(digest)).decode("ascii")
+
+
 def _bind(db, user, wallet_kp):
     challenge = create_challenge(db, user=user, wallet=wallet_kp.public_key)
     return bind_wallet(
@@ -130,13 +141,153 @@ def test_signature_from_another_key_is_refused(seeded):
             expires_at=challenge["expires_at"],
             signature=_sign(attacker, challenge["message"]),
         )
-    assert getattr(exc.value, "status_code", None) == 401
+    assert getattr(exc.value, "status_code", None) == 422
     assert (
         db.query(models_security.WalletBinding)
         .filter(models_security.WalletBinding.user_id == user.id)
         .count()
         == 0
     )
+    db.close()
+
+
+def test_sep53_base64_signature_binds_wallet(seeded):
+    """Freighter signs sha256("Stellar Signed Message:\\n" + message) as base64."""
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    kp = Keypair.random()
+    challenge = create_challenge(db, user=user, wallet=kp.public_key)
+
+    result = bind_wallet(
+        db,
+        user=user,
+        wallet=kp.public_key,
+        nonce=challenge["nonce"],
+        issued_at=challenge["issued_at"],
+        expires_at=challenge["expires_at"],
+        signature=_sign_sep53(kp, challenge["message"]),
+    )
+
+    assert result["wallet"] == kp.public_key
+    assert user.wallet_address == kp.public_key
+    binding = (
+        db.query(models_security.WalletBinding)
+        .filter(models_security.WalletBinding.user_id == user.id)
+        .one()
+    )
+    assert binding.wallet_address == kp.public_key
+    db.close()
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        # A 64-byte signature over the wrong bytes, valid hex and base64.
+        "00" * 64,
+        # Valid base64, 64 bytes, but not a signature over this message.
+        base64.b64encode(bytes(range(64))).decode("ascii"),
+        # Not base64 and not hex.
+        "not-a-signature!!",
+        # 128 characters that are neither base64-64-bytes nor hex.
+        "zz" * 64,
+        # Right alphabet, wrong length.
+        "ab" * 10,
+    ],
+)
+def test_invalid_signatures_are_422_not_401(seeded, signature):
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    kp = Keypair.random()
+    challenge = create_challenge(db, user=user, wallet=kp.public_key)
+
+    with pytest.raises(Exception) as exc:
+        bind_wallet(
+            db,
+            user=user,
+            wallet=kp.public_key,
+            nonce=challenge["nonce"],
+            issued_at=challenge["issued_at"],
+            expires_at=challenge["expires_at"],
+            signature=signature,
+        )
+    assert getattr(exc.value, "status_code", None) == 422
+    assert getattr(exc.value, "status_code", None) != 401
+    assert getattr(exc.value, "detail", None) == "server.Invalid signature"
+    db.close()
+
+
+def test_tampered_signature_is_422_not_401(seeded):
+    db = SessionLocal()
+    user = db.get(models_user.User, seeded["users"][0])
+    kp = Keypair.random()
+    challenge = create_challenge(db, user=user, wallet=kp.public_key)
+    tampered = bytearray(kp.sign(challenge["message"].encode("utf-8")))
+    tampered[0] ^= 0xFF
+
+    with pytest.raises(Exception) as exc:
+        bind_wallet(
+            db,
+            user=user,
+            wallet=kp.public_key,
+            nonce=challenge["nonce"],
+            issued_at=challenge["issued_at"],
+            expires_at=challenge["expires_at"],
+            signature=bytes(tampered).hex(),
+        )
+    assert getattr(exc.value, "status_code", None) == 422
+    assert getattr(exc.value, "detail", None) == "server.Invalid signature"
+    db.close()
+
+
+def test_endpoint_returns_422_with_invalid_signature_code(seeded, client):
+    """A bad signature is a request error, not an expired access token."""
+    user_id = seeded["users"][0]
+    claimed = Keypair.random()
+    attacker = Keypair.random()
+    headers = _auth(user_id, seeded["emails"][0])
+
+    challenge = client.post(
+        "/v1/private/wallet/binding/challenge",
+        json={"wallet": claimed.public_key},
+        headers=headers,
+    )
+    assert challenge.status_code == 200, challenge.text
+    payload = challenge.json()
+
+    response = client.post(
+        "/v1/private/wallet/binding",
+        json={
+            "wallet": payload["wallet"],
+            "nonce": payload["nonce"],
+            "issued_at": payload["issued_at"],
+            "expires_at": payload["expires_at"],
+            "signature": _sign(attacker, payload["message"]),
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error_code"] == "invalid_signature"
+
+
+def test_challenge_from_another_user_is_refused(seeded):
+    db = SessionLocal()
+    owner = db.get(models_user.User, seeded["users"][1])
+    other = db.get(models_user.User, seeded["users"][0])
+    kp = Keypair.random()
+    challenge = create_challenge(db, user=owner, wallet=kp.public_key)
+
+    with pytest.raises(Exception) as exc:
+        bind_wallet(
+            db,
+            user=other,
+            wallet=kp.public_key,
+            nonce=challenge["nonce"],
+            issued_at=challenge["issued_at"],
+            expires_at=challenge["expires_at"],
+            signature=_sign(kp, challenge["message"]),
+        )
+    assert getattr(exc.value, "status_code", None) == 409
     db.close()
 
 

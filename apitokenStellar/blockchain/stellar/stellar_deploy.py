@@ -5,6 +5,12 @@ Cada invest tiene su propio contrato. Este módulo sube el wasm compilado y crea
 la instancia con los argumentos del constructor, sin depender del CLI `stellar`:
 `stellar-sdk` ya expone las dos operaciones necesarias.
 
+El constructor recibe todo lo que el contrato necesita para operar desde el
+primer segundo (admins, threshold, metadata, red, registro de compliance, clave
+del firmante y tokens de pago). Así el deploy deja la instancia comprable sin
+esperar el timelock de las propuestas M-of-N, que sigue gobernando cualquier
+cambio posterior.
+
 El firmante es la cuenta de despliegue, cuya clave vive en Vault
 (`secret/data/eara/platform/deploy`). Solo paga la subida y el despliegue: el
 constructor escribe los admins recibidos como parámetro, así que esta cuenta no
@@ -74,6 +80,9 @@ def deploy_lunarxy_contract(
     threshold: int,
     name: str,
     symbol: str,
+    compliance_registry: str,
+    signer_key: bytes,
+    payment_tokens: List[str],
     wasm: Optional[bytes] = None,
     salt: Optional[bytes] = None,
 ) -> "DeploymentResult":
@@ -86,11 +95,35 @@ def deploy_lunarxy_contract(
     que la validación de aquí es solo para dar un error legible antes de pagar
     una transacción.
 
+    El resto del constructor **nunca** viene de la petición: la red, el registro
+    de compliance, la clave del firmante y los tokens de pago son estado del
+    servidor. `services.deployment` los deriva (config, Vault y BD) y los pasa
+    ya resueltos; aquí solo se validan para no pagar una transacción que la
+    cadena rechazaría.
+
+    Orden de los argumentos del constructor (ABI de 8):
+
+        0 admins: Vec<Address>
+        1 threshold: u32
+        2 name: String
+        3 symbol: String
+        4 network_id: BytesN<32>
+        5 compliance_registry: Address
+        6 signer_key: BytesN<32>
+        7 payment_tokens: Vec<Address>
+
     Args:
         admins: Direcciones Strkey (G...) de los administradores del contrato.
         threshold: Número de aprobaciones necesarias.
         name: Nombre del token.
         symbol: Símbolo del token.
+        compliance_registry: Address (C...) del registro global Compliant-ID de
+            la red activa. Una address de otra red deja el contrato sin poder
+            comprobar elegibilidad.
+        signer_key: Clave pública Ed25519 de 32 bytes del firmante del invest,
+            la que el contrato verifica en `user_mint`/`user_mint_with_token`.
+        payment_tokens: Addresses (C...) aceptadas como pago; el SAC nativo XLM
+            debe estar siempre entre ellas.
         wasm: Wasm ya cargado; si se omite se lee del disco.
         salt: Salt determinista de 32 bytes. El caller lo deriva del invest y
             de la idempotency key, de modo que un reintento apunta al mismo
@@ -108,6 +141,18 @@ def deploy_lunarxy_contract(
         raise ValueError("Threshold must be between 1 and the number of admins")
     if salt is not None and len(salt) != 32:
         raise ValueError("salt must be 32 bytes long")
+    if not StrKey.is_valid_contract(str(compliance_registry or "")):
+        raise ValueError("compliance_registry must be a Soroban contract address (C...)")
+    if not isinstance(signer_key, (bytes, bytearray)) or len(signer_key) != 32:
+        raise ValueError("signer_key must be 32 bytes long")
+    if not payment_tokens:
+        raise ValueError("payment_tokens must list at least the native XLM contract")
+    if len(set(payment_tokens)) != len(payment_tokens):
+        # The contract panics on a duplicate entry, and that would be paid for.
+        raise ValueError("payment_tokens must not repeat")
+    for token in payment_tokens:
+        if not StrKey.is_valid_contract(str(token or "")):
+            raise ValueError("every payment token must be a Soroban contract address (C...)")
 
     if wasm is None:
         wasm = load_lunarxy_wasm()
@@ -129,6 +174,17 @@ def deploy_lunarxy_contract(
         # SHA-256 of the active network passphrase. Hardcoding it would let a
         # testnet-deployed contract verify mainnet-signed mints, or vice versa.
         scval.to_bytes(network_id_from_passphrase(STELLAR_NETWORK_PASSPHRASE)),
+        # The registry is part of the constructor so a fresh instance can check
+        # eligibility immediately; proposing it afterwards would leave the
+        # contract unusable for the duration of the governance timelock.
+        scval.to_address(compliance_registry),
+        # Ed25519 public key `user_mint` verifies every signed mint against.
+        # Registering it here avoids waiting for a signer-rotation proposal.
+        scval.to_bytes(bytes(signer_key)),
+        # SEP-41 contracts the instance accepts as payment; the native XLM SAC
+        # is always one of them, otherwise `user_mint_with_token` could pull no
+        # funds at all.
+        scval.to_vec([scval.to_address(token) for token in payment_tokens]),
     ]
 
     logging.info("Uploading LunarXY wasm (%d bytes)", len(wasm))

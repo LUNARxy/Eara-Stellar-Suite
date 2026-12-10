@@ -7,20 +7,23 @@ a failed nonce, a failed compliance lookup or a substituted order address
 produces an HTTP error and *no* signature.
 """
 
+import calendar
 import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 from stellar_sdk import Keypair, StrKey, scval
-from stellar_sdk.exceptions import BadSignatureError
+from stellar_sdk.exceptions import BadSignatureError, NotFoundError
 
 from api.v1 import roles
 from api.v1.base.base_login import _create_access_token
 from api.v1.database import SessionLocal
 from api.v1.models import models_invest, models_security, models_user
-from api.v1.services import compliance, signed_mint
+from api.v1.services import compliance, quotes, signed_mint
 from api.v1.services.signed_mint import read_nonce_with_retries
+from blockchain import nft_utils
 from blockchain.stellar import stellar_utils
 from blockchain.stellar.mint_preimage import (
     FUNCTION_USER_MINT,
@@ -390,6 +393,10 @@ def signer(monkeypatch):
             return keypair.secret
 
     monkeypatch.setattr(signed_mint, "get_vault_client", lambda: _Vault())
+    # The happy paths below run against a treasury that exists on chain. The
+    # check itself is exercised by the unfunded-treasury tests, which drive the
+    # real helper through `blockchain.nft_utils`.
+    monkeypatch.setattr(signed_mint, "_require_relayer_funds", lambda _address: None)
     monkeypatch.setattr(
         signed_mint, "get_user_nonce_strict", lambda caller, contract: 7
     )
@@ -493,6 +500,33 @@ def test_sign_returns_a_verifiable_v2_signature(client, as_investor, signer):
     session.close()
 
 
+def test_signed_expires_at_matches_the_persisted_row(client, as_investor, signer):
+    """The `expires_at` in the signature is the one on the row, and it is 15 min out.
+
+    The contract checks it against the ledger clock, so a client that is handed a
+    different number from the one that was signed can only fail on chain after
+    the wallet has already paid for the `approve`.
+    """
+    quote = _create_quote(client, as_investor["order_id"], as_investor["headers"])
+
+    response = _sign(client, quote["quote_id"], as_investor["headers"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    session = SessionLocal()
+    stored = (
+        session.query(models_security.MintQuote)
+        .filter(models_security.MintQuote.quote_id == quote["quote_id"])
+        .one()
+    )
+    persisted = calendar.timegm(stored.expires_at.utctimetuple())
+    issued_at = calendar.timegm(stored.date_created.utctimetuple())
+    session.close()
+
+    assert body["expires_at"] == persisted == quote["expires_at"]
+    assert persisted - issued_at == quotes.DEFAULT_QUOTE_TTL_SECONDS
+
+
 def test_sign_quote_is_single_use(client, as_investor, signer):
     quote = _create_quote(client, as_investor["order_id"], as_investor["headers"])
     assert _sign(client, quote["quote_id"], as_investor["headers"]).status_code == 200
@@ -507,6 +541,99 @@ def test_unknown_quote_returns_404(client, as_investor, signer):
 
     assert response.status_code == 404
     assert "signature" not in response.json()
+
+
+# ---------------------------------------------------------------------------
+# Endpoint: the treasury must exist on chain before anything is signed
+#
+# `user_mint_with_token` reads `balance(treasury)` before pulling the payment,
+# so a treasury that was never funded makes the mint revert with the SAC's
+# `AccountMissingError` (#6) after the investor has already signed and paid for
+# the `approve`. These tests drive the real helper through `blockchain.nft_utils`
+# so the 404 -> 409 mapping is exercised, not mocked away.
+# ---------------------------------------------------------------------------
+
+
+def _use_the_real_treasury_check(monkeypatch):
+    """Undo the fixture's 'treasury is funded' stub."""
+    monkeypatch.setattr(
+        signed_mint, "_require_relayer_funds", nft_utils._require_relayer_funds
+    )
+
+
+class _HorizonNotFound:
+    """The minimum `NotFoundError` needs: `text`, `status_code` and `json()`."""
+
+    status_code = 404
+    text = '{"status": 404, "title": "Resource Missing"}'
+
+    def json(self):
+        return {"status": 404, "title": "Resource Missing"}
+
+
+def test_missing_treasury_returns_409_and_leaves_the_quote_unused(
+    client, as_investor, signer, monkeypatch
+):
+    quote = _create_quote(client, as_investor["order_id"], as_investor["headers"])
+
+    _use_the_real_treasury_check(monkeypatch)
+
+    def never_funded(_address):
+        raise NotFoundError(_HorizonNotFound())
+
+    monkeypatch.setattr(nft_utils, "get_spendable_xlm_balance", never_funded)
+
+    response = _sign(client, quote["quote_id"], as_investor["headers"])
+
+    assert response.status_code == 409
+    body = response.json()
+    assert "signature" not in body
+    # The operator has to know which account to fund.
+    assert TREASURY in body["detail"]
+    assert body["error_code"].startswith(
+        "invest_relayer_account_is_not_funded_on_the_network"
+    )
+    # Nothing irreversible happened: the quote is still claimable.
+    assert _consumed(quote["quote_id"]) is None
+
+
+def test_treasury_below_the_fee_floor_returns_409(
+    client, as_investor, signer, monkeypatch
+):
+    quote = _create_quote(client, as_investor["order_id"], as_investor["headers"])
+
+    _use_the_real_treasury_check(monkeypatch)
+    monkeypatch.setattr(
+        nft_utils, "get_spendable_xlm_balance", lambda _address: Decimal("0")
+    )
+
+    response = _sign(client, quote["quote_id"], as_investor["headers"])
+
+    assert response.status_code == 409
+    body = response.json()
+    assert "signature" not in body
+    assert TREASURY in body["detail"]
+    assert body["error_code"].startswith(
+        "invest_relayer_has_insufficient_xlm_to_pay_the_mint_fee"
+    )
+    assert _consumed(quote["quote_id"]) is None
+
+
+def test_funded_treasury_signs_and_consumes_the_quote(
+    client, as_investor, signer, monkeypatch
+):
+    quote = _create_quote(client, as_investor["order_id"], as_investor["headers"])
+
+    _use_the_real_treasury_check(monkeypatch)
+    monkeypatch.setattr(
+        nft_utils, "get_spendable_xlm_balance", lambda _address: Decimal("100")
+    )
+
+    response = _sign(client, quote["quote_id"], as_investor["headers"])
+
+    assert response.status_code == 200, response.text
+    assert response.json()["signature"]
+    assert _consumed(quote["quote_id"]) is not None
 
 
 # ---------------------------------------------------------------------------

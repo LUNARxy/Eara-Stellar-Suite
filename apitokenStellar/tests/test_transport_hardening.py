@@ -170,8 +170,28 @@ def test_preflight_lists_only_the_permitted_methods_and_headers(client):
         "authorization",
         "x-csrf-token",
         "x-request-id",
+        "white-label-access-key",
     }
     assert "*" not in allowed_headers
+
+
+def test_preflight_allows_the_white_label_header(client):
+    response = client.options(
+        "/v1/public/login/access_token",
+        headers={
+            "Origin": ALLOWED_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "white-label-access-key",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == ALLOWED_ORIGIN
+    allowed_headers = {
+        header.strip().lower()
+        for header in response.headers["access-control-allow-headers"].split(",")
+    }
+    assert "white-label-access-key" in allowed_headers
 
 
 def test_preflight_from_unknown_origin_is_refused(client):

@@ -36,6 +36,18 @@ SCRIPTS = REPO_ROOT / "stellar_contracts" / "scripts"
 # inline-secret guard rejects it; it is not a real key.
 FAKE_SEED = "S" + "A" * 55
 FAKE_ADDRESS = "G" + "A" * 55
+# The constructor takes the Compliant-ID registry, the mint signer key and the
+# payment-token allowlist, so deploy.sh requires them on the command line.
+FAKE_REGISTRY = "C" + "B" * 55
+FAKE_SIGNER_KEY = "a" * 64
+
+
+def _constructor_args() -> list[str]:
+    """Flags the current 8-argument constructor requires, with dummy values."""
+    return [
+        "--compliance-registry", FAKE_REGISTRY,
+        "--signer-key", FAKE_SIGNER_KEY,
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -316,6 +328,7 @@ def test_temp_secret_files_removed_on_exit_and_failure(sandbox, tmp_path):
         "--threshold", "2",
         "--name", "LUNARXY",
         "--symbol", "LUNARXY",
+        *_constructor_args(),
     ]
     ok = _run(root / "scripts" / "deploy.sh", args, sandbox["env"])
     assert ok.returncode == 0, ok.stderr
