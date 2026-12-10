@@ -97,12 +97,19 @@ in [`docs/stellar-network.md`](../docs/stellar-network.md).
 
 ## Run the local stack
 
+The compose stack reads seven mandatory values and has no defaults for them. Keep them in a file
+outside the checkout (mode `600`) and pass it explicitly; do **not** create a `.env` at the
+repository root, which compose would read silently:
+
 ```bash
-docker compose up --build      # first run
-docker compose up              # later runs
+export ENVF=/home/ivan/.config/eara/testnet.env
+docker compose --env-file "$ENVF" config --quiet     # validate the model first
+docker compose --env-file "$ENVF" up -d --build     # first run
+docker compose --env-file "$ENVF" up -d             # later runs
 ```
 
-Startup is ordered by `depends_on` conditions and completes without waiting on your side:
+The required list is in [`docs/environments.md`](../docs/environments.md) §2. Startup is ordered by
+`depends_on` conditions and completes without waiting on your side:
 
 ```
 mysql (healthy) -> api-migrate -> api-init -> api-seed -> vault -> vault-seed -> api -> admin/investor
@@ -115,7 +122,31 @@ mysql (healthy) -> api-migrate -> api-init -> api-seed -> vault -> vault-seed ->
   serving queries against an old schema.
 
 Once it is up: API at `http://localhost:8123/docs`, admin at `http://localhost:8081/earastellaradmin/`,
-investor at `http://localhost:8082/earastellarapp/`, MySQL on `localhost:3307`.
+investor at `http://localhost:8082/earastellarapp/`, MySQL on `localhost:3307`. `/docs` is served but
+intentionally empty: every router is registered with `include_in_schema=False`, so discover endpoints
+in the code or in the docs below.
+
+## Deploying and operating an invest
+
+A per-invest LunarXY contract is deployed from the admin UI (or `POST
+/v1/private/invest/phases_mint/deploy_contract/{invest_id}`), never from a shell script: the backend
+claims the row, provisions the signer in Vault, derives the contract id, uploads the wasm and records
+`contract_address` + `wasm_hash`. The constructor receives the compliance registry, the signer key and
+the payment-token allowlist from configuration, so nothing has to be registered afterwards.
+
+```bash
+# Report recorded state against the chain. Never deploys, never writes a contract id.
+uv run python -m process.reconcile_deployments
+
+# Backfill relayer/signer secrets for invests that predate provisioning (prints addresses only).
+uv run python -m process.provision_relayers [--invest ID] [--dry-run]
+```
+
+Funding a treasury is a separate, testnet-only step run from the repository root:
+`scripts/fund-treasury.sh <invest_id> [--dry-run]` (an account that already exists is never fauceted).
+States, idempotency, reconcile report statuses and the recovery runbook are in
+[`docs/deployment-lifecycle.md`](../docs/deployment-lifecycle.md); the deploy-a-project walkthrough is
+in the repository [`README.md`](../README.md#deploy-a-project-contract).
 
 ## One-time reset after changing the user grants
 

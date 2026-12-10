@@ -602,7 +602,7 @@ above.
 
 | ID | Residual | State |
 |---|---|---|
-| M-1 | A delivery whose on-chain submission outcome is unknown stays `delivering` and needs manual reconciliation; it is deliberately not retried blindly | Open; documented in `docs/local-test-plan.md` §6.5 and `docs/purchase-flow.md` |
+| M-1 | A delivery whose on-chain submission outcome is unknown stays `delivering` and needs manual reconciliation; it is deliberately not retried blindly | Open; documented in `docs/purchase-flow.md` §Delivery recovery |
 | M-4 | Rate limiting uses Redis with `maxmemory-policy noeviction`; if Redis is unavailable the limiter fails closed rather than degrading, and the cardinality of keys is accepted as an operational bound | Accepted for this release; the policy is documented in `docs/rate-limits.md` |
 | F2 | A fresh deployment has no compliance registry, so every transfer and mint fails closed until a full M-of-N proposal plus the 72 h timelock completes; the constructor deliberately does not accept a registry address | **Decided (option B): keep the timelock.** The constructor keeps no registry argument and the ABI does not change. The token is inert on purpose until the registry proposal executes; the launch sequence runs the registry proposal in parallel with the platform-issuer proposal (also 72 h), so the critical path stays at one 72 h window. See [`deployment-lifecycle.md`](deployment-lifecycle.md) §9 and [`compliance-model.md`](compliance-model.md) §6 |
 | F3 | An upgrade can execute while other proposal families are open; the contract does not force a clean slot, and the proposal structs document that open proposals must be cancelled before upgrading a live contract | Open; unenforced operational precondition |

@@ -102,16 +102,25 @@ Deploy both together. Redeploying the console requires no rebuild-time contract 
 (the console resolves the contract per invest at runtime); the constraint is on the pair of versions,
 not on the build.
 
-The compliance registry is the same kind of pair, with a fixed order. A LunarXY token created by this
-contract has no registry until the committee executes a `compliance_registry` proposal (digest kind
-10). Until then every `transfer`, `transfer_from`, `user_mint` and `user_mint_with_token` fails
-closed. Deploy the Compliant-ID contract first and record its address, then propose, approve and
-execute `propose_compliance_registry` / `approve_compliance_registry` / `execute_compliance_registry`
-on the token. The proposal probes `is_compliant` on the proposed address, so proposing an address
-that is not yet a live registry is rejected; a single administrator cannot make the change unless the
-token's threshold is 1. The change is timelocked exactly like an upgrade (72 h by default,
-`get_governance_timelock`) and expires after 7 days: reaching the threshold only records the last
-approval. See `docs/deployment-lifecycle.md` and `docs/compliance-model.md`.
+The compliance registry is a constructor argument, with a fixed deployment order and no fail-closed
+window on a fresh token. The current `lunarxy-token` stores the registry, the invest signer key and
+the initial payment-token allowlist in `__constructor` (eight arguments), so a newly deployed token
+can check compliance and verify mints immediately — no proposal, no 72 h timelock, no separate
+initialise call. Deploy the Compliant-ID contract first, record its address, and let the backend
+derive it from `COMPLIANT_ID_CONTRACT_ID` for the active network; the backend refuses to deploy when
+that value is missing, malformed, or belongs to another network.
+
+Changing the registry on a live token is still governed: `propose_compliance_registry` probes the
+candidate with `is_compliant`, `approve_compliance_registry` collects the M-of-N threshold, and
+`execute_compliance_registry` applies it inside `[execute_after, expires_at]` (72 h timelock, 7-day
+window, digest kind 10). Reaching the threshold only records the last approval, and a single
+administrator cannot make the change unless the token's threshold is 1.
+
+That proposal path is the **only** path for a contract upgraded from a revision that predates the
+eight-argument constructor: it has no registry stored and every `transfer`, `transfer_from`,
+`user_mint` and `user_mint_with_token` fails closed until the proposal executes. Do not create or
+move holder positions in that window. See `docs/deployment-lifecycle.md` §9 and
+`docs/compliance-model.md` §5.1 and §6.
 
 Trusted-issuer management on that registry is driven from the same console
 (`CompliantIdAdminGovernance.vue`, reached from *Compliant-ID Registry*). Adding or removing an
