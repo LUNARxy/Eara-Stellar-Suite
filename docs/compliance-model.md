@@ -3,7 +3,8 @@
 This document describes who may attest compliance, how the attestation is represented and
 invalidated, what the registry returns, and how a LunarXY token enforces it on-chain. It is the
 semantic companion to [`deployment-lifecycle.md`](deployment-lifecycle.md) §"Compliance registry:
-Compliant-ID first, registry proposal second" (deployment order and the fail-closed rollout window).
+deploy Compliant-ID first, then bind the token" (deployment order and the fail-closed upgrade
+window).
 
 The source of truth is the implementation:
 
@@ -23,7 +24,7 @@ If this document and the code disagree, the code wins and this document is wrong
 | Contract | Role | Authority |
 |---|---|---|
 | `compliant-id` | Authoritative attestation registry: trusted issuers, per-wallet certificates, restricted countries, pause. | A 3–5 member administrator committee with an M-of-N threshold. |
-| `lunarxy-token` | Enforces the registry before any holder position moves or is created. Stores one registry address. | Its own administrator committee; the registry address changes only by threshold proposal. |
+| `lunarxy-token` | Enforces the registry before any holder position moves or is created. Stores one registry address, set at construction. | Its own administrator committee; the registry is configured at construction and later changes only by threshold proposal and timelock. |
 
 The database (`users.kyc_valid`) is a cache. It carries no authority: the backend re-reads the
 registry on every sensitive decision and corrects or denies on a mismatch.
@@ -288,9 +289,33 @@ Behaviour worth naming explicitly:
 
 ### 5.1 Stored registry
 
-The token stores one address under `DataKey::ComplianceRegistry` (`get_compliance_registry()`), and
-exposes `get_min_compliance_level()` (always `1`). A freshly deployed or newly upgraded token has
-**no** registry. There is no constructor parameter for it and no single-admin setter.
+The token stores one address under `DataKey::ComplianceRegistry` (`get_compliance_registry()`) and
+exposes `get_min_compliance_level()` (always `1`). The address is a constructor argument, so a
+freshly deployed token is bound to its registry in the deployment transaction: it can check
+compliance immediately, there is no single-admin setter and no post-deploy initialise call. A live
+contract upgraded from a revision that predates the 8-argument constructor has **no** registry yet
+and fails closed until the committee executes a registry proposal (§5.4, §6).
+
+The same constructor takes the mint signer key (`BytesN<32>`) and the initial payment-token
+allowlist (`Vec<Address>`), so a new token can also mint and accept payments without a proposal.
+All three values are validated before anything is written: the registry cannot be the token's own
+address, the signer key must be a canonical, non-zero, non-small-order Ed25519 point, and the
+allowlist cannot contain duplicates or the token's own address (an empty allowlist is accepted for a
+fiat-only token).
+
+Construction is not a governance bypass for later edits. Replacing the registry uses the
+`propose_/approve_/execute_compliance_registry` family (§5.4), replacing the signer key uses
+`propose_/approve_/execute_signer_rotation`, and adding or removing a payment token uses
+`propose_add_payment_token` / `propose_remove_payment_token` with
+`approve_payment_token_proposal`. Registry and signer changes carry the M-of-N threshold and the
+72 h timelock with an explicit `execute_*`; payment-allowlist changes need the threshold and are
+applied when the last approval lands (no timelock, no separate execute step).
+
+One asymmetry with the proposal path: `__constructor` stores the registry address as given and does
+not call `is_compliant` on it, while `propose_compliance_registry` probes the candidate. A
+wrong-but-well-formed address is therefore accepted at construction and every movement fails closed
+afterwards. The backend narrows that risk by deriving the address from configuration and refusing a
+missing, malformed or wrong-network registry before it deploys (`resolve_compliance_registry`).
 
 ### 5.2 Where the registry is consulted
 
@@ -373,7 +398,7 @@ Entry points on the token: `propose_compliance_registry(proposer, new_registry)`
 
 ## 6. Deployment order and the fail-closed window
 
-The order is fixed, and it is the risky part of a rollout:
+The order is fixed for a fresh deployment:
 
 1. **Deploy or upgrade Compliant-ID first.** Record the contract id.
 2. **Ensure the platform issuer is trusted** on that registry. This is a governed change: an
@@ -382,27 +407,29 @@ The order is fixed, and it is the risky part of a rollout:
    admin console's *Trusted Issuer Governance* panel or by
    `stellar_contracts/scripts/set-issuer.sh`). The backend no longer adds it: a KYC approval against a
    registry where the platform issuer is missing fails closed with a 409 pointing at the governance.
-3. **Propose the registry on the token** with `propose_compliance_registry`. This fails if the address
+3. **Deploy the token with that address in the constructor.** `--compliance-registry` in
+   `stellar_contracts/scripts/deploy.sh`, and for an invest the backend derives it from
+   `COMPLIANT_ID_CONTRACT_ID` for the active network. The constructor stores it directly: no
+   proposal, no timelock, and the token does not start inside the fail-closed window.
+
+The second path still exists and is the only one for a live contract upgraded from a revision without
+the 8-argument constructor — it has no registry stored and starts inside the fail-closed window:
+
+1. **Propose the registry on the token** with `propose_compliance_registry`. This fails if the address
    does not answer `is_compliant`.
-4. **Approve until the threshold is reached, wait out the 72 h timelock, then execute.** Neither the
+2. **Approve until the threshold is reached, wait out the 72 h timelock, then execute.** Neither the
    last approval nor the threshold applies the change: `execute_compliance_registry` does, inside the
    `[execute_after, expires_at]` window. The admin console offers that call
    (`executeComplianceRegistry` in `LunarxyAdminGovernance.vue` / `LunarxyAdminService.ts`), so the
    operator reads `get_compliance_proposal_hash` and executes from the console; no manual signing is
    required.
 
-The token constructor does **not** take a registry address, so **every** fresh deployment starts with
-no registry and therefore inside the fail-closed window: a full propose → approve → execute cycle plus
-the 72 h timelock must complete before any holder position can move. This is deliberate — passing the
-address to the constructor would bypass the committee review the proposal exists to provide — but it
-means a new deployment cannot transfer, mint or burn for at least the timelock.
-
-Until step 4 completes, **every** `transfer`, `transfer_from`, `user_mint` and `user_mint_with_token`
-on that token fails closed. This matters most when upgrading a live token: the new code has no
-registry, so movement stops for everyone, including the treasury, between the upgrade and the executed
-proposal. Do not create or move holder positions in that window. The failure is the contract panic
-`compliance registry not configured`; the backend surfaces it as a failed transaction, not a
-compliance verdict.
+Constructor binding is the trusted deployment act and deliberately skips that committee review, which
+is also why it skips the liveness probe (§5.1). A fresh deployment is therefore usable immediately,
+while an upgraded live token cannot `transfer`, `transfer_from`, `user_mint` or `user_mint_with_token`
+until the registry proposal executes. Do not create or move holder positions in that window; the
+treasury is not exempt. The failure is the contract panic `compliance registry not configured`; the
+backend surfaces it as a failed transaction, not a compliance verdict.
 
 Rollback has no bypass. To move to a different registry, run the same proposal against the new address;
 to recover from a bad address, propose a working one. Removing the check is not an option and no

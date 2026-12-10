@@ -48,9 +48,18 @@ eara-stellar|42|GDUK...XQ2|8f14e45fceea167a5a36dedd4bea2543...|1764680400|176468
 
 Rules that follow from the implementation:
 
-- The signature is Ed25519 over those exact bytes, submitted as **hex, exactly 128 characters**
-  (64 bytes). Upper or lower case is accepted; Base64, a `0x` prefix or a 130-character value is
-  rejected with `422`.
+- Two signing schemes are accepted, because wallets differ:
+
+  | Scheme | Who produces it | Bytes actually signed | Encoding |
+  |---|---|---|---|
+  | **SEP-53** | Freighter and other browser wallets (`signMessage`) | `sha256("Stellar Signed Message:\n" + message)` | **base64** (88 characters with `==` padding) |
+  | **Raw Ed25519** | CLI, scripts and the existing tests | `message` directly | **hex**, exactly 128 characters (64 bytes) |
+
+- `signature` accepts either encoding. Base64 is tried first, hex is the fallback, and the decoded
+  value must be exactly **64 bytes**. The encoding is independent of the scheme: a raw signature sent
+  as base64, or a SEP-53 signature sent as hex, is also accepted. Upper- or lower-case hex is
+  accepted; a `0x` prefix, a value that does not decode to 64 bytes, a truncated signature or
+  arbitrary text is rejected with `422` (`error_code = invalid_signature`).
 - `issued_at` and `expires_at` sent back to the binding endpoint must match the stored values
   **exactly**; a millisecond timestamp or a locally recomputed expiry is refused with `409`.
 - `wallet`, `nonce` and `domain` must match the stored challenge and belong to the calling account,
@@ -89,7 +98,8 @@ binding and for the same-wallet no-op described below.
 
 1. The investor authenticates and requests a challenge for the new wallet.
 2. Their wallet signs `message` locally (Freighter, Lobstr, Ledger, the CLI — support does not choose
-   the tool).
+   the tool). Freighter wraps the message with the SEP-53 prefix; the backend accepts both that and
+   the raw Ed25519 signature.
 3. They submit the signature. The backend verifies it, then commits the binding in one transaction.
 4. First binding: a `wallet_binding` row is created and `users.wallet_address` is filled in. The
    account still loses any prior KYC flag, its `token_version` is bumped and its sessions are revoked
@@ -169,15 +179,20 @@ Binding or rebinding **resets KYC** and that is the intended consequence, not a 
 
 | Status | Detail (as returned) | Cause | Support action |
 |---|---|---|---|
-| `401` | `server.Signature does not prove control of this wallet` | the signature came from a different key, or the signed text was altered | have them re-request a challenge and sign the exact `message` returned, in the same wallet app. A failed attempt does not burn the challenge, so retrying is safe |
+| `422` | `server.Invalid signature` (`error_code = invalid_signature`) | the signature came from a different key, the signed bytes were altered, the wallet hashed the message differently (neither raw Ed25519 nor SEP-53), or the value is not a valid 64-byte base64/hex signature | have them re-request a challenge and sign the exact `message` returned, in the same wallet app. A failed attempt does not burn the challenge, so retrying is safe |
 | `404` | `server.Challenge not found` | unknown or mistyped nonce | request a new challenge; the nonce is 64 hex characters and must be copied whole |
 | `409` | `server.Challenge does not match this binding` | `user_id`, `wallet`, `domain`, `issued_at` or `expires_at` differ from the stored challenge | the client is rebuilding the message instead of signing the one returned; check the timestamp units (Unix **seconds**) |
 | `409` | `server.Challenge has expired` | more than 5 minutes since issue | request a new challenge; the clock to beat is 300 seconds |
 | `409` | `server.Challenge was already used`, or `server.Challenge was already used or has expired` | replay of a consumed challenge, or two submissions racing on the same nonce | request a new challenge, submit once |
 | `409` | `server.Wallet is already bound to another account` | the wallet is the active wallet of a different account — checked both when the challenge is issued and again at submit | the wallet must be released by **its current account** rebinding to another wallet with a signed challenge. Support cannot unbind it, and deactivating an account does not release it |
 | `503` | `server.Stellar network is not configured` | backend network passphrase is unrecognised | platform incident, not an investor error; escalate |
-| `422` | `server.Invalid wallet address` / `server.Invalid signature` | malformed `G...` address, or a signature that is not 128 hex characters | the wallet app returned base64 or a truncated value; use the raw Ed25519 signature as hex |
+| `422` | `server.Invalid wallet address` | malformed `G...` address (a `C...` contract address is not a wallet here) | copy the full `G...` address from the wallet; the challenge is issued for that exact value |
 | `410` | `server.Wallet changes require a signed challenge...` | a client still calling the retired `PUT /users/wallet/{user_id}` | the client version is outdated; the binding endpoints replace it |
+
+The binding endpoints never answer `401` for a bad signature. `401` is reserved for a missing,
+expired or revoked **access token**; the frontends treat it as "refresh the session or log out".
+A rejected signature is a `422` with `error_code = invalid_signature`, so the app must show the
+retry message instead of forcing a re-login.
 
 A `503` from KYC re-approval (`server.Stellar CompliantId contract is not configured`,
 `server.Vault is unreachable`, `server.Compliance registry write failed`) is an operational problem:

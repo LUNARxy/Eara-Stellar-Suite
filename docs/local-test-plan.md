@@ -776,6 +776,23 @@ auth "$T/admin.token" "$API/v1/private/marketplace/promoter_contribution/list/4"
   python3 -c 'import json,sys;d=json.load(sys.stdin);print({k:d.get(k) for k in ("treasury_wallet","treasury_spendable_xlm","treasury_is_funded")})'
 ```
 
+- [ ] **If that reports `treasury_is_funded: false`, fund it with one command** (from the repository
+      root; the stack must be up). It resolves the treasury address from Vault, never prints the key and
+      never rotates it:
+
+```bash
+scripts/fund-treasury.sh 4 --dry-run   # resolve and report; touches nothing
+scripts/fund-treasury.sh 4             # create a missing account with the friendbot, verify tx/ledger/balance
+```
+
+      **Testnet only:** it refuses when `STELLAR_NETWORK` is not `testnet`. The friendbot only *creates*
+      accounts, so a treasury that already exists with a low balance is not fauceted — the command stops
+      and tells you to send a payment from another funded testnet account. `--min-xlm` (default `0.5`,
+      the backend's own mint threshold) sets what counts as funded. The wrapper runs the backend module
+      inside `eara-api`; to run it on the host instead:
+      `cd apitokenStellar && uv run python -m process.fund_treasury 4 --dry-run`. It never creates a
+      missing key: that stays with `uv run python -m process.provision_relayers --invest 4` or a deploy.
+
 - [ ] **Compare Vault signer and on-chain signer** (the one check that decides whether approval can
       succeed):
 
@@ -954,7 +971,7 @@ PY
 ```
 
 Expected also: a crypto order in `submitted`, a persisted `mint_quote` consumed in the signing
-transaction, default TTL 300 s (maximum 3600), and **no** custodial position.
+transaction, default TTL 900 s (maximum 3600), and **no** custodial position.
 
 - [ ] **Assert the signed fields.** `contract`, `caller`, `amount`, `total_payment`, `treasury`,
       `payment_token`, `network` and `expires_at` must equal the order returned by
@@ -1021,7 +1038,7 @@ auth "$T/investor.token" -o "$T/confirm.json" -w 'confirm %{http_code}\n' \
 | Test | How | Expected |
 |---|---|---|
 | Altered quote | Change `amount` or `total_payment` in the invoke args | contract rejects the signature; no credit |
-| Expired quote | Wait past `expires_at` (300 s), then submit | contract rejects; no credit |
+| Expired quote | Wait past `expires_at` (900 s), then submit | contract rejects; no credit |
 | Reused quote | Submit the same args twice (or reuse `quote_id` with a new nonce) | second attempt fails: quote consumed and/or nonce advanced |
 | Wrong caller | Submit with another wallet as `caller` | `test_v2_rejects_cross_caller` equivalent; on-chain rejection |
 
@@ -1403,7 +1420,7 @@ dbq "SELECT id, user_id, invest_id, status, kind FROM invest_order ORDER BY id D
 | `403 server.CSRF token missing or invalid` on refresh | Persist the `csrf_token` from every login/refresh response; a rotation changes it | [`session-lifecycle.md`](session-lifecycle.md) §3, §7 |
 | `401` right after a bind or rebind | Expected: `token_version` bumped and sessions revoked; log in again | §5.4 here; [`wallet-binding.md`](wallet-binding.md) |
 | `409 server.Wallet is not compliant for this purchase` | `kyc_valid`, current `wallet_binding`, country; re-approve the new wallet | [`wallet-binding.md`](wallet-binding.md) |
-| `409` on fiat approval naming an account | Treasury relayer has no spendable XLM; the response names it | [`purchase-flow.md`](purchase-flow.md) |
+| `409` on fiat approval naming an account | Treasury relayer has no spendable XLM; the response names it. Fund it with `scripts/fund-treasury.sh <invest_id>` (§6.1) | [`purchase-flow.md`](purchase-flow.md) |
 | `502 server.Mint transaction failed on chain` | Compare `signer_public_key_hex` with `get_signer_key` | [`deployment-lifecycle.md`](deployment-lifecycle.md) §4 |
 | `503` on a purchase or mint | Price feed, Vault, RPC or compliance registry unavailable; all fail closed | [`purchase-flow.md`](purchase-flow.md), §6.1 here |
 | `409` fiat approval is already in progress | An `idempotency_key` row exists for `fiat-issue:<order>`; reconcile | [`purchase-flow.md`](purchase-flow.md) |

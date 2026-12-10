@@ -148,7 +148,7 @@ credits `caller`, and the caller is the investor's own wallet.
    `GET /v1/private/tokens/mint_signature_token_stellar/{invest_id}?address=<wallet>&amount=<tokens>`
    (investor or administrator). `address` must equal the caller's bound wallet (`406` otherwise).
 2. The endpoint creates a `crypto` order (persisting the same price/treasury/network snapshot as the
-   fiat path), creates a persisted `mint_quote` (default TTL 300 s, single use, `consumed_at` set in
+   fiat path), creates a persisted `mint_quote` (default TTL 900 s, single use, `consumed_at` set in
    the same transaction that signs), moves the order to `submitted`, and returns the quote id, nonce,
    `expires_at`, `signature`, `signer_public_key`, `payment_token`, `treasury`, `contract`, `caller`,
    `network`, `network_id`, `function` and the amounts (`amount`, `total_payment`/`payment_amount`).
@@ -181,7 +181,7 @@ and the order becomes `confirmed`.
 
 ### Quote lifecycle
 
-A quote is `mint_quote`-backed, single use and expiring (300 s default, 3600 s maximum). It is consumed
+A quote is `mint_quote`-backed, single use and expiring (900 s default, 3600 s maximum). It is consumed
 in the same transaction that signs, so a replayed quote id cannot authorize a second mint, and a quote
 that was never consumed cannot appear in a valid on-chain invocation.
 

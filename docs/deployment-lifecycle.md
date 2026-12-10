@@ -72,6 +72,11 @@ It requires an authenticated administrator with `admin_invest_scope` access to t
 fields: `admins` (a JSON array of Strkey `G...` addresses), `threshold`, `name`, `symbol`. The
 `Idempotency-Key` header is optional; when omitted the backend derives the key from the request.
 
+The token's constructor takes eight arguments, but only those four are request input. The other
+three are derived, never accepted from the caller: the Compliant-ID registry from configuration, the
+signer key from the invest's Vault signer, and the payment-token allowlist from the invest's
+configured payment token (§6).
+
 Two groups of checks apply. The first group runs before the claim and changes nothing when it fails.
 The second group runs after the claim; any failure there leaves the row `failed` (never `deploying`).
 
@@ -93,7 +98,10 @@ The second group runs after the claim; any failure there leaves the row `failed`
 7. **The target contract id can be probed on the network** — see §5. An RPC outage is `503`.
 8. **The constructor arguments are valid** — the contract enforces 3–10 unique admins and a
    threshold between 1 and the admin count; the backend repeats that validation before paying a
-   transaction fee and returns `400` for a bad argument.
+   transaction fee and returns `400` for a bad argument. The derived values fail the attempt before
+   the transaction is signed: a missing, malformed or wrong-network registry and a native SAC that
+   cannot be derived are `503`, an invest payment token that is not a contract address is `409`, and
+   a signer key that cannot be recorded or decoded is `503`.
 
 ## 3. Claim, idempotency and replay
 
@@ -171,11 +179,14 @@ Rules the implementation enforces:
 - **No database fallback.** A missing path or an unreachable Vault is `503`, not a column read.
 - **Public key only in the database.** The private secret exists only in Vault.
 
-After the deployment succeeds, an operator must register the recorded 64-character hex through the
-timelocked M-of-N signer rotation, driven by `stellar_contracts/scripts/set-signer-key.sh`
-(`propose` -> `approve` -> `execute`, with the digest read back from `get_signer_rotation_hash`).
-The old single-admin `set_signer_key` entry point no longer exists, and the rotation must complete
-before any signed mint on that contract can verify.
+Because the signer key is a constructor argument, the recorded 64-character hex is registered
+on-chain by the deployment transaction itself: `user_mint` / `user_mint_with_token` verify against it
+as soon as the contract exists, with no separate registration step and no proposal. Replacing it
+later is a governed change: `propose_signer_rotation` -> `approve_signer_rotation` ->
+`execute_signer_rotation`, driven by `stellar_contracts/scripts/set-signer-key.sh`, with the digest
+read back from `get_signer_rotation_hash` and the M-of-N threshold plus the 72 h timelock. The old
+single-admin `set_signer_key` entry point no longer exists. Rotation is for a compromised or lost
+key; never rotate to "register" a key the deployment already set.
 
 ## 5. Contract id and WASM hash
 
@@ -240,8 +251,8 @@ Post-deploy checks:
 3. `GET /v1/private/invest/by_id/{id}` reports `deploy_state = 2` and the contract address.
 4. `uv run python -m process.reconcile_deployments` reports the row as `deployed` and does not
    change it.
-5. The console reads the same state (it has no write path) and the operator registers
-   `signer_public_key_hex` through the rotation script (`propose` / `approve` / `execute`).
+5. The console reads the same state (it has no write path) and `signer_public_key` matches the signer
+   key the constructor stored (`get_signer_key`).
 6. A signed mint verifies on-chain against that key before any purchase is attempted.
 
 ## 7. Reconciliation job
@@ -358,7 +369,7 @@ Per-invest LunarXY contract addresses are resolved at runtime by the console, so
 console requires no rebuild-time address for them. The constraint is the pair of versions, not the
 build. See `docs/governance-console.md`.
 
-### Compliance registry: Compliant-ID first, registry proposal second
+### Compliance registry: deploy Compliant-ID first, then bind the token
 
 `compliant-id` is not deployed through the backend orchestrator. It has its own script
 (`stellar_contracts/scripts/deploy-compliant-id.sh deploy`) and a different constructor:
@@ -375,57 +386,61 @@ __constructor(admins: Vec<Address>, threshold: u32)
   both, and requires `--threshold`. It follows the same secret convention as every other script
   (§11); it never accepts a seed on the command line.
 
-A LunarXY token has **no compliance registry at construction**. The registry address is set later by
-the token's own M-of-N governance, and the order is fixed. The semantics — certificates, issuer and
-epoch, the entry-point contract, the fail-closed matrix — are in
-[`compliance-model.md`](compliance-model.md); this section is the rollout sequence.
+A LunarXY token takes the registry address at construction:
 
-1. **Deploy or upgrade Compliant-ID first.** Record the resulting contract id.
-2. **Propose the registry on the token.** Any current administrator calls
-   `propose_compliance_registry(proposer, new_registry)`. The call probes `is_compliant` on the new
-   address, so the registry must already exist and answer; proposing a placeholder fails.
-3. **Approve, then execute after the timelock.** Read the digest with
-   `get_compliance_proposal_hash`, collect approvals with
-   `approve_compliance_registry(approver, proposal_hash)` until the threshold is reached, wait out the
-   governance timelock (72 h by default) and call
-   `execute_compliance_registry(caller, proposal_hash)` inside the 7-day window. Reaching the
-   threshold does not apply the change. The digest is kind 10 in the layout documented in
-   `docs/governance-console.md`. One administrator cannot change the registry unless the token's
-   threshold is 1, and even then not before the timelock.
+```text
+__constructor(
+    admins: Vec<Address>, threshold: u32, name: String, symbol: String,
+    network_id: BytesN<32>, compliance_registry: Address,
+    signer_key: BytesN<32>, payment_tokens: Vec<Address>,
+)
+```
 
-**Fail-closed until the registry is set.** `transfer`, `transfer_from`, `user_mint` and
-`user_mint_with_token` call the stored registry before touching any balance. No registry configured,
-a paused registry, an unreachable registry, or a `false` answer all deny the action. This matters
-most when upgrading a live token to this revision: it starts with no registry, so every movement
-stops until step 3 executes. That is deliberate; there is no bypass and adding a "temporarily
-unchecked" path would defeat the control. Do not create new holder positions between the upgrade and
-the executed registry proposal.
+The backend derives the registry from `COMPLIANT_ID_CONTRACT_ID` and refuses to deploy when that
+value is missing, is not a `C...` contract address, or belongs to another network
+(`resolve_compliance_registry`). The deploy order for a fresh token is therefore:
 
-### Launch sequence: two 72 h windows in parallel
+1. **Deploy or upgrade Compliant-ID first.** Record the resulting contract id and put it in the
+   backend's `COMPLIANT_ID_CONTRACT_ID` for the active network.
+2. **Ensure the platform issuer is trusted** on that registry — a governed change
+   (propose → approve → execute, 72 h).
+3. **Deploy the token.** The constructor stores the registry, the invest signer key and the
+   payment-token allowlist in the deployment transaction, so the instance is usable immediately: the
+   initial configuration needs no proposal and no timelock.
 
-A fresh launch has two independent timelocked changes:
+The payment allowlist is derived too, never requested: the native XLM SAC (resolved from the network
+passphrase, never hardcoded) is always first, and the invest's configured payment token is appended
+when it exists. `token_address = 'native'` is only a marker with no address of its own, which is why
+the SAC has to be resolved before the call.
 
-1. **Registry issuer** — deploy Compliant-ID with its constructor (5 administrators, threshold 3 under
-   the mainnet profile; see [`compliance-model.md`](compliance-model.md) §2.6), then propose → approve
-   → execute the platform issuer grant (72 h).
-2. **Token registry** — deploy the token, which has no registry at construction, then propose → approve
-   → execute the registry address on the token (72 h).
+Changing the registry later is a governed change on the token: `propose_compliance_registry` probes
+the candidate with `is_compliant`, then `approve_compliance_registry` until the threshold and
+`execute_compliance_registry` inside `[execute_after, expires_at]` (72 h timelock, 7-day window,
+digest kind 10). Reaching the threshold only records the last approval. Construction deliberately
+skips that machine — the deployment is the trusted act — and it also skips the liveness probe, so a
+well-formed but wrong address is only discovered on the first movement, fail-closed.
 
-They can run concurrently. The token's registry proposal needs the registry contract to exist and
-answer `is_compliant`; it does not need the platform issuer to be trusted first, because a live
-registry that answers `false` for the token's own address is accepted at proposal time (see
-[`compliance-model.md`](compliance-model.md) §5.4). So the critical path is one 72 h window plus the
-execution, not two sequential windows.
+**Upgrading a live token still opens the fail-closed window.** A contract upgraded from a revision
+without the 8-argument constructor has no registry stored, so `transfer`, `transfer_from`, `user_mint`
+and `user_mint_with_token` all fail closed with `compliance registry not configured` until the
+committee executes a registry proposal. Do not create or move holder positions in that window; the
+treasury is not exempt.
 
-The token is **inert on purpose** for that window: from its deployment (or upgrade) until
-`execute_compliance_registry` succeeds, every `transfer`, `transfer_from`, `user_mint` and
-`user_mint_with_token` fails closed with `compliance registry not configured`. Plan the launch so no
-holder position is created or moved in that window; the treasury is not exempt.
+### Launch sequence: one 72 h window
 
-No registry is added to the constructor to shorten the window. Passing the address at construction
-would apply it without the committee review and the 72 h delay the proposal exists to provide, and it
-would change the ABI. The accepted cost is the inert window; running the issuer proposal in parallel
-is what keeps it off the critical path.
+A fresh launch has one timelocked change and one immediate one:
+
+1. **Registry issuer** (72 h) — deploy Compliant-ID with its constructor (5 administrators,
+   threshold 3 under the mainnet profile; see [`compliance-model.md`](compliance-model.md) §2.6),
+   then propose → approve → execute the platform issuer grant.
+2. **Token configuration** (no window) — deploy the token with the registry address, the invest
+   signer key and the payment allowlist in the constructor.
+
+The issuer grant is the critical path: until it executes, the platform cannot write certificates, so
+every holder awaiting platform KYC stays denied even though the token itself is configured. Deploying
+the token first is harmless — it simply has no compliant position to move yet — and a fresh
+deployment no longer waits for a second 72 h window. That second window remains only as the upgrade
+path for a live pre-8-argument contract.
 
 ## 10. What not to do
 
