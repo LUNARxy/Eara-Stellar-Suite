@@ -297,9 +297,9 @@ has been made, so it is not resolved.
 - **Evidence:**
   - Host: `docker info --format '{{.DockerRootDir}}'` returns `/home/docker_data/docker`;
     `findmnt -T /home/docker_data/docker` returns
-    `/dev/mapper/luks-4f8ee294-e284-4565-9dfc-359f1e9a21c6 ext4 /home`, and `df -T /home/docker_data`
+    `/dev/mapper/luks-<uuid> ext4 /home`, and `df -T /home/docker_data`
     agrees. `/` is plain ext4, so the distinction is real on this host and not incidental.
-  - Live run: `PASS  /home/docker_data/docker is on /dev/mapper/luks-4f8ee294-e284-4565-9dfc-359f1e9a21c6
+  - Live run: `PASS  /home/docker_data/docker is on /dev/mapper/luks-<uuid>
     (ext4, mounted at /home), backed by dm-crypt/LUKS.` (exit `0`), with `--json` returning
     `"status":"pass","crypt":true`.
   - Test: `docker/tests/verify_log_encryption_test.sh` → all 27 checks pass.
@@ -669,8 +669,8 @@ before and after that change.
 ## Method
 
 The appendix was built by reading, not by trusting the task list: `proposal.md`, `design.md`,
-`tasks.md` and the eleven spec files of the change; `.context/audits/security-audit-2026-11-30.md`
-and `.context/audits/security-triage-2026-12-03.md`; `docs/security-test-matrix.md`; the contract
+`tasks.md` and the eleven spec files of the change; the internal audit of 2026-11-30 and its
+triage of 2026-12-03 (summarised in [`security-audit-summary.md`](security-audit-summary.md)); `docs/security-test-matrix.md`; the contract
 sources under `stellar_contracts/contracts/*/src`; the backend under `apitokenStellar/`; and both
 frontends' `src/services` and `tests`. Test names were matched against the files that contain them.
 Where a doc and the code disagreed, the code won and the doc was corrected in the same change

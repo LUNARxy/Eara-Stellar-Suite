@@ -208,7 +208,7 @@ signer rotations, recovery actions (`RecoveryProposal`) and compliance-registry 
 (`ComplianceRegistryProposal`): reaching the threshold records the last approval but does not
 execute, and an administrator must call `execute_upgrade` / `execute_signer_rotation` /
 `execute_recovery` / `execute_compliance_registry` inside the window. The window is the governance
-timelock (`get_governance_timelock()`, 72 h by default) followed by 7 days of validity. If a proposal
+timelock (`get_governance_timelock()`, 72 h by default), and the proposal stays valid for 7 days from its creation, so the window to execute is about 4 days. If a proposal
 from an older contract version has no timing fields, `ProposalTiming` is null and the console states
 plainly that no timelock or expiry is configured. Do not sign against such a contract; it predates
 task 13.5. Recovery is stricter: kind 9 binds the window, so against a pre-D-10 contract the console's

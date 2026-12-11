@@ -868,7 +868,7 @@ This demonstrates the tokenization engine on a real network: deployment, the sal
 
 ## Security and audit status
 
-- The code was reviewed internally: a static security audit, a disposition of every medium and low finding, and a traceability matrix of the security decisions ([`docs/security-test-matrix.md`](docs/security-test-matrix.md), [`docs/security-traceability.md`](docs/security-traceability.md)).
+- The code was reviewed internally: a static security audit, a disposition of every medium and low finding, and a traceability matrix of the security decisions. The findings and what became of them are summarised in [`docs/security-audit-summary.md`](docs/security-audit-summary.md) ([`docs/security-test-matrix.md`](docs/security-test-matrix.md), [`docs/security-traceability.md`](docs/security-traceability.md)).
 - **No independent external audit has been completed.** This release targets testnet. Mainnet deployment is gated on an independent audit and on the key-rotation checklist in [`docs/pre-mainnet-key-rotation.md`](docs/pre-mainnet-key-rotation.md).
 - To report a vulnerability, write to [team@earaglobal.com](mailto:team@earaglobal.com) with "Security" in the subject. Please do not open a public issue for it.
 
@@ -891,6 +891,7 @@ This demonstrates the tokenization engine on a real network: deployment, the sal
 | Network selection | [`docs/stellar-network.md`](docs/stellar-network.md) |
 | Production containers | [`docs/production-containers.md`](docs/production-containers.md) |
 | API client conventions | [`docs/api-client-conventions.md`](docs/api-client-conventions.md) |
+| Security audit summary | [`docs/security-audit-summary.md`](docs/security-audit-summary.md) |
 | Security traceability and test matrix | [`docs/security-traceability.md`](docs/security-traceability.md), [`docs/security-test-matrix.md`](docs/security-test-matrix.md) |
 | Pre-mainnet key rotation | [`docs/pre-mainnet-key-rotation.md`](docs/pre-mainnet-key-rotation.md) |
 | Testnet rehearsal | [`docs/testnet-rehearsal.md`](docs/testnet-rehearsal.md) |

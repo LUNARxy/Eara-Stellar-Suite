@@ -452,7 +452,7 @@ otherwise:
    property assumes a threshold above 1.
 4. **The token's compliance floor is compiled in** (`MIN_COMPLIANCE_LEVEL = 1`); raising it requires a
    token upgrade.
-5. **Burns are not registry-gated** (see §5.2).
+5. **Committee recovery and seizure are not registry-gated** (see §5.2). Ordinary `burn` and `burn_from` are.
 6. **The registry address probe is a best-effort liveness check**, not a schema check. It proves the
    address answers `is_compliant`, not that it is the registry you intended; the digest and the
    committee review are the controls against a wrong-but-live address.

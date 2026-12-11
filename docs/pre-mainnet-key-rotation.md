@@ -28,7 +28,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 | Environment variables | Compose and `docker run -e` values are visible in `docker inspect`, `/proc/<pid>/environ` and crash dumps. | Every secret passed as an environment variable was readable by anyone with host or container access. |
 | Committed Compose defaults for Vault workloads | `VAULT_SEED_TOKEN:-eara-seed-dev-token` and `VAULT_DEPLOY_TOKEN:-eara-deploy-dev-token` in `docker-compose.yml`. | The token ids are public; a reachable dev Vault accepts them. |
 | Plaintext database columns | `docker/seed_vault.py` reads the legacy `invest.sign_secret` and `pooled_wallet_key` columns when they still exist. | Every database dump or backup made before the Vault migration may contain mint signer and relayer seeds. |
-| Historical hardcoded keys | `.context/audits/20261016-173629-security.md`: `CLUB_MINT_PK`, `CLUB_WITHDRAW_PK`, `CLUB_FOUNDER_MINT_PK`, `SECRET_KEY`. | Values were removed from this repo; whether they ever controlled live assets outside it is unconfirmed. |
+| Historical hardcoded keys | The 2026-10-16 security remediation (see [`security-audit-summary.md`](security-audit-summary.md)): `CLUB_MINT_PK`, `CLUB_WITHDRAW_PK`, `CLUB_FOUNDER_MINT_PK`, `SECRET_KEY`. | Values were removed from this repo; whether they ever controlled live assets outside it is unconfirmed. |
 | Shell history, docs and examples | `stellar_contracts/scripts/*.sh` examples use profile names such as `admin1` and `dev_account`. `secret-safety.sh` now rejects an inline `S...` seed. | Seeds typed as arguments remain in shell history, CI logs and process tables. |
 | Committed test keys | `stellar_contracts/contracts/lunarxy-token/src/test.rs` and `test_helpers.rs` use fixed Ed25519 seeds (`0x51`–`0x54`). | Public by construction; safe only while they never become a real signer. |
 
@@ -427,7 +427,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 
 - **Identifier:** `CLUB_MINT_PK`, `CLUB_WITHDRAW_PK`, `CLUB_FOUNDER_MINT_PK`, `SECRET_KEY`.
 - **Where it lives:** removed from this repository by the 2026-10-16 remediation
-  (`.context/audits/20261016-173629-security.md`); no live reference remains here.
+  (see [`security-audit-summary.md`](security-audit-summary.md)); no live reference remains here.
 - **Why it is considered exposed:** they were committed or environment-held in the parent platform; the
   audit note says the real rotation lives in the parent `apitoken` commit.
 - **Rotation:** confirm with the parent-platform owners whether any value ever controlled a live account;
@@ -575,9 +575,7 @@ Every row must be filled before mainnet. An empty row means the checklist is not
 
 - `openspec/changes/security-hardening/specs/deployment-security/spec.md` — "Production keys are rotated
   before mainnet".
-- `.context/audits/security-audit-2026-11-30.md` — C-09, H-03, H-04, H-08, H-19.
-- `.context/audits/20261016-173629-security.md` — the legacy `CLUB_*` removal and the parent-platform
-  rotation note.
+- [`security-audit-summary.md`](security-audit-summary.md) — the internal audit findings behind C-09, H-03, H-04, H-08 and H-19, and the legacy `CLUB_*` removal.
 - `docs/environments.md` — environments, required variables, forbidden defaults, secrets that must never
   be environment variables.
 - `docs/production-containers.md` — the per-workload Vault tokens and their expected denials.
