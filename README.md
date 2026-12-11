@@ -848,7 +848,9 @@ A recorded walkthrough of the flow below has been delivered to the Stellar Devel
 | Token contract | [`CAGV6VP3R5RVXYZ4KIENFSASRIHC7MSCZIFNLUW6PNFMIGS7NYKNBXBS`](https://stellar.expert/explorer/testnet/contract/CAGV6VP3R5RVXYZ4KIENFSASRIHC7MSCZIFNLUW6PNFMIGS7NYKNBXBS) |
 | Contract WASM hash | `cff32afc869467b27ef28e5c7b65d6dd57042855ffb4e604c4857ce30e3707a7` |
 | Purchase transaction | [`e60dcf2cac8ace116c364c18b747206e145350c56852091330ca1dc890e64489`](https://stellar.expert/explorer/testnet/tx/e60dcf2cac8ace116c364c18b747206e145350c56852091330ca1dc890e64489): 500 tokens for 4,538.4406 XLM, ledger 6179811 |
-| Compliance registry | [`CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC`](https://stellar.expert/explorer/testnet/contract/CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC) |
+| Compliance registry used by the demo (an earlier version, see below) | [`CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC`](https://stellar.expert/explorer/testnet/contract/CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC) |
+
+**About the registry in the demo.** The CompliantID instance the token consulted was deployed on testnet before the governance described in this README existed. It has a single administrator and manages its trusted issuers directly (its entry points are `get_admin`, `add_trusted_issuer`, `is_compliant` and the like), with no committee, proposals, pause or timelocks. The token's compliance check (`is_compliant`) is the same call against either version, so the demo shows the token consulting a registry on a real network; the registry's own governance, as described above, is exercised by the contract tests and has not been deployed in a recorded testnet run.
 
 **The deployed code is the code in this repository.** The WASM is reproducible: building the token contract with the pinned toolchain gives exactly the hash above, which is the hash the network recorded for the contract in the demo. The contract sources are the ones the demo ran: this release changes no contract code.
 
