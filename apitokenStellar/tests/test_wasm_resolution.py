@@ -1,7 +1,7 @@
 """The deploy service finds the LunarXY wasm where the images put it.
 
 `stellar_deploy.load_lunarxy_wasm` is the only reader of the compiled contract,
-and a miss surfaces as `LunarXY wasm not found` on the first "Deploy contract"
+and a miss surfaces as `Token contract wasm not found` on the first "Deploy contract"
 click. These tests pin the paths against the Dockerfiles that create them, so a
 move of either side fails here and not in front of an operator.
 """

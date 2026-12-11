@@ -32,7 +32,7 @@ Bumping dependencies is deliberately not part of this release: the contract byte
 
 - **No external audit.** All of the above is internal. An independent audit of the contracts is a precondition for mainnet and has not been performed.
 - **Mainnet is not ready.** See [`stellar-network.md`](stellar-network.md) and [`pre-mainnet-key-rotation.md`](pre-mainnet-key-rotation.md).
-- **The rehearsal on a hardened deployment is only partly evidenced.** The testnet runs recorded in [`testnet-rehearsal.md`](testnet-rehearsal.md) and the public demo cover deployment and the crypto purchase path; the other governance operations are covered by the contract tests, not by recorded testnet runs.
+- **The rehearsal on a hardened deployment is only partly evidenced.** The public demo covers deployment and the crypto purchase path, and [`testnet-rehearsal.md`](testnet-rehearsal.md) is the runbook for a fuller rehearsal, which has not been executed in full; the other governance operations are covered by the contract tests, not by recorded testnet runs.
 - **Residual risks** are listed in the README under "Known limits" and in the deviations of the traceability appendix.
 
 The original reports contain working notes and exploit-level detail and are kept outside this repository. They remain in the git history of earlier commits.

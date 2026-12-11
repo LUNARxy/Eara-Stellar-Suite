@@ -6,9 +6,11 @@
 ![Soroban](https://img.shields.io/badge/Smart%20Contracts-Soroban-0F172A?style=flat-square)
 ![Network: Testnet](https://img.shields.io/badge/Network-Testnet-F59E0B?style=flat-square)
 
-Eara Stellar Suite is the Stellar/Soroban implementation of [Eara](https://earaglobal.com/)'s tokenization platform. It lets an issuer launch a tokenized asset, onboard verified investors, sell tokens, and keep every sensitive operation under multi-party control, with the rules enforced by the contracts themselves rather than by the backend alone.
+Eara Stellar Suite is the Stellar/Soroban implementation of [Eara](https://earaglobal.com/)'s tokenization platform. It lets an issuer launch a tokenized asset, onboard verified investors, sell tokens, and keep the sensitive administrative operations of each contract under committee control, with the rules enforced by the contracts themselves rather than by the backend alone.
 
 It is built as three independent products that can be adopted separately: **Eara CompliantID: Zero-Proof KYC Passport**, **Eara Secure Custodian: Multisign Governance** and the **Eara Regulated Tokenization Engine**. This repository contains the contracts, the operating backend, and the admin and investor applications.
+
+> **What this is, and is not.** This is software infrastructure. Being built for regulated issuance does not make the software, or the people who wrote it, a regulated entity or a licence holder, and nothing here is a statement that an offering is compliant: that status belongs to the issuer that operates it. The names of the products (CompliantID, Secure Custodian, Regulated Tokenization Engine) describe what the code does, not who is authorised to do it.
 
 > **Status: testnet.** Nothing in this repository has been deployed to Stellar mainnet. Mainnet requires an independent security audit first; see [Security and audit status](#security-and-audit-status).
 
@@ -51,8 +53,8 @@ It is built as three independent products that can be adopted separately: **Eara
 
 | Product | What it does | Deliverable | Status |
 |---|---|---|---|
-| **Eara CompliantID: Zero-Proof KYC Passport** (`compliant-id`) | On-chain registry of reusable investor compliance certificates. It stores the outcome of a verification, never personal data. | 1 | Delivered |
-| **Eara Secure Custodian: Multisign Governance** (inside both contracts, operated from the admin console) | No critical administrative action is taken by one person: M-of-N proposals bound to reviewed-content digests, with timelocks and expiry. | 1 | Delivered, enforced by the contracts themselves ([how](#eara-secure-custodian-multisign-governance)) |
+| **Eara CompliantID: Zero-Proof KYC Passport** (`compliant-id`) | On-chain registry of reusable investor compliance certificates. It stores the outcome of a verification and no name or document: the chain holds a wallet address with a status, level, expiry and country. | 1 | Delivered |
+| **Eara Secure Custodian: Multisign Governance** (inside both contracts, operated from the admin console) | Critical administrative actions need the committee when the threshold is above 1: M-of-N proposals bound to reviewed-content digests, with timelocks and expiry. Two actions are single-administrator by design (pausing the token, and restricted-country changes). | 1 | Delivered, enforced by the contracts themselves ([how](#eara-secure-custodian-multisign-governance)) |
 | **Eara Regulated Tokenization Engine** (token contract) | One SEP-41 token contract per asset. Every holder-facing movement is checked against CompliantID; issuance requires a signed quote; regulatory intervention needs the committee. | 2 | Delivered in this release |
 | **Platform layer** | Backend, admin panel and investor app that deploy contracts, run KYC, issue signed quotes and reconcile purchases against the chain. | 2 | Delivered in this release |
 | On-chain Registry & Notary | Cap table derived from the ledger and document notarization. | | Planned |
@@ -65,7 +67,7 @@ It is built as three independent products that can be adopted separately: **Eara
 
 1. **An issuer creates a project** in the admin panel and opens a **sale phase** (price, minimum, supply, dates).
 2. **The platform deploys one token contract** for that project. The deployer account only pays fees; the contract is born with its own administrator committee.
-3. **Investors register, bind a wallet and pass KYC.** After review, the platform, acting as a *trusted issuer*, writes a **compliance certificate** for the wallet in the CompliantID registry. No personal data goes on-chain.
+3. **Investors register, bind a wallet and pass KYC.** After review, the platform, acting as a *trusted issuer*, writes a **compliance certificate** for the wallet in the CompliantID registry. No name or document goes on-chain.
 4. **An investor buys.** The platform signs a **quote** (investor, amount, price, treasury, contract, network, nonce, expiry). The contract verifies that signature, checks the compliance of the account that is credited, enforces its supply cap and, in the crypto flow, moves the payment before crediting tokens.
 5. **From then on, every movement is checked.** A transfer, burn or mint succeeds only if the registry says the wallet is compliant *now*. Revoking a certificate stops the tokens at the next ledger.
 6. **Sensitive operations go through a committee.** Freezing an account, seizing frozen funds, recovering tokens, changing the compliance registry or the signing key and upgrading code all go through a proposal that an M-of-N committee approves, with a timelock where the change is high-impact. Two emergency or low-impact actions are deliberately open to a single administrator: pausing the token and restricting a country.
@@ -101,7 +103,7 @@ It is built as three independent products that can be adopted separately: **Eara
 | Admin panel and investor app | Vue 3, TypeScript, `@stellar/stellar-sdk` 14, `@stellar/freighter-api` 6 |
 | Local stack | Docker Compose: MySQL, Vault, API, admin panel, investor app (Redis as an optional `rate-limit` profile) |
 
-**Trust boundaries.** The backend operates the platform and holds two operational keys: the per-asset order-signing key, which authorizes issuance within the supply cap, and the platform's compliance-issuer key, which writes and revokes certificates. It holds no committee seat: administrators, thresholds, upgrades, trusted issuers, registry and signer changes, freezes, seizures and recovery are controlled by the contracts' own administrator committees (check them with `get_admins` and `get_threshold` on each deployed contract), and the order-signing key can only be replaced by a governed rotation. The contract trusts the CompliantID registry, not the platform database: a KYC status stored in the database is only a cache and is re-checked against the chain. All signing keys (deployer, compliance issuer, order signer, treasury) live in Vault and are never accepted as request parameters.
+**Trust boundaries.** The backend operates the platform and holds four kinds of key: the deployer, the per-asset order-signing key (which authorizes issuance within the supply cap), the platform's compliance-issuer key (which writes and revokes certificates) and the per-project treasury account (which receives crypto proceeds, holds undelivered fiat positions and signs deliveries). Together, the order-signing key and the treasury let the backend alone issue up to the supply cap to a certified account of its own, so their custody in Vault, their rotation and the monitoring of mint events are the controls that matter. In the governed design the backend holds no committee seat: administrators, thresholds, upgrades, trusted issuers, registry and signer changes, freezes, seizures and recovery are controlled by the contracts' own administrator committees (check them with `get_admins` and `get_threshold` on each deployed contract), and the order-signing key can only be replaced by a governed rotation. The contract trusts the CompliantID registry, not the platform database: a KYC status stored in the database is only a cache and is re-checked against the chain. All signing keys (deployer, compliance issuer, order signer, treasury) live in Vault and are never accepted as request parameters.
 
 The network is selected explicitly (`testnet`, `futurenet`, and `mainnet` as a fail-closed profile that is not ready); see [`docs/stellar-network.md`](docs/stellar-network.md).
 
@@ -303,7 +305,7 @@ A governance framework designed so that no single person can execute a critical 
 | No single person executes a critical action | Every governed change needs the committee threshold. A threshold above 1 is the recommended profile (5 administrators, threshold 3) | `get_admins`, `get_threshold` on each contract; `test_single_admin_cannot_change_registry` (CompliantID administrator changes), `test_signer_rotation_single_admin_refused` (token) |
 | Each approver signs what they actually reviewed | An approval carries the digest of the proposal; the contract recomputes it and refuses a mismatch | `test_proposal_hash_mismatch_rejected`, `test_golden_proposal_digests` |
 | High-impact changes can be seen and stopped before they land | 72 h timelock on issuers, upgrades, signer rotation, recovery and registry changes; proposals expire on their own | `get_governance_timelock`; `test_issuer_change_timelocked`, `test_upgrade_is_timelocked_and_hash_bound` |
-| A verifiable record of who decided what | Every proposal, approval, execution and cancellation emits an event; the committee configuration is readable on-chain | [Events](#events); deployment transaction hash and contract id in the [Demo](#demo) |
+| A verifiable record of who decided what | Every proposal, approval, execution and cancellation emits an event; the committee configuration is readable on-chain | [Events](#events); the committee is readable with `get_admins` and `get_threshold`. The demo does not exercise governance |
 | The rules live where the assets live | The threshold is enforced by the contract that holds the state, so it applies to freezes, seizures and issuer changes, which are contract state and not account settings | [Regulatory intervention](#regulatory-intervention) |
 | Wallet-compatible signing | Signers approve with their own wallet (Freighter) from the admin console, which rebuilds the digest and compares it with the chain before asking for the signature | [The admin console](#the-admin-console) |
 
@@ -535,6 +537,8 @@ The contract never trusts the signer's screen: the digest in step 3 must match t
 ### Lifecycle of an asset
 
 **1. Set up**
+
+> **Registry in this repository versus the testnet default.** The steps below describe the governed registry in `stellar_contracts/contracts/compliant-id`. The backend, on testnet, is wired to one shared registry instance (see [Environments](#environments)) that predates that governance: a single administrator manages its trusted issuers directly, so steps 1 and 2 do not apply to it. Pointing the backend at a different registry is a reviewed code change in `apitokenStellar/config.py`, not an environment setting.
 
 1. Deploy the registry once per environment (`deploy-compliant-id.sh deploy`) with its committee of 3 to 5 administrators.
 2. Trust the platform issuer: open an issuer proposal (`set-issuer.sh propose`), approve it to the threshold, wait 72 hours, execute. Until then, KYC approvals fail closed.
@@ -792,6 +796,8 @@ cd stellar_contracts
 `--payment-tokens` may be omitted for a fiat-only token. The script refuses fewer than 3 or more than 10 administrators, a threshold above the administrator count and a malformed signer key before it spends a fee. `--source` is a `stellar keys` profile name: keys are never accepted as arguments, and mainnet asks for a typed confirmation.
 
 ### Run a purchase on testnet
+
+The testnet registry the backend is wired to trusts only the platform's own issuer key. Steps 1 to 3 below, and the contract tests, can be run by anyone; step 4 (writing a certificate) and therefore the purchase need that key, which Eara holds, and the recorded [demo](#demo) is the end-to-end evidence. A third party who wants the whole flow under its own control must deploy its own registry and change `apitokenStellar/config.py` as described above.
 
 With the stack up and an administrator signed in:
 

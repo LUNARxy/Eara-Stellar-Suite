@@ -151,7 +151,7 @@ not a code default:
 
 | Value | Where it comes from | Why not the selector |
 |---|---|---|
-| Per-invest LunarXY contract address | `invest.contract_address` in the database, and the backend signature response (`contract` in the mint quote) | It is a property of one deployment, not of the network. It is part of the signed message, so substituting it invalidates the signature. |
+| Per-invest token contract address | `invest.contract_address` in the database, and the backend signature response (`contract` in the mint quote) | It is a property of one deployment, not of the network. It is part of the signed message, so substituting it invalidates the signature. |
 | Payment token | Derived per purchase: `native` marker in `invest_mint_erc20_tokens.token_address`, resolved to the SAC by `resolve_payment_token_address()` | Same reason; it is signed. |
 | Frontend passphrase and RPC | `VUE_APP_STELLAR_NETWORK_PASSPHRASE`, `VUE_APP_STELLAR_HORIZON_URL`, `VUE_APP_STELLAR_RPC_URL` (build time) | Vue CLI inlines `VUE_APP_*` at compile time; there is no runtime call to the backend selector. |
 

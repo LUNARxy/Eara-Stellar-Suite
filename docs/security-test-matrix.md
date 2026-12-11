@@ -430,7 +430,7 @@ Each row cites at least one scenario ID above, so a decision cannot be orphaned 
 | 19 | Compliant-ID governance | CR-04, CR-05, CR-06, CR-18, CR-19, CR-20 | 14.1 |
 | 20 | Issuer/epoch certificates | CR-07, CR-08 | 14.2, 14.3 |
 | 21 | On-chain authoritative compliance | CR-09, CR-10, SMQ-21, CR-13 | 3.7, 6.6, 14.4 |
-| 22 | LunarXY registry enforcement | CR-13, CR-14, CR-15, CR-16, CR-17 | 14.4, 14.5 |
+| 22 | Token registry enforcement | CR-13, CR-14, CR-15, CR-16, CR-17 | 14.4, 14.5 |
 | 23 | Financial idempotency | FL-07, FL-08, FL-09, FL-10, FL-11, FL-12, FL-13, PL-11 | 4.5, 5.3, 5.4, 5.5, 5.6 |
 | 24 | Alembic repair and baseline | DS-11, DS-12, DS-13, DS-14 | 2.1, 2.2, 2.3, 2.4, 2.5 |
 | 25 | Single network selector | SNC-01, SNC-02, SNC-03, SNC-04 | 12.3, 3.6 |

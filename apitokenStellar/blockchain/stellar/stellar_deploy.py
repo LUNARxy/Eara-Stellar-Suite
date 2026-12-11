@@ -1,5 +1,5 @@
 """
-Despliegue de instancias del contrato LunarXY desde el backend.
+Despliegue de instancias del contrato del token desde el backend.
 
 Cada invest tiene su propio contrato. Este módulo sube el wasm compilado y crea
 la instancia con los argumentos del constructor, sin depender del CLI `stellar`:
@@ -79,7 +79,7 @@ def load_lunarxy_wasm() -> bytes:
             logging.info("LunarXY wasm loaded from %s", candidate)
             return candidate.read_bytes()
     raise RuntimeError(
-        "LunarXY wasm not found. Build it with `stellar contract build` in "
+        "Token contract wasm not found. Build it with `stellar contract build` in "
         "stellar_contracts/ or rebuild the backend image."
     )
 

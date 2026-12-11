@@ -52,7 +52,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 | K-12 | Compliant-ID compliance admin key | Stellar signing key | Vault `eara/platform/compliance-admin` | Compliance Lead | pending — not executed |
 | K-13 | Per-invest mint signer keys | Stellar signing key | Vault `eara/invests/{id}/signer`; legacy `invest.sign_secret` | Contracts Lead | pending — not executed |
 | K-14 | Per-invest relayer / treasury keys | Stellar signing key | Vault `eara/invests/{id}/relayer`; legacy `invest.pooled_wallet_key` | Treasury Ops | pending — not executed |
-| K-15 | LunarXY contract administrator keys | Contract governance key | `stellar keys` profiles; on-chain `get_admins` | Governance Lead | pending — not executed |
+| K-15 | token contract administrator keys | Contract governance key | `stellar keys` profiles; on-chain `get_admins` | Governance Lead | pending — not executed |
 | K-16 | Compliant-ID administrator keys | Contract governance key | `stellar keys` profiles; on-chain `get_admins` | Compliance Lead | pending — not executed |
 | K-17 | Deployment source account (`--source`) | Stellar signing key | `stellar keys` keyring; `deployed/<network>.env` `SOURCE` | Contracts Lead | pending — not executed |
 | K-18 | PEM / seed files on disk | Key material | `stellar_contracts/private.pem` default; `*.pem`, `*.key`, `.secrets` | Security Lead | pending — not executed |
@@ -335,7 +335,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 - **Owner:** Treasury Ops, with Backend Lead.
 - **State:** `pending` — not executed.
 
-### K-15 — LunarXY contract administrator keys
+### K-15 — token contract administrator keys
 
 - **Identifier:** the 3–10 administrators of each `lunarxy-token` instance.
 - **Where it lives:** `stellar keys` profiles on the administrators' machines (`admin1`, `admin2`, …); the
@@ -359,7 +359,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 
 - **Identifier:** the 3–5 administrators of each Compliant-ID instance.
 - **Where it lives:** `stellar keys` profiles; constructor `admins`; `get_admins`. The current testnet
-  registry address `CC44C6…TAC` is committed in the admin app's `.env` files and in compose.
+  registry address `CC44C6…TAC` is committed in the admin app's `.env` files and in compose. That instance is an earlier version (one administrator, `get_admin`, direct issuer management); the 3–5 member committee described here applies to a registry deployed from the current source.
 - **Why it is considered exposed:** same vectors as K-15; this committee can rotate issuers, pause the
   registry, upgrade it and change its own membership.
 - **Rotation:** generate new keys; on the live registry use `propose_rotation`/approve/execute or the
@@ -480,7 +480,7 @@ change and must not be carried to mainnet.
 | Item | Why it must be new | Action | Verification |
 |---|---|---|---|
 | Compliant-ID registry | Task 14.1 added a 3–5 administrator committee, rotation, timelock, certificate issuer/epoch and recovery. The testnet address `CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC` is baked into the admin app and compose. | Deploy a fresh registry on mainnet with the new committee; update `VUE_APP_COMPLIANT_ID_CONTRACT_ADDRESS` in the admin app and `COMPLIANT_ID_CONTRACT_ID`; rebuild both frontends. | The admin app points at the mainnet registry; `is_compliant` reads work; the bundle contains no testnet passphrase or testnet URL. |
-| LunarXY token instances | Task 3.1/3.2 changed the signed preimage (caller, contract, network, function, amount, total, quote, nonce, expiry) and task 13.x added proposal digests. Every testnet instance, including the demo invests, predates it. | Deploy fresh instances per investment after the signer is provisioned; rebuild the backend image so the bundled wasm is current; pair with the current governance console. | `version`, `get_signer_key` and `get_*_proposal_hash` read; a signed mint verifies; the console refuses a pre-digest contract. |
+| Token instances | Task 3.1/3.2 changed the signed preimage (caller, contract, network, function, amount, total, quote, nonce, expiry) and task 13.x added proposal digests. Testnet instances deployed before the 2026-12-10 release predate it; the demo token in the README runs the current WASM. | Deploy fresh instances per investment after the signer is provisioned; rebuild the backend image so the bundled wasm is current; pair with the current governance console. | `version`, `get_signer_key` and `get_*_proposal_hash` read; a signed mint verifies; the console refuses a pre-digest contract. |
 | simple-token | Test-only by task 13.10. | Do not deploy; keep it out of `scripts/production-contracts.txt`. | `require_production_contract simple-token` refuses. |
 | Backend image | It bundles the compiled wasm and must contain no `.env`, logs, keys or uploads. | Rebuild with the pinned bases and the current `stellar_contracts`; retag; delete the old tags. | `EARA_IMAGE=... uv run pytest tests/test_image_hygiene.py`; `docker/tests/verify_prod_image.sh`. |
 | Governance console | It reproduces the proposal digest layout. | Ship the console from this commit together with the contracts. | `yarn test:governance`; the digest read works against the new contract. |
@@ -497,7 +497,7 @@ with the selector, and no `VAULT_DEV_TOKEN` in a production workload.
 2. Generate every new key on a clean host; record the public identities (addresses, public keys, hashes)
    in §6 before any on-chain action.
 3. Rotate contract governance while the old keys still have quorum: Compliant-ID committee, compliance
-   administrator, LunarXY administrators and per-invest signers.
+   administrator, token administrators and per-invest signers.
 4. Rotate Vault access: root, unseal shares, `eara-api` / `eara-seed` / `eara-deploy`, then the platform
    and per-invest secrets. Rotate `eara-kyc-documents` only if required.
 5. Rotate database credentials: application, migration, then root; run the migration job and confirm the

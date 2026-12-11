@@ -74,7 +74,7 @@ resulting state is read back with `GET /v1/private/marketplace/buy_tokens/{order
 
 `custodial_position` is the ledger record of what the platform holds for the investor. The database is
 the source of truth for entitlement; the chain is the source of truth for custody. Delivering tokens
-to an investor is a separate LunarXY `transfer` from the investment treasury to the wallet the
+to an investor is a separate token `transfer` from the investment treasury to the wallet the
 investor has bound **at delivery time**, and it moves value between the two ledger columns:
 `available_amount` falls and `delivered_amount` rises, never past `amount`.
 

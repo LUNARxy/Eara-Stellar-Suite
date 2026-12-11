@@ -128,7 +128,7 @@ in the code or in the docs below.
 
 ## Deploying and operating an invest
 
-A per-invest LunarXY contract is deployed from the admin UI (or `POST
+A per-invest token contract is deployed from the admin UI (or `POST
 /v1/private/invest/phases_mint/deploy_contract/{invest_id}`), never from a shell script: the backend
 claims the row, provisions the signer in Vault, derives the contract id, uploads the wasm and records
 `contract_address` + `wasm_hash`. The constructor receives the compliance registry, the signer key and

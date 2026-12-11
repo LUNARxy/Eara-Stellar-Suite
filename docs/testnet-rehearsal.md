@@ -39,7 +39,7 @@ The rehearsal must cover, in order:
 |---|---|---|
 | 1 | Deploy the Compliant-ID registry (or confirm the shared testnet registry) | Registry answers `is_compliant` for a known wallet and is the address the API uses |
 | 2 | Create the invest and its first mint phase | `invest.deploy_state = 0` before deploy; a phase exists with valid dates |
-| 3 | Deploy the per-invest LunarXY contract | `invest.deploy_state = 2`, `contract_address` and `signer_public_key_hex` recorded, Vault holds the signer |
+| 3 | Deploy the per-invest token contract | `invest.deploy_state = 2`, `contract_address` and `signer_public_key_hex` recorded, Vault holds the signer |
 | 3b | Configure the token | `get_compliance_registry()` returns the registry; `get_payment_tokens()` contains the native SAC |
 | 4 | Register the signing key on the contract | On-chain `get_signer_key()` equals the API's `signer_public_key_hex` |
 | 5 | Bind the investor's wallet | `wallet_binding` row plus `users.wallet_address`; signature verified |
@@ -127,7 +127,7 @@ that address and a generated one cannot pass `require_admin`. It prints the rela
 - Rust toolchain pinned to `nightly-2026-02-03` with the `wasm32v1-none` target
   (`stellar_contracts/rust-toolchain.toml`). Do not bump it casually.
 - `stellar` CLI installed; both deploy scripts refuse to run without it.
-- Build the LunarXY WASM:
+- Build the token WASM:
 
   ```bash
   cd stellar_contracts
@@ -159,10 +159,10 @@ API base URL under the local compose stack is `http://127.0.0.1:8123` (mapped to
 
 ### 2.6 Deployment order
 
-1. **Compliant-ID registry first.** The LunarXY contract fails closed on compliance, so the
+1. **Compliant-ID registry first.** The token contract fails closed on compliance, so the
    registry must exist and be the address the API resolves before any token exists.
 2. **Invest record second**, so it has an `id` for the Vault secret paths.
-3. **Per-invest LunarXY contract third**, deployed from the admin UI or the deploy endpoint.
+3. **Per-invest token contract third**, deployed from the admin UI or the deploy endpoint.
 4. **Signing key, registry and payment tokens come with the deployment.** The constructor stores
    all three, so signed mints verify and compliance is checked from the first ledger. Later
    changes go through the proposal families.
@@ -739,7 +739,7 @@ document is the runnable script and the evidence contract for when authorisation
 - [`docs/session-lifecycle.md`](session-lifecycle.md) — access/refresh tokens, `token_version`,
   how KYC changes affect sessions.
 - [`docs/compliance-model.md`](compliance-model.md) — who may attest, the certificate and its
-  epoch invalidation, the registry entry points, LunarXY fail-closed enforcement and the
+  epoch invalidation, the registry entry points, token fail-closed enforcement and the
   registry deployment order.
 - [`docs/stellar-network.md`](stellar-network.md) — the network selector and per-network table.
 - [`docs/governance-console.md`](governance-console.md) — proposal digest layout and the
