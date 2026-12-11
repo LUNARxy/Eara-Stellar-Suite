@@ -2,3 +2,7 @@
 
 # OpenSpec planning artifacts stay local; they are not part of the product source
 openspec/
+
+# IDE
+.idea/
+.context/

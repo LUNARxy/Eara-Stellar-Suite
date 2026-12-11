@@ -423,7 +423,7 @@ def record_contract(
     """Fill `contract_address`/`wasm_hash` idempotently.
 
     Idempotent means "same value again is fine, a different value is refused":
-    overwriting either field would break the `set_signer_key`/governance
+    overwriting either field would break the signer-rotation/governance
     references already published for the first contract.
     """
     row = _invest(db, invest_id)

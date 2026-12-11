@@ -263,9 +263,9 @@ services:
       # signer/relayer entries, so it gets the `eara-seed` policy. It cannot use
       # Transit or change policies (task 12.1).
       VAULT_TOKEN: ${VAULT_SEED_TOKEN:-eara-seed-dev-token}
-      # The compliance admin key is read here and nowhere else: the live
-      # Compliant-ID contract was built with that address, so it cannot be
-      # generated. Deliberately not part of *backend-env.
+      # The compliance issuer key is read here and nowhere else: the live
+      # Compliant-ID registry already trusts that address as an issuer, so it
+      # cannot be generated. Deliberately not part of *backend-env.
       STELLAR_COMPLIANCE_ADMIN_SECRET_KEY: ${STELLAR_COMPLIANCE_ADMIN_SECRET_KEY:-}
     command: ["python", "-m", "docker.seed_vault"]
     depends_on:
@@ -301,8 +301,10 @@ services:
       # docs/environments.md ("Local stack versus the runtime image") before
       # changing either side.
       - ./apitokenStellar:/app
-      # The bind mount above hides the wasm baked into the image, so expose the
-      # locally built one when it exists (stellar_deploy.py checks this path).
+      # The bind mount above hides /app/contracts; the image also keeps a copy at
+      # /opt/eara, which stellar_deploy.py uses when nothing else is found. This
+      # mount exposes a locally built wasm when it exists and then takes
+      # precedence, so a fresh `stellar contract build` is what gets deployed.
       - ./stellar_contracts/target/wasm32v1-none/release:/contracts-wasm:ro
       # KYC ciphertext lives on its own volume, mounted over the bind mount.
       # The host copy of apitokenStellar/private/kyc therefore stays empty: a

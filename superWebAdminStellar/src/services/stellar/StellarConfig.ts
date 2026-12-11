@@ -18,5 +18,6 @@ export const stellarConfig: StellarNetworkConfig = {
     'https://soroban-testnet.stellar.org',
   compliantIdContractAddress:
     process.env.VUE_APP_COMPLIANT_ID_CONTRACT_ADDRESS ?? '',
-  tokenDecimals: parseInt(process.env.VUE_APP_LUNARXY_TOKEN_DECIMALS ?? '7', 10),
+  // lunarxy-token has 0 decimals: raw and display amounts are the same integer.
+  tokenDecimals: parseInt(process.env.VUE_APP_LUNARXY_TOKEN_DECIMALS ?? '0', 10) || 0,
 }

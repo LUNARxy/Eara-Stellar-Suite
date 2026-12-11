@@ -4,6 +4,14 @@
 > must produce, and exactly what is missing before it can run. No deployment, transaction,
 > purchase, KYC approval or governance action was performed while writing it. Task 15.3 stays
 > unchecked.
+>
+> **Update, 2026-12-11.** The token constructor now takes the compliance registry, the signer
+> key and the payment-token allowlist, so steps 3b and 4 below are performed by the deployment
+> itself and are verified with reads, not executed as proposals. The proposal paths remain
+> documented for changing those values later and for a contract upgraded from a revision without
+> the eight-argument constructor. A recorded demonstration exercised the project creation, the
+> sale phase, the deployment and a crypto purchase on testnet (steps 2, 3 and 8); the governance
+> steps, the fiat purchase and every negative check are still unexecuted.
 
 This is the operational script for the last P3 item of the `security-hardening` change:
 prove on a real network that the hardened flows still work end to end. Every path, command and
@@ -31,7 +39,7 @@ The rehearsal must cover, in order:
 |---|---|---|
 | 1 | Deploy the Compliant-ID registry (or confirm the shared testnet registry) | Registry answers `is_compliant` for a known wallet and is the address the API uses |
 | 2 | Create the invest and its first mint phase | `invest.deploy_state = 0` before deploy; a phase exists with valid dates |
-| 3 | Deploy the per-invest LunarXY contract | `invest.deploy_state = 2`, `contract_address` and `signer_public_key_hex` recorded, Vault holds the signer |
+| 3 | Deploy the per-invest token contract | `invest.deploy_state = 2`, `contract_address` and `signer_public_key_hex` recorded, Vault holds the signer |
 | 3b | Configure the token | `get_compliance_registry()` returns the registry; `get_payment_tokens()` contains the native SAC |
 | 4 | Register the signing key on the contract | On-chain `get_signer_key()` equals the API's `signer_public_key_hex` |
 | 5 | Bind the investor's wallet | `wallet_binding` row plus `users.wallet_address`; signature verified |
@@ -110,8 +118,8 @@ uv run python -m docker.seed_vault
 ```
 
 `seed_vault` is idempotent and copies `eara/platform/compliance-admin` from
-`STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` when set, because the live registry was constructed with
-that address and a generated one cannot pass `require_admin`. It prints the relayer address but
+`STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` when set, because the live registry already trusts that
+address as an issuer and a generated one would not be accepted. It prints the relayer address but
 **does not fund it**.
 
 ### 2.4 Contracts and toolchain
@@ -119,7 +127,7 @@ that address and a generated one cannot pass `require_admin`. It prints the rela
 - Rust toolchain pinned to `nightly-2026-02-03` with the `wasm32v1-none` target
   (`stellar_contracts/rust-toolchain.toml`). Do not bump it casually.
 - `stellar` CLI installed; both deploy scripts refuse to run without it.
-- Build the LunarXY WASM:
+- Build the token WASM:
 
   ```bash
   cd stellar_contracts
@@ -151,13 +159,13 @@ API base URL under the local compose stack is `http://127.0.0.1:8123` (mapped to
 
 ### 2.6 Deployment order
 
-1. **Compliant-ID registry first.** The LunarXY contract fails closed on compliance, so the
+1. **Compliant-ID registry first.** The token contract fails closed on compliance, so the
    registry must exist and be the address the API resolves before any token exists.
 2. **Invest record second**, so it has an `id` for the Vault secret paths.
-3. **Per-invest LunarXY contract third**, deployed from the admin UI or the deploy endpoint.
-4. **Signing key registered fourth**, so signed mints can verify.
-5. **Registry and payment token proposed/approved fifth**, because a fresh token starts with
-   neither and every movement fails closed until both proposals execute.
+3. **Per-invest token contract third**, deployed from the admin UI or the deploy endpoint.
+4. **Signing key, registry and payment tokens come with the deployment.** The constructor stores
+   all three, so signed mints verify and compliance is checked from the first ledger. Later
+   changes go through the proposal families.
 
 ---
 
@@ -274,11 +282,15 @@ characters, and Vault has `eara/invests/{id}/signer`.
 
 ### Step 3b — Configure the token (registry and payment token)
 
-A freshly deployed token has **no compliance registry** and an **empty payment-token allowlist**.
-The deploy endpoint configures neither. Until the registry proposal executes, every `transfer`,
-`transfer_from`, `user_mint` and `user_mint_with_token` fails closed with
-`compliance registry not configured`; until the payment token is allowed, the crypto path panics
-before touching the payment contract. Do not skip this.
+A freshly deployed token already has its **compliance registry** and its **payment-token
+allowlist**: the deploy derives both and passes them to the eight-argument constructor. This step
+is therefore a verification: read `get_compliance_registry()` and `get_payment_tokens()` and
+compare them with the intended registry and the native SAC. The proposal commands below apply
+only to changing those values later, or to a contract upgraded from a revision without the
+eight-argument constructor, which has no registry and fails closed with
+`compliance registry not configured` until the proposal executes. Note that
+`propose_compliance_registry` with the address already stored panics with
+`registry address is unchanged`.
 
 Derive the native SAC address from the selector (never hardcode it):
 
@@ -325,11 +337,12 @@ Acceptance: `get_compliance_registry()` equals the intended registry and `get_pa
 contains the native SAC. A `propose_compliance_registry` against an address that does not answer
 `is_compliant` must fail — record that negative check too.
 
-### Step 4 — Register the signing key on-chain
+### Step 4 — Verify the signing key on-chain
 
-> **This step changed.** Older text (including `AGENTS.md` and `docs/deployment-lifecycle.md`
-> §4) says to call `set_signer_key` as a single-admin action. The contract no longer exposes
-> `set_signer_key`; it was replaced by a timelocked M-of-N rotation. The entry points present in
+> **This step changed.** The signing key is a constructor argument, so after the deployment
+> `get_signer_key()` must already equal the API's `signer_public_key_hex`: verify it, do not
+> register it. The contract does not expose `set_signer_key`; changing the key is a timelocked
+> M-of-N rotation, and only needed for a rotation. The entry points present in
 > `stellar_contracts/contracts/lunarxy-token/src/contract.rs` are
 > `propose_signer_rotation` / `approve_signer_rotation` / `execute_signer_rotation` /
 > `cancel_signer_rotation`, with `get_signer_key` and `get_signer_rotation_hash` as reads. Use
@@ -631,7 +644,7 @@ Attach or link the artefacts; redact secrets.
 
 ### Negative checks
 - [ ] Mint while paused fails.
-- [ ] Before the registry proposal executes, a mint fails closed (`compliance registry not configured`).
+- [ ] On a contract that has no registry stored (an upgraded one), a mint fails closed (`compliance registry not configured`).
 - [ ] `propose_compliance_registry` against an address that does not answer `is_compliant` fails.
 - [ ] A registry change approved to the threshold is not applied before `execute_after` and cannot be executed after `expires_at`.
 - [ ] Crypto mint with a payment token not on the allowlist is rejected.
@@ -726,7 +739,7 @@ document is the runnable script and the evidence contract for when authorisation
 - [`docs/session-lifecycle.md`](session-lifecycle.md) — access/refresh tokens, `token_version`,
   how KYC changes affect sessions.
 - [`docs/compliance-model.md`](compliance-model.md) — who may attest, the certificate and its
-  epoch invalidation, the registry entry points, LunarXY fail-closed enforcement and the
+  epoch invalidation, the registry entry points, token fail-closed enforcement and the
   registry deployment order.
 - [`docs/stellar-network.md`](stellar-network.md) — the network selector and per-network table.
 - [`docs/governance-console.md`](governance-console.md) — proposal digest layout and the

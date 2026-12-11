@@ -1,7 +1,7 @@
 # Governance console: review before signing
 
 The admin governance console (`superWebAdminStellar/src/components/LunarxyAdminGovernance.vue` for a
-LunarXY token, `CompliantIdAdminGovernance.vue` for the Compliant-ID registry) never signs an
+token contract, `CompliantIdAdminGovernance.vue` for the Compliant-ID registry) never signs an
 approval for content it has not just read back from the contract. This document records the binding,
 the digest layouts and the one operational consequence: each console and the contract it drives must
 be deployed together.
@@ -98,7 +98,7 @@ registry proposals, and the two `u64` fields to digest kind 9. The ABI therefore
   approvals with the old kind-9 body (rejected), and it still believes a registry approval applies
   itself, so it never calls `execute_compliance_registry` and the registry never changes.
 
-Deploy both together. Redeploying the console requires no rebuild-time contract address for LunarXY
+Deploy both together. Redeploying the console requires no rebuild-time contract address for token
 (the console resolves the contract per invest at runtime); the constraint is on the pair of versions,
 not on the build.
 
@@ -208,7 +208,7 @@ signer rotations, recovery actions (`RecoveryProposal`) and compliance-registry 
 (`ComplianceRegistryProposal`): reaching the threshold records the last approval but does not
 execute, and an administrator must call `execute_upgrade` / `execute_signer_rotation` /
 `execute_recovery` / `execute_compliance_registry` inside the window. The window is the governance
-timelock (`get_governance_timelock()`, 72 h by default) followed by 7 days of validity. If a proposal
+timelock (`get_governance_timelock()`, 72 h by default), and the proposal stays valid for 7 days from its creation, so the window to execute is about 4 days. If a proposal
 from an older contract version has no timing fields, `ProposalTiming` is null and the console states
 plainly that no timelock or expiry is configured. Do not sign against such a contract; it predates
 task 13.5. Recovery is stricter: kind 9 binds the window, so against a pre-D-10 contract the console's

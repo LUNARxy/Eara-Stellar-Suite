@@ -71,32 +71,62 @@ describe('wallet binding requests', () => {
     ])
   })
 
-  it('does not refresh or log out when the binding endpoint answers 401', async () => {
+  it('refreshes the session and replays the binding when the access token expired (401)', async () => {
     const calls: string[] = []
+    let bindingCalls = 0
     ;(http.defaults as { adapter?: unknown }).adapter = async (
       config: { url?: string } & Record<string, unknown>
     ) => {
       calls.push(String(config.url))
       if (config.url === 'v1/private/wallet/binding') {
-        throw {
-          message: 'Request failed with status code 401',
-          code: 'ERR_BAD_REQUEST',
-          config,
-          response: {
-            status: 401,
-            statusText: 'Unauthorized',
-            headers: {},
-            // A legacy backend answered 401 for a bad signature; the client
-            // must not turn that into a refresh + replay + logout.
-            data: {
-              error_code: 'invalid_signature',
-              message: 'server.Signature does not prove control of this wallet',
-            },
+        bindingCalls += 1
+        if (bindingCalls === 1) {
+          throw {
+            message: 'Request failed with status code 401',
+            code: 'ERR_BAD_REQUEST',
             config,
-          },
+            response: { status: 401, statusText: 'Unauthorized', headers: {}, data: {}, config },
+          }
         }
+        return { data: { wallet: WALLET }, status: 200, statusText: 'OK', headers: {}, config }
       }
       return { data: { access_token: 'fresh' }, status: 200, statusText: 'OK', headers: {}, config }
+    }
+
+    const response = await UserServices.bindWallet({
+      wallet: WALLET,
+      nonce: 'a'.repeat(64),
+      issued_at: 1,
+      expires_at: 2,
+      signature: 'AbC+/def==',
+    })
+
+    assert.deepEqual(calls, [
+      'v1/private/wallet/binding',
+      'v1/public/login/access_token_refresh',
+      'v1/private/wallet/binding',
+    ])
+    assert.equal((response as { data?: { wallet?: string } }).data?.wallet, WALLET)
+  })
+
+  it('reports a rejected signature (422) without refreshing the session', async () => {
+    const calls: string[] = []
+    ;(http.defaults as { adapter?: unknown }).adapter = async (
+      config: { url?: string } & Record<string, unknown>
+    ) => {
+      calls.push(String(config.url))
+      throw {
+        message: 'Request failed with status code 422',
+        code: 'ERR_BAD_REQUEST',
+        config,
+        response: {
+          status: 422,
+          statusText: 'Unprocessable',
+          headers: {},
+          data: { error_code: 'invalid_signature', message: 'server.Invalid signature' },
+          config,
+        },
+      }
     }
 
     await assert.rejects(
@@ -108,7 +138,7 @@ describe('wallet binding requests', () => {
         signature: 'AbC+/def==',
       }),
       (error: unknown) => {
-        assert.equal((error as { status?: number }).status, 401)
+        assert.equal((error as { status?: number }).status, 422)
         return true
       }
     )

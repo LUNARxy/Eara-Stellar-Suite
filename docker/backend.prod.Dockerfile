@@ -126,6 +126,9 @@ COPY apitokenStellar/vault ./vault
 COPY apitokenStellar/config.py apitokenStellar/main.py ./
 COPY apitokenStellar/docker/*.py ./docker/
 COPY --from=contract-build /contracts/target/wasm32v1-none/release/lunarxy_token.wasm ./contracts/lunarxy_token.wasm
+# A second copy outside /app: the development bind mount (./apitokenStellar:/app)
+# hides /app/contracts, and the deploy service also looks here.
+COPY --from=contract-build /contracts/target/wasm32v1-none/release/lunarxy_token.wasm /opt/eara/lunarxy_token.wasm
 
 # Fixed, unprivileged identity. /app/public and /app/private are the only paths
 # the process writes to; both are named volumes in production, and a named volume

@@ -163,7 +163,7 @@
     "Selecciona un metodo de pago": "Selecciona un método de pago.",
     "No se pudo conectar la wallet de Freighter (Stellar)": "No se pudo conectar la wallet de Freighter (Stellar).",
     "La firma de la autorización de compra no es válida para esta transacción Vuelve a iniciar la compra": "La firma de la autorización de compra no es válida para esta transacción. Vuelve a iniciar la compra.",
-    "El contrato rechazó la compra La autorización pudo caducar o la operación ya no está disponible Vuelve a iniciar la compra": "El contrato rechazó la compra: la autorización pudo caducar (dura 5 minutos) o la operación ya no está disponible. Vuelve a iniciar la compra.",
+    "El contrato rechazó la compra La autorización pudo caducar o la operación ya no está disponible Vuelve a iniciar la compra": "El contrato rechazó la compra: la autorización pudo caducar (dura 15 minutos) o la operación ya no está disponible. Vuelve a iniciar la compra.",
     "Tu wallet no tiene saldo suficiente o la autorización de cobro ya no está disponible para esta compra": "Tu wallet no tiene saldo suficiente o la autorización de cobro ya no está disponible para esta compra.",
     "Tu wallet no tiene saldo suficiente para pagar esta compra Necesitas {needed} y tienes {available} disponibles": "Tu wallet no tiene saldo suficiente para pagar esta compra. Necesitas {needed} y tienes {available} disponibles.",
     "La red todavía no tiene los datos necesarios para esta compra Inténtalo de nuevo en unos minutos": "La red todavía no tiene los datos necesarios para esta compra. Inténtalo de nuevo en unos minutos.",

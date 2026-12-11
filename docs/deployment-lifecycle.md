@@ -1,6 +1,6 @@
 # Contract deployment lifecycle and recovery runbook
 
-This document describes how a per-invest LunarXY contract is deployed, what the backend records,
+This document describes how a per-invest token contract is deployed, what the backend records,
 how a deployment is reconciled, and how to recover from each failure mode without creating a second
 contract. It is the operational companion to `docs/governance-console.md` (console and contract
 version pairing) and `docs/environments.md` (where the signing keys live).
@@ -73,9 +73,9 @@ fields: `admins` (a JSON array of Strkey `G...` addresses), `threshold`, `name`,
 `Idempotency-Key` header is optional; when omitted the backend derives the key from the request.
 
 The token's constructor takes eight arguments, but only those four are request input. The other
-three are derived, never accepted from the caller: the Compliant-ID registry from configuration, the
-signer key from the invest's Vault signer, and the payment-token allowlist from the invest's
-configured payment token (§6).
+four are derived, never accepted from the caller: the network id (SHA-256 of the active network
+passphrase), the Compliant-ID registry from configuration, the signer key from the invest's Vault
+signer, and the payment-token allowlist from the invest's configured payment token (§6).
 
 Two groups of checks apply. The first group runs before the claim and changes nothing when it fails.
 The second group runs after the claim; any failure there leaves the row `failed` (never `deploying`).
@@ -365,7 +365,7 @@ Therefore, whenever the digest layout or the approval ABI changes:
    destination, amount and WASM hash from the new contract.
 4. Only then approve or execute a governance proposal.
 
-Per-invest LunarXY contract addresses are resolved at runtime by the console, so redeploying the
+Per-invest token contract addresses are resolved at runtime by the console, so redeploying the
 console requires no rebuild-time address for them. The constraint is the pair of versions, not the
 build. See `docs/governance-console.md`.
 
@@ -386,7 +386,7 @@ __constructor(admins: Vec<Address>, threshold: u32)
   both, and requires `--threshold`. It follows the same secret convention as every other script
   (§11); it never accepts a seed on the command line.
 
-A LunarXY token takes the registry address at construction:
+A token contract takes the registry address at construction:
 
 ```text
 __constructor(

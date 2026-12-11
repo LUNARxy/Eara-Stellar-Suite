@@ -25,7 +25,7 @@ Secret naming is path-based, one KV v2 entry per key:
     secret/data/eara/invests/{invest_id}/signer    # Ed25519 that signs user_mint
     secret/data/eara/invests/{invest_id}/relayer   # Soroban tx sender for custodial mints
     secret/data/eara/platform/deploy               # pays contract deploy fees
-    secret/data/eara/platform/compliance-admin     # admin of the global Compliant-ID registry
+    secret/data/eara/platform/compliance-admin     # trusted-issuer key of the Compliant-ID registry
 
 The value stored under each path is a single field, `value`, holding either a
 Stellar Strkey seed (`S...`) or, for the global keys, whatever the caller

@@ -8,12 +8,14 @@ suite, so it covers the governance expiry/supersede fixes, the custodial-deliver
 idempotency fixes, and every earlier closure in this appendix.
 
 Two product decisions were taken after that review and are recorded here without changing the
-51-decision counts: **F2 is decided as option B** — the token constructor keeps no registry argument,
-the first registry configuration stays an M-of-N proposal plus the 72 h timelock plus an explicit
-execute, the ABI does not change, and a fresh token is inert on purpose until the registry is
-configured; and **mainnet is deferred by product** — D-08 stays open and mitigated in code, **not
-resolved**, and no RPC provider or registry is chosen now. The testnet rehearsal (D-07) remains
-pending and blocked.
+51-decision counts. **F2 was decided as option B** (the constructor keeps no registry argument and a
+fresh token stays inert until an M-of-N proposal plus the 72 h timelock executes) and was **later
+superseded**: the current `lunarxy-token` constructor takes eight arguments, including the compliance
+registry, the mint signer key and the payment-token allowlist, so a fresh token is usable at
+construction (see the F2 row below and [`compliance-model.md`](compliance-model.md) §5.1 and §6).
+The second decision stands: **mainnet is deferred by product** — D-08 stays open and mitigated in
+code, **not resolved**, and no RPC provider or registry is chosen now. The testnet rehearsal (D-07)
+remains pending and blocked.
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -67,7 +69,7 @@ run; D-07 records it.
 | 19 | Compliant-ID governance | compliance-registry: the registry is governed by M-of-N administrators | 14.1 | implemented | compliant-id `test_single_admin_cannot_change_registry`, `test_admin_change_timelocked_and_emitted`, `test_lost_administrator_recovery`, `test_issuer_change_adds_after_threshold_and_emits`, `test_issuer_change_requires_threshold`, `test_issuer_change_timelocked`, `test_issuer_change_stale_committee_rejected`, `test_issuer_change_revalidated_at_execution`; CR-04...CR-06, CR-18...CR-20 | — (D-12 resolved) |
 | 20 | Issuer- and epoch-scoped certificates | compliance-registry: certificates are scoped to issuer and epoch | 14.2, 14.3 | implemented | compliant-id `test_removed_issuer_certificate_ignored`, `test_epoch_advance_invalidates_certificates`; CR-07, CR-08 | — |
 | 21 | On-chain compliance is authoritative | compliance-registry: on-chain compliance is authoritative and fails closed; country participates | 3.7, 6.6, 14.4 | implemented | `tests/test_compliance.py` (6), `tests/test_signing.py::test_compliance_lookup_failure_returns_503`, lunarxy-token `test_registry_unreachable_denies_movement`; CR-09...CR-12, SMQ-21, SMQ-22 | D-08 (mitigated: startup fails closed; the mainnet registry deployment is still a prerequisite) |
-| 22 | LunarXY enforces the registry on-chain | compliance-registry: LunarXY enforces the registry on-chain | 14.4, 14.5 | implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`, `test_registry_change_executes_once_and_requires_an_admin`, `test_registry_change_expires`, `test_registry_change_stale_committee_rejected`, `test_registry_change_revalidates_the_target_at_execution`, `test_burn_by_non_compliant_holder_refused`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`; CR-13...CR-17 | — (D-10 resolved) |
+| 22 | token enforces the registry on-chain | compliance-registry: token enforces the registry on-chain | 14.4, 14.5 | implemented | lunarxy-token `test_transfer_to_non_compliant_refused`, `test_mint_to_non_compliant_refused`, `test_registry_pause_blocks_token_movement`, `test_registry_address_change_requires_threshold`, `test_registry_change_executes_once_and_requires_an_admin`, `test_registry_change_expires`, `test_registry_change_stale_committee_rejected`, `test_registry_change_revalidates_the_target_at_execution`, `test_burn_by_non_compliant_holder_refused`, `test_burn_from_by_non_compliant_holder_refused`, `test_burn_denied_when_registry_paused`, `test_burn_denied_when_registry_unreachable`, `test_burn_denied_when_registry_not_configured`; CR-13...CR-17 | — (D-10 resolved) |
 | 23 | Financial idempotency | financial-ledger: every financial command carries an idempotency key; quota is reserved conditionally | 4.5, 5.3-5.5 | implemented | `tests/test_idempotency.py` (8), `tests/test_quota.py` (5), `tests/test_distributions.py` (5); FL-07...FL-13, PL-11 | — |
 | 24 | Alembic repaired with a baseline | deployment-security: schema changes run as versioned migrations before the API starts | 2.1-2.5 | implemented | `apitokenStellar/alembic/env.py`, `alembic/versions/` (14 revisions, baseline `64669b809089`), `api/v1/db_revision.py`, `main.py:59`, `docker/mysql/init/01-database-users.sh`; DS-11...DS-14 | — |
 | 25 | One network selector | stellar-network-config: one selector derives every network-dependent value | 12.3, 3.6 | implemented | `apitokenStellar/config.py:40-67`, `tests/test_network_config.py` (20, including the D-08 mainnet checks); SNC-01...SNC-04 | D-08 (mitigated: mainnet refuses to start without an explicit RPC and registry) |
@@ -107,7 +109,7 @@ deployment host (see that entry for the evidence). Its host-side limits are reco
 than hidden. D-08 is mitigated
 in code (mainnet fails closed at startup) and stays open because mainnet is deferred by product: no
 mainnet registry and no reviewed RPC endpoint have been chosen. F2 is a recorded product decision
-(option B), not one of the D-xx entries, so it does not change this count. No decision is
+(superseded by the eight-argument constructor), not one of the D-xx entries, so it does not change this count. No decision is
 marked `blocked` because none of the 51 depends on the 15.3 rehearsal for its implementation: every
 one has contract, unit or integration evidence in the tree. The rehearsal is the system-level
 acceptance gate, and its absence is recorded as D-07.
@@ -130,7 +132,7 @@ has been made, so it is not resolved.
 - **Evidence:** delivery is now a backend operation.
   `apitokenStellar/api/v1/services/custodial_delivery.py` validates the confirmed order, the paid
   receipt and a consistent position, checks the investor's active wallet binding and on-chain
-  compliance, signs a LunarXY `transfer` from the investment treasury with the relayer key from
+  compliance, signs a token `transfer` from the investment treasury with the relayer key from
   Vault, waits for `SUCCESS`, and only then moves `available_amount` into `delivered_amount` with a
   conditional UPDATE. `custodial_delivery` (model + migration `b3e6d1f9c8a4`) records each movement
   with a per-network UNIQUE transaction hash. The admin endpoint is
@@ -295,9 +297,9 @@ has been made, so it is not resolved.
 - **Evidence:**
   - Host: `docker info --format '{{.DockerRootDir}}'` returns `/home/docker_data/docker`;
     `findmnt -T /home/docker_data/docker` returns
-    `/dev/mapper/luks-4f8ee294-e284-4565-9dfc-359f1e9a21c6 ext4 /home`, and `df -T /home/docker_data`
+    `/dev/mapper/luks-<uuid> ext4 /home`, and `df -T /home/docker_data`
     agrees. `/` is plain ext4, so the distinction is real on this host and not incidental.
-  - Live run: `PASS  /home/docker_data/docker is on /dev/mapper/luks-4f8ee294-e284-4565-9dfc-359f1e9a21c6
+  - Live run: `PASS  /home/docker_data/docker is on /dev/mapper/luks-<uuid>
     (ext4, mounted at /home), backed by dm-crypt/LUKS.` (exit `0`), with `--json` returning
     `"status":"pass","crypt":true`.
   - Test: `docker/tests/verify_log_encryption_test.sh` → all 27 checks pass.
@@ -604,16 +606,17 @@ above.
 |---|---|---|
 | M-1 | A delivery whose on-chain submission outcome is unknown stays `delivering` and needs manual reconciliation; it is deliberately not retried blindly | Open; documented in `docs/purchase-flow.md` §Delivery recovery |
 | M-4 | Rate limiting uses Redis with `maxmemory-policy noeviction`; if Redis is unavailable the limiter fails closed rather than degrading, and the cardinality of keys is accepted as an operational bound | Accepted for this release; the policy is documented in `docs/rate-limits.md` |
-| F2 | A fresh deployment has no compliance registry, so every transfer and mint fails closed until a full M-of-N proposal plus the 72 h timelock completes; the constructor deliberately does not accept a registry address | **Decided (option B): keep the timelock.** The constructor keeps no registry argument and the ABI does not change. The token is inert on purpose until the registry proposal executes; the launch sequence runs the registry proposal in parallel with the platform-issuer proposal (also 72 h), so the critical path stays at one 72 h window. See [`deployment-lifecycle.md`](deployment-lifecycle.md) §9 and [`compliance-model.md`](compliance-model.md) §6 |
+| F2 | Originally: a fresh deployment had no compliance registry, so every transfer and mint failed closed until a full M-of-N proposal plus the 72 h timelock completed, and the constructor deliberately did not accept a registry address | **Superseded.** The constructor now takes the registry, the signer key and the payment-token allowlist (eight arguments), validated before anything is written, so a fresh token is usable at construction. Later changes still go through the M-of-N proposals and the timelocks. Residual: the constructor stores the registry as given and does not probe it, while `propose_compliance_registry` does; the backend derives the address from configuration to narrow that. A token upgraded from a revision without the new constructor has no registry and fails closed until the proposal executes. See [`deployment-lifecycle.md`](deployment-lifecycle.md) §9 and [`compliance-model.md`](compliance-model.md) §5.1 and §6 |
 | F3 | An upgrade can execute while other proposal families are open; the contract does not force a clean slot, and the proposal structs document that open proposals must be cancelled before upgrading a live contract | Open; unenforced operational precondition |
 | F8 | The proposal digest binds the layout and values but not the network or contract address, so the same digest can be replayed against a different deployment | Not exploitable on-chain: an approval still needs the committee's signatures and the proposal must exist in that contract's storage |
 | F9 | `execute_compliance_registry` has no reentrancy guard, unlike `execute_recovery`; it calls the proposed registry (`is_compliant` probe) before writing, so a hostile registry could re-enter | Open; the change requires M-of-N approval, but the guard is missing |
 | L-2/L-4/L-5/L-6 | Remaining low-severity review notes (defensive depth and cleanup items) | Open; none changes behaviour or leaks data |
 
 D-07 (the 15.3 testnet rehearsal has not run) and D-08 (mainnet deferred by product, mitigated in
-code, pending the deployments) remain open as recorded above. F2 is decided (option B) and is no
-longer an open question, although the behaviour it describes — a fresh token is inert until the
-registry proposal executes — is unchanged. D-03 and D-06 are resolved (see above).
+code, pending the deployments) remain open as recorded above. F2 is closed: option B was
+superseded by the eight-argument constructor, so a fresh token is no longer inert; only a contract
+upgraded from a revision without that constructor still waits for the registry proposal to execute.
+D-03 and D-06 are resolved (see above).
 
 ## Coverage gaps that are not deviations
 
@@ -666,8 +669,8 @@ before and after that change.
 ## Method
 
 The appendix was built by reading, not by trusting the task list: `proposal.md`, `design.md`,
-`tasks.md` and the eleven spec files of the change; `.context/audits/security-audit-2026-11-30.md`
-and `.context/audits/security-triage-2026-12-03.md`; `docs/security-test-matrix.md`; the contract
+`tasks.md` and the eleven spec files of the change; the internal audit of 2026-11-30 and its
+triage of 2026-12-03 (summarised in [`security-audit-summary.md`](security-audit-summary.md)); `docs/security-test-matrix.md`; the contract
 sources under `stellar_contracts/contracts/*/src`; the backend under `apitokenStellar/`; and both
 frontends' `src/services` and `tests`. Test names were matched against the files that contain them.
 Where a doc and the code disagreed, the code won and the doc was corrected in the same change

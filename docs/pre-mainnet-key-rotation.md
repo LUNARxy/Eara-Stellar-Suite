@@ -28,7 +28,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 | Environment variables | Compose and `docker run -e` values are visible in `docker inspect`, `/proc/<pid>/environ` and crash dumps. | Every secret passed as an environment variable was readable by anyone with host or container access. |
 | Committed Compose defaults for Vault workloads | `VAULT_SEED_TOKEN:-eara-seed-dev-token` and `VAULT_DEPLOY_TOKEN:-eara-deploy-dev-token` in `docker-compose.yml`. | The token ids are public; a reachable dev Vault accepts them. |
 | Plaintext database columns | `docker/seed_vault.py` reads the legacy `invest.sign_secret` and `pooled_wallet_key` columns when they still exist. | Every database dump or backup made before the Vault migration may contain mint signer and relayer seeds. |
-| Historical hardcoded keys | `.context/audits/20261016-173629-security.md`: `CLUB_MINT_PK`, `CLUB_WITHDRAW_PK`, `CLUB_FOUNDER_MINT_PK`, `SECRET_KEY`. | Values were removed from this repo; whether they ever controlled live assets outside it is unconfirmed. |
+| Historical hardcoded keys | The 2026-10-16 security remediation (see [`security-audit-summary.md`](security-audit-summary.md)): `CLUB_MINT_PK`, `CLUB_WITHDRAW_PK`, `CLUB_FOUNDER_MINT_PK`, `SECRET_KEY`. | Values were removed from this repo; whether they ever controlled live assets outside it is unconfirmed. |
 | Shell history, docs and examples | `stellar_contracts/scripts/*.sh` examples use profile names such as `admin1` and `dev_account`. `secret-safety.sh` now rejects an inline `S...` seed. | Seeds typed as arguments remain in shell history, CI logs and process tables. |
 | Committed test keys | `stellar_contracts/contracts/lunarxy-token/src/test.rs` and `test_helpers.rs` use fixed Ed25519 seeds (`0x51`–`0x54`). | Public by construction; safe only while they never become a real signer. |
 
@@ -52,7 +52,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 | K-12 | Compliant-ID compliance admin key | Stellar signing key | Vault `eara/platform/compliance-admin` | Compliance Lead | pending — not executed |
 | K-13 | Per-invest mint signer keys | Stellar signing key | Vault `eara/invests/{id}/signer`; legacy `invest.sign_secret` | Contracts Lead | pending — not executed |
 | K-14 | Per-invest relayer / treasury keys | Stellar signing key | Vault `eara/invests/{id}/relayer`; legacy `invest.pooled_wallet_key` | Treasury Ops | pending — not executed |
-| K-15 | LunarXY contract administrator keys | Contract governance key | `stellar keys` profiles; on-chain `get_admins` | Governance Lead | pending — not executed |
+| K-15 | token contract administrator keys | Contract governance key | `stellar keys` profiles; on-chain `get_admins` | Governance Lead | pending — not executed |
 | K-16 | Compliant-ID administrator keys | Contract governance key | `stellar keys` profiles; on-chain `get_admins` | Compliance Lead | pending — not executed |
 | K-17 | Deployment source account (`--source`) | Stellar signing key | `stellar keys` keyring; `deployed/<network>.env` `SOURCE` | Contracts Lead | pending — not executed |
 | K-18 | PEM / seed files on disk | Key material | `stellar_contracts/private.pem` default; `*.pem`, `*.key`, `.secrets` | Security Lead | pending — not executed |
@@ -267,12 +267,12 @@ proven. Each item is therefore treated as compromised until rotation and verific
 - **Owner:** Contracts Lead.
 - **State:** `pending` — not executed.
 
-### K-12 — Compliant-ID compliance admin key
+### K-12 — Compliant-ID compliance issuer key
 
-- **Identifier:** the global registry administrator key at `eara/platform/compliance-admin`;
+- **Identifier:** the platform's trusted-issuer key at `eara/platform/compliance-admin`;
   `STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` is the seed input.
 - **Where it lives:** Vault KV, written only by `docker.seed_vault` from the `vault-seed` service
-  environment; the public address is an administrator of the Compliant-ID contract.
+  environment; the public address is a trusted issuer of the Compliant-ID contract (on the earlier single-admin testnet registry it may also be the administrator).
 - **Why it is considered exposed:** it was passed as an environment variable and read by a job; it can
   suspend users and add trusted issuers globally, so a leak is a systemic compliance failure. The
   Compliant-ID contract was originally constructed with a single immutable administrator (audit H-17);
@@ -335,7 +335,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 - **Owner:** Treasury Ops, with Backend Lead.
 - **State:** `pending` — not executed.
 
-### K-15 — LunarXY contract administrator keys
+### K-15 — token contract administrator keys
 
 - **Identifier:** the 3–10 administrators of each `lunarxy-token` instance.
 - **Where it lives:** `stellar keys` profiles on the administrators' machines (`admin1`, `admin2`, …); the
@@ -359,7 +359,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 
 - **Identifier:** the 3–5 administrators of each Compliant-ID instance.
 - **Where it lives:** `stellar keys` profiles; constructor `admins`; `get_admins`. The current testnet
-  registry address `CC44C6…TAC` is committed in the admin app's `.env` files and in compose.
+  registry address `CC44C6…TAC` is committed in the admin app's `.env` files and in compose. That instance is an earlier version (one administrator, `get_admin`, direct issuer management); the 3–5 member committee described here applies to a registry deployed from the current source.
 - **Why it is considered exposed:** same vectors as K-15; this committee can rotate issuers, pause the
   registry, upgrade it and change its own membership.
 - **Rotation:** generate new keys; on the live registry use `propose_rotation`/approve/execute or the
@@ -427,7 +427,7 @@ proven. Each item is therefore treated as compromised until rotation and verific
 
 - **Identifier:** `CLUB_MINT_PK`, `CLUB_WITHDRAW_PK`, `CLUB_FOUNDER_MINT_PK`, `SECRET_KEY`.
 - **Where it lives:** removed from this repository by the 2026-10-16 remediation
-  (`.context/audits/20261016-173629-security.md`); no live reference remains here.
+  (see [`security-audit-summary.md`](security-audit-summary.md)); no live reference remains here.
 - **Why it is considered exposed:** they were committed or environment-held in the parent platform; the
   audit note says the real rotation lives in the parent `apitoken` commit.
 - **Rotation:** confirm with the parent-platform owners whether any value ever controlled a live account;
@@ -480,7 +480,7 @@ change and must not be carried to mainnet.
 | Item | Why it must be new | Action | Verification |
 |---|---|---|---|
 | Compliant-ID registry | Task 14.1 added a 3–5 administrator committee, rotation, timelock, certificate issuer/epoch and recovery. The testnet address `CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC` is baked into the admin app and compose. | Deploy a fresh registry on mainnet with the new committee; update `VUE_APP_COMPLIANT_ID_CONTRACT_ADDRESS` in the admin app and `COMPLIANT_ID_CONTRACT_ID`; rebuild both frontends. | The admin app points at the mainnet registry; `is_compliant` reads work; the bundle contains no testnet passphrase or testnet URL. |
-| LunarXY token instances | Task 3.1/3.2 changed the signed preimage (caller, contract, network, function, amount, total, quote, nonce, expiry) and task 13.x added proposal digests. Every testnet instance, including the demo invests, predates it. | Deploy fresh instances per investment after the signer is provisioned; rebuild the backend image so the bundled wasm is current; pair with the current governance console. | `version`, `get_signer_key` and `get_*_proposal_hash` read; a signed mint verifies; the console refuses a pre-digest contract. |
+| Token instances | Task 3.1/3.2 changed the signed preimage (caller, contract, network, function, amount, total, quote, nonce, expiry) and task 13.x added proposal digests. Testnet instances deployed before the 2026-12-10 release predate it; the demo token in the README runs the current WASM. | Deploy fresh instances per investment after the signer is provisioned; rebuild the backend image so the bundled wasm is current; pair with the current governance console. | `version`, `get_signer_key` and `get_*_proposal_hash` read; a signed mint verifies; the console refuses a pre-digest contract. |
 | simple-token | Test-only by task 13.10. | Do not deploy; keep it out of `scripts/production-contracts.txt`. | `require_production_contract simple-token` refuses. |
 | Backend image | It bundles the compiled wasm and must contain no `.env`, logs, keys or uploads. | Rebuild with the pinned bases and the current `stellar_contracts`; retag; delete the old tags. | `EARA_IMAGE=... uv run pytest tests/test_image_hygiene.py`; `docker/tests/verify_prod_image.sh`. |
 | Governance console | It reproduces the proposal digest layout. | Ship the console from this commit together with the contracts. | `yarn test:governance`; the digest read works against the new contract. |
@@ -497,7 +497,7 @@ with the selector, and no `VAULT_DEV_TOKEN` in a production workload.
 2. Generate every new key on a clean host; record the public identities (addresses, public keys, hashes)
    in §6 before any on-chain action.
 3. Rotate contract governance while the old keys still have quorum: Compliant-ID committee, compliance
-   administrator, LunarXY administrators and per-invest signers.
+   administrator, token administrators and per-invest signers.
 4. Rotate Vault access: root, unseal shares, `eara-api` / `eara-seed` / `eara-deploy`, then the platform
    and per-invest secrets. Rotate `eara-kyc-documents` only if required.
 5. Rotate database credentials: application, migration, then root; run the migration job and confirm the
@@ -575,9 +575,7 @@ Every row must be filled before mainnet. An empty row means the checklist is not
 
 - `openspec/changes/security-hardening/specs/deployment-security/spec.md` — "Production keys are rotated
   before mainnet".
-- `.context/audits/security-audit-2026-11-30.md` — C-09, H-03, H-04, H-08, H-19.
-- `.context/audits/20261016-173629-security.md` — the legacy `CLUB_*` removal and the parent-platform
-  rotation note.
+- [`security-audit-summary.md`](security-audit-summary.md) — the internal audit findings behind C-09, H-03, H-04, H-08 and H-19, and the legacy `CLUB_*` removal.
 - `docs/environments.md` — environments, required variables, forbidden defaults, secrets that must never
   be environment variables.
 - `docs/production-containers.md` — the per-workload Vault tokens and their expected denials.

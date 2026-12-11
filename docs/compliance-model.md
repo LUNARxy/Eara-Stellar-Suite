@@ -1,7 +1,7 @@
 # Compliance model
 
 This document describes who may attest compliance, how the attestation is represented and
-invalidated, what the registry returns, and how a LunarXY token enforces it on-chain. It is the
+invalidated, what the registry returns, and how a token contract enforces it on-chain. It is the
 semantic companion to [`deployment-lifecycle.md`](deployment-lifecycle.md) §"Compliance registry:
 deploy Compliant-ID first, then bind the token" (deployment order and the fail-closed upgrade
 window).
@@ -278,14 +278,14 @@ Behaviour worth naming explicitly:
 - Level `0` is not a valid attestation; writes reject it. Level `>= 1` is accepted at write time.
 - Reads take `min_level` from the caller. A certificate with `level < min_level` denies even if it is
   otherwise valid.
-- The LunarXY token and the backend both use **1** (`MIN_COMPLIANCE_LEVEL = 1`,
+- The token and the backend both use **1** (`MIN_COMPLIANCE_LEVEL = 1`,
   `DEFAULT_COMPLIANCE_LEVEL = 1`). Because `min_level` is a call argument, raising the token's floor
   requires a token upgrade, not a registry change; the registry still accepts higher levels for
   other consumers.
 - Restricted countries are an additional deny list evaluated only by
   `check_compliance_with_country`. `is_compliant` ignores it.
 
-## 5. LunarXY enforcement
+## 5. Token enforcement
 
 ### 5.1 Stored registry
 
@@ -452,7 +452,7 @@ otherwise:
    property assumes a threshold above 1.
 4. **The token's compliance floor is compiled in** (`MIN_COMPLIANCE_LEVEL = 1`); raising it requires a
    token upgrade.
-5. **Burns are not registry-gated** (see §5.2).
+5. **Committee recovery and seizure are not registry-gated** (see §5.2). Ordinary `burn` and `burn_from` are.
 6. **The registry address probe is a best-effort liveness check**, not a schema check. It proves the
    address answers `is_compliant`, not that it is the registry you intended; the digest and the
    committee review are the controls against a wrong-but-live address.

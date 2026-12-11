@@ -163,7 +163,7 @@
     "Selecciona un metodo de pago": "Select a payment method.",
     "No se pudo conectar la wallet de Freighter (Stellar)": "The Freighter (Stellar) wallet could not be connected.",
     "La firma de la autorización de compra no es válida para esta transacción Vuelve a iniciar la compra": "The purchase authorization signature is not valid for this transaction. Start the purchase again.",
-    "El contrato rechazó la compra La autorización pudo caducar o la operación ya no está disponible Vuelve a iniciar la compra": "The contract rejected the purchase: the authorization may have expired (it lasts 5 minutes) or the operation is no longer available. Start the purchase again.",
+    "El contrato rechazó la compra La autorización pudo caducar o la operación ya no está disponible Vuelve a iniciar la compra": "The contract rejected the purchase: the authorization may have expired (it lasts 15 minutes) or the operation is no longer available. Start the purchase again.",
     "Tu wallet no tiene saldo suficiente o la autorización de cobro ya no está disponible para esta compra": "Your wallet does not have enough balance, or the payment authorization is no longer available for this purchase.",
     "Tu wallet no tiene saldo suficiente para pagar esta compra Necesitas {needed} y tienes {available} disponibles": "Your wallet does not have enough balance to pay for this purchase. You need {needed} and have {available} available.",
     "La red todavía no tiene los datos necesarios para esta compra Inténtalo de nuevo en unos minutos": "The network does not have the data this purchase needs yet. Try again in a few minutes.",
