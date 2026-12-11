@@ -8,11 +8,15 @@ What it provisions:
 
   platform/deploy             pays the wasm upload and contract creation fees.
                               Generated: nothing on-chain references it.
-  platform/compliance-admin   admin of the global Compliant-ID registry. Copied
-                              from STELLAR_COMPLIANCE_ADMIN_SECRET_KEY when set,
-                              because the live contract was constructed with that
-                              address and a generated one could not pass
-                              require_admin.
+  platform/compliance-admin   trusted-issuer key of the global Compliant-ID
+                              registry. Copied from
+                              STELLAR_COMPLIANCE_ADMIN_SECRET_KEY when set,
+                              because the live registry already trusts that
+                              address and a generated one would not be accepted
+                              as an issuer. On the hardened registry in this
+                              repository issuer authority is separate from
+                              committee membership; the earlier testnet registry
+                              has a single admin.
   invests/{id}/signer         Ed25519 key that signs user_mint messages. Copied
                               from the legacy `invest.sign_secret` column when it
                               still holds a value, because the contract already
