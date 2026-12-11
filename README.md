@@ -820,8 +820,8 @@ Mainnet is fail-closed on purpose: the Stellar Development Foundation publishes 
 | Suite | Command | Count |
 |---|---|---|
 | Contracts | `cd stellar_contracts && cargo test --workspace` | 296 tests, all passing: 72 `compliant-id`, 213 `lunarxy-token`, 11 `simple-token` |
-| Backend | `cd apitokenStellar && uv run pytest` | 624 tests: 620 passing and 4 skipped because they need MySQL, Docker or an external tool that the test host lacked |
-| Admin panel | `cd superWebAdminStellar && yarn lint --no-fix && yarn test` | 254 tests, all passing (governance console, investor-data rendering, CSV export, CMS sanitization, CSP policy, money, token amounts, contract explorer) |
+| Backend | `cd apitokenStellar && uv run pytest` | 625 tests: 621 passing and 4 skipped because they need MySQL, Docker or an external tool that the test host lacked |
+| Admin panel | `cd superWebAdminStellar && yarn lint --no-fix && yarn test` | 256 tests, all passing (governance console, investor-data rendering, CSV export, CMS sanitization, CSP policy, money, token amounts, contract explorer) |
 | Investor app | `cd superWebStellar && yarn lint --no-fix && yarn test` | 229 tests, all passing (wallet binding, purchase form and confirmation, money display, assets, locale override, CSP) |
 | Everything | `make verify` (`verify-contracts`, `verify-backend`, `verify-frontend`) | |
 | Docker host check | `make verify-log-encryption` (read-only operations gate, run on the Docker host, not part of `verify`) | |
