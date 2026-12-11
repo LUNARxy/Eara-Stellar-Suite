@@ -118,8 +118,8 @@ uv run python -m docker.seed_vault
 ```
 
 `seed_vault` is idempotent and copies `eara/platform/compliance-admin` from
-`STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` when set, because the live registry was constructed with
-that address and a generated one cannot pass `require_admin`. It prints the relayer address but
+`STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` when set, because the live registry already trusts that
+address as an issuer and a generated one would not be accepted. It prints the relayer address but
 **does not fund it**.
 
 ### 2.4 Contracts and toolchain

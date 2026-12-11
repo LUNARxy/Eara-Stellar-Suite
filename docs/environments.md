@@ -83,7 +83,7 @@ refuses to start until they are exported (a blank value is also refused):
 | `VAULT_DEV_TOKEN` | `vault`, every backend job | Historical name for the **API** token id in the local stack (`VAULT_API_TOKEN` on the Vault service, `VAULT_TOKEN` on the API). The local entrypoint issues it with the `eara-api` policy; it is not root. Local-only: a production deployment issues scoped tokens per workload and delivers them as files (see [`production-containers.md`](production-containers.md)). |
 | `ADMIN_USER` | `api-init` (`docker.seed_admin`) | Username of the one-time back-office bootstrap. |
 | `ADMIN_PASSWORD` | `api-init` (`docker.seed_admin`) | At least 12 characters, not a known weak value, not equal to the username. The bootstrap refuses to create a second administrator, so this is supplied once and can then be removed from the environment. |
-| `STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` | `vault-seed` only | Copies the existing Compliant-ID admin key into Vault (`eara/platform/compliance-admin`). Compose treats it as optional (`:-`), but without it compliance writes cannot be authorized against the live registry, so a working deployment must provide it. It is read by the seed job only, never by the API. |
+| `STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` | `vault-seed` only | Copies the platform's Compliant-ID issuer key into Vault (`eara/platform/compliance-admin`). Compose treats it as optional (`:-`), but without it compliance writes cannot be authorized against the live registry, so a working deployment must provide it. It is read by the seed job only, never by the API. |
 
 `STELLAR_DEPLOY_SECRET_KEY` is a **legacy name**: no current code path reads it. The deploy key lives
 in Vault (`eara/platform/deploy`) and is provisioned by `docker.seed_vault`. Do not reintroduce it as
@@ -140,6 +140,8 @@ variable because real environment variables beat dotenv in Vue CLI. Of these, on
 registry is global; per-investment contracts and the payment token are resolved at runtime from the
 backend response. Changing the two app `.env` files therefore requires a rebuild; changing the
 backend response does not.
+
+**Production builds.** The committed `.env` defaults `VUE_APP_BASEURL` to the local stack (`http://127.0.0.1:8123/`). A build for any other environment must export `VUE_APP_BASEURL` (the real API origin) before `yarn build`; otherwise the app is compiled against localhost and its content security policy allows only that origin.
 
 ---
 

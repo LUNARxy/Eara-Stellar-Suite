@@ -267,12 +267,12 @@ proven. Each item is therefore treated as compromised until rotation and verific
 - **Owner:** Contracts Lead.
 - **State:** `pending` — not executed.
 
-### K-12 — Compliant-ID compliance admin key
+### K-12 — Compliant-ID compliance issuer key
 
-- **Identifier:** the global registry administrator key at `eara/platform/compliance-admin`;
+- **Identifier:** the platform's trusted-issuer key at `eara/platform/compliance-admin`;
   `STELLAR_COMPLIANCE_ADMIN_SECRET_KEY` is the seed input.
 - **Where it lives:** Vault KV, written only by `docker.seed_vault` from the `vault-seed` service
-  environment; the public address is an administrator of the Compliant-ID contract.
+  environment; the public address is a trusted issuer of the Compliant-ID contract (on the earlier single-admin testnet registry it may also be the administrator).
 - **Why it is considered exposed:** it was passed as an environment variable and read by a job; it can
   suspend users and add trusted issuers globally, so a leak is a systemic compliance failure. The
   Compliant-ID contract was originally constructed with a single immutable administrator (audit H-17);

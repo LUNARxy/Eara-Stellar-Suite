@@ -491,7 +491,7 @@ This section describes how an issuer operates a tokenized asset with the suite: 
 | Role | Holds | What it can do | What it cannot do |
 |---|---|---|---|
 | **Contract administrators** (committee) | One key each, held by distinct people | Propose and approve governed changes on the token and the registry | Act alone once the threshold is above 1 |
-| **Compliance issuer** (the platform) | One key, in Vault | Write, suspend and revoke compliance certificates | Add itself as an issuer, change the committee, move tokens |
+| **Compliance issuer** (the platform) | One key, in Vault | Write, suspend and revoke compliance certificates | Add itself as an issuer, change the committee, move tokens (on the governed registry; the earlier testnet registry has one administrator who is also a trusted issuer, and this repository does not confirm which key holds that seat) |
 | **Order signer** (the platform) | One Ed25519 key per asset, in Vault | Sign purchase quotes that authorize a mint | Mint without a quote; change its own key |
 | **Treasury / relayer** | One account per asset, in Vault | Receive custodial mints and pay their fees | Be credited by an administrator mint (there is none) |
 | **Deployer** (the platform) | One key, in Vault | Pay the fees of uploading and creating a contract | Keep any authority over the contract it created |
@@ -913,7 +913,7 @@ This demonstrates the tokenization engine on a real network: deployment, the sal
 - Signer operations module: identity of governance signers, notifications and signing requests (including SEP-7) on top of the existing proposal flow.
 - Independent audit and mainnet.
 
-**Standards.** The token implements the SEP-41 interface (plus `total_supply`). Issuance, seizure, sweep and recovery burn emit their own events (`user_mint`, `seizure_executed`, `recovery_executed`) and not the standard `mint`, `transfer` or `burn` events, so an indexer that follows only the standard events will not see those balance changes. Wallet ownership is proven with SEP-53 message signing (or a raw Ed25519 signature). SEP-10 web authentication and SEP-7 signing URIs are not implemented: sessions are JWT with a rotating refresh cookie, and governance signing happens in the admin console. The `approve` event uses the SDK's default data layout (named fields) while SEP-41 describes a vector of amount and expiry; no test pins this, so an indexer that depends on approval events should check it first. Changing it means redeploying the contract, so it is left as is.
+**Standards.** The token implements the SEP-41 interface (plus `total_supply`). Issuance, seizure, sweep and recovery burn emit their own events (`user_mint`, `seizure_executed`, `recovery_executed`) and not the standard `mint`, `transfer` or `burn` events, so an indexer that follows only the standard events will not see those balance changes. Wallet ownership is proven with SEP-53 message signing (or a raw Ed25519 signature). SEP-10 web authentication and SEP-7 signing URIs are not implemented: sessions are JWT with a rotating refresh cookie, and governance signing happens in the admin console. The `approve` event uses the SDK's default data layout (named fields) while SEP-41 describes a vector of amount and expiry; no test pins this, so an indexer that depends on approval events should check it first. Changing it means a new WASM (a governed upgrade or a redeploy) and therefore a new hash, so it is left as is in this release.
 
 ---
 
@@ -923,7 +923,7 @@ Eara develops tokenization infrastructure designed for regulated issuers and ins
 
 - Website: [earaglobal.com](https://earaglobal.com/)
 - Email: team@earaglobal.com
-- LinkedIn: [Eara Tokenization](http://linkedin.com/company/earaglobal/)
+- LinkedIn: [Eara Tokenization](https://linkedin.com/company/earaglobal/)
 
 The modules are available for licensing individually.
 

@@ -263,9 +263,9 @@ services:
       # signer/relayer entries, so it gets the `eara-seed` policy. It cannot use
       # Transit or change policies (task 12.1).
       VAULT_TOKEN: ${VAULT_SEED_TOKEN:-eara-seed-dev-token}
-      # The compliance admin key is read here and nowhere else: the live
-      # Compliant-ID contract was built with that address, so it cannot be
-      # generated. Deliberately not part of *backend-env.
+      # The compliance issuer key is read here and nowhere else: the live
+      # Compliant-ID registry already trusts that address as an issuer, so it
+      # cannot be generated. Deliberately not part of *backend-env.
       STELLAR_COMPLIANCE_ADMIN_SECRET_KEY: ${STELLAR_COMPLIANCE_ADMIN_SECRET_KEY:-}
     command: ["python", "-m", "docker.seed_vault"]
     depends_on:
