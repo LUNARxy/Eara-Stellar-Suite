@@ -549,7 +549,7 @@ export default class PaymentView extends Vue {
    *
    * A Soroban `panic!` reaches the client as `Error(WasmVm, InvalidAction)` with
    * no message, so `contract-rejected` cannot name the exact guard: the sentence
-   * names the two causes that account for it in practice (an expired 5-minute
+   * names the two causes that account for it in practice (an expired 15-minute
    * authorization, or an operation that is no longer available) and says what to
    * do. The raw host error is offered as the parameter for the unknown case.
    */

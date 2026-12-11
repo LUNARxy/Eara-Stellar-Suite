@@ -102,7 +102,7 @@ outside the checkout (mode `600`) and pass it explicitly; do **not** create a `.
 repository root, which compose would read silently:
 
 ```bash
-export ENVF=/home/ivan/.config/eara/testnet.env
+export ENVF=$HOME/.config/eara/testnet.env
 docker compose --env-file "$ENVF" config --quiet     # validate the model first
 docker compose --env-file "$ENVF" up -d --build     # first run
 docker compose --env-file "$ENVF" up -d             # later runs
@@ -121,8 +121,8 @@ mysql (healthy) -> api-migrate -> api-init -> api-seed -> vault -> vault-seed ->
 - `api` repeats the revision check at import, so a failed migration stops the stack instead of
   serving queries against an old schema.
 
-Once it is up: API at `http://localhost:8123/docs`, admin at `http://localhost:8081/earastellaradmin/`,
-investor at `http://localhost:8082/earastellarapp/`, MySQL on `localhost:3307`. `/docs` is served but
+Once it is up: API at `http://127.0.0.1:8123/docs`, admin at `http://127.0.0.1:8081/earastellaradmin/`,
+investor at `http://127.0.0.1:8082/earastellarapp/`, MySQL on `127.0.0.1:3307`. `/docs` is served but
 intentionally empty: every router is registered with `include_in_schema=False`, so discover endpoints
 in the code or in the docs below.
 
@@ -159,20 +159,20 @@ fails its revision check.
 Reset the local stack once:
 
 ```bash
-docker compose down -v
-docker compose up --build
+docker compose --env-file "$ENVF" down -v
+docker compose --env-file "$ENVF" up --build
 ```
 
 `-v` deletes **all** named volumes of this stack: `mysql-data`, `vault-data`,
 `admin-node-modules` and `investor-node-modules`. In particular, `vault-data` holds the per-invest
-signer keys; if one of those public keys is already registered on-chain with `set_signer_key`, the
+signer keys; if one of those public keys is already registered on-chain as a contract's signer key, the
 regenerated key no longer matches it and signed mints on that contract stop verifying. On a local
 setup whose contracts are disposable that is acceptable. Otherwise drop only MySQL:
 
 ```bash
-docker compose down
+docker compose --env-file "$ENVF" down
 docker volume rm eara-stellar-suite_mysql-data
-docker compose up
+docker compose --env-file "$ENVF" up
 ```
 
 ## Changing a migration: rebuild the images
@@ -182,13 +182,13 @@ mount**; only the `api` service mounts `./apitokenStellar`. A revision file adde
 host is therefore invisible to `api-migrate` until its image is rebuilt:
 
 ```bash
-docker compose build api-migrate
-docker compose up -d
+docker compose --env-file "$ENVF" build api-migrate
+docker compose --env-file "$ENVF" up -d
 ```
 
 If you skip the rebuild, `api-migrate` re-applies the previous head while `api` (which does read the
 bind-mounted checkout) keeps exiting with `Database schema is not at the expected Alembic revision`.
-`docker compose up --build` rebuilds every service at once; the Rust wasm stage is cached, so the
+`docker compose --env-file "$ENVF" up --build` rebuilds every service at once; the Rust wasm stage is cached, so the
 cost is limited to the Python layers.
 
 ## Verify migrations and grants
@@ -199,21 +199,21 @@ uv run pytest
 
 # 2. The heads agree, and the migration job can run as written
 uv run alembic heads
-docker compose run --rm api-migrate
-docker compose exec mysql \
+docker compose --env-file "$ENVF" run --rm api-migrate
+docker compose --env-file "$ENVF" exec mysql \
   mysql -uroot -proot apitoken -e "SELECT version_num FROM alembic_version;"
 
 # 3. The application user cannot change the schema
-docker compose exec mysql mysql -ueara_app -peara-app-dev apitoken \
+docker compose --env-file "$ENVF" exec mysql mysql -ueara_app -peara-app-dev apitoken \
   -e "CREATE TABLE ddl_probe (id INT);"
 # -> ERROR 1142 (42000): CREATE command denied to user 'eara_app'@'localhost' for table 'ddl_probe'
 
 # 4. The migration user can
-docker compose exec mysql mysql -ueara_migrate -peara-migrate-dev apitoken \
+docker compose --env-file "$ENVF" exec mysql mysql -ueara_migrate -peara-migrate-dev apitoken \
   -e "CREATE TABLE ddl_probe (id INT); DROP TABLE ddl_probe;"
 
 # 5. The API is serving
-curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:8123/docs
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8123/docs
 ```
 
 The passwords in steps 3 and 4 are the defaults from `docker-compose.yml`; substitute

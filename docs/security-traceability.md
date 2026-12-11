@@ -8,12 +8,14 @@ suite, so it covers the governance expiry/supersede fixes, the custodial-deliver
 idempotency fixes, and every earlier closure in this appendix.
 
 Two product decisions were taken after that review and are recorded here without changing the
-51-decision counts: **F2 is decided as option B** — the token constructor keeps no registry argument,
-the first registry configuration stays an M-of-N proposal plus the 72 h timelock plus an explicit
-execute, the ABI does not change, and a fresh token is inert on purpose until the registry is
-configured; and **mainnet is deferred by product** — D-08 stays open and mitigated in code, **not
-resolved**, and no RPC provider or registry is chosen now. The testnet rehearsal (D-07) remains
-pending and blocked.
+51-decision counts. **F2 was decided as option B** (the constructor keeps no registry argument and a
+fresh token stays inert until an M-of-N proposal plus the 72 h timelock executes) and was **later
+superseded**: the current `lunarxy-token` constructor takes eight arguments, including the compliance
+registry, the mint signer key and the payment-token allowlist, so a fresh token is usable at
+construction (see the F2 row below and [`compliance-model.md`](compliance-model.md) §5.1 and §6).
+The second decision stands: **mainnet is deferred by product** — D-08 stays open and mitigated in
+code, **not resolved**, and no RPC provider or registry is chosen now. The testnet rehearsal (D-07)
+remains pending and blocked.
 
 This document is the final cross-check of the change. It takes the 51 decisions that were agreed
 before the change started, and for each one records the requirement it implements, the OpenSpec task
@@ -107,7 +109,7 @@ deployment host (see that entry for the evidence). Its host-side limits are reco
 than hidden. D-08 is mitigated
 in code (mainnet fails closed at startup) and stays open because mainnet is deferred by product: no
 mainnet registry and no reviewed RPC endpoint have been chosen. F2 is a recorded product decision
-(option B), not one of the D-xx entries, so it does not change this count. No decision is
+(superseded by the eight-argument constructor), not one of the D-xx entries, so it does not change this count. No decision is
 marked `blocked` because none of the 51 depends on the 15.3 rehearsal for its implementation: every
 one has contract, unit or integration evidence in the tree. The rehearsal is the system-level
 acceptance gate, and its absence is recorded as D-07.
@@ -604,16 +606,17 @@ above.
 |---|---|---|
 | M-1 | A delivery whose on-chain submission outcome is unknown stays `delivering` and needs manual reconciliation; it is deliberately not retried blindly | Open; documented in `docs/purchase-flow.md` §Delivery recovery |
 | M-4 | Rate limiting uses Redis with `maxmemory-policy noeviction`; if Redis is unavailable the limiter fails closed rather than degrading, and the cardinality of keys is accepted as an operational bound | Accepted for this release; the policy is documented in `docs/rate-limits.md` |
-| F2 | A fresh deployment has no compliance registry, so every transfer and mint fails closed until a full M-of-N proposal plus the 72 h timelock completes; the constructor deliberately does not accept a registry address | **Decided (option B): keep the timelock.** The constructor keeps no registry argument and the ABI does not change. The token is inert on purpose until the registry proposal executes; the launch sequence runs the registry proposal in parallel with the platform-issuer proposal (also 72 h), so the critical path stays at one 72 h window. See [`deployment-lifecycle.md`](deployment-lifecycle.md) §9 and [`compliance-model.md`](compliance-model.md) §6 |
+| F2 | Originally: a fresh deployment had no compliance registry, so every transfer and mint failed closed until a full M-of-N proposal plus the 72 h timelock completed, and the constructor deliberately did not accept a registry address | **Superseded.** The constructor now takes the registry, the signer key and the payment-token allowlist (eight arguments), validated before anything is written, so a fresh token is usable at construction. Later changes still go through the M-of-N proposals and the timelocks. Residual: the constructor stores the registry as given and does not probe it, while `propose_compliance_registry` does; the backend derives the address from configuration to narrow that. A token upgraded from a revision without the new constructor has no registry and fails closed until the proposal executes. See [`deployment-lifecycle.md`](deployment-lifecycle.md) §9 and [`compliance-model.md`](compliance-model.md) §5.1 and §6 |
 | F3 | An upgrade can execute while other proposal families are open; the contract does not force a clean slot, and the proposal structs document that open proposals must be cancelled before upgrading a live contract | Open; unenforced operational precondition |
 | F8 | The proposal digest binds the layout and values but not the network or contract address, so the same digest can be replayed against a different deployment | Not exploitable on-chain: an approval still needs the committee's signatures and the proposal must exist in that contract's storage |
 | F9 | `execute_compliance_registry` has no reentrancy guard, unlike `execute_recovery`; it calls the proposed registry (`is_compliant` probe) before writing, so a hostile registry could re-enter | Open; the change requires M-of-N approval, but the guard is missing |
 | L-2/L-4/L-5/L-6 | Remaining low-severity review notes (defensive depth and cleanup items) | Open; none changes behaviour or leaks data |
 
 D-07 (the 15.3 testnet rehearsal has not run) and D-08 (mainnet deferred by product, mitigated in
-code, pending the deployments) remain open as recorded above. F2 is decided (option B) and is no
-longer an open question, although the behaviour it describes — a fresh token is inert until the
-registry proposal executes — is unchanged. D-03 and D-06 are resolved (see above).
+code, pending the deployments) remain open as recorded above. F2 is closed: option B was
+superseded by the eight-argument constructor, so a fresh token is no longer inert; only a contract
+upgraded from a revision without that constructor still waits for the registry proposal to execute.
+D-03 and D-06 are resolved (see above).
 
 ## Coverage gaps that are not deviations
 

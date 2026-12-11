@@ -73,9 +73,9 @@ fields: `admins` (a JSON array of Strkey `G...` addresses), `threshold`, `name`,
 `Idempotency-Key` header is optional; when omitted the backend derives the key from the request.
 
 The token's constructor takes eight arguments, but only those four are request input. The other
-three are derived, never accepted from the caller: the Compliant-ID registry from configuration, the
-signer key from the invest's Vault signer, and the payment-token allowlist from the invest's
-configured payment token (§6).
+four are derived, never accepted from the caller: the network id (SHA-256 of the active network
+passphrase), the Compliant-ID registry from configuration, the signer key from the invest's Vault
+signer, and the payment-token allowlist from the invest's configured payment token (§6).
 
 Two groups of checks apply. The first group runs before the claim and changes nothing when it fails.
 The second group runs after the claim; any failure there leaves the row `failed` (never `deploying`).
