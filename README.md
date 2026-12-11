@@ -53,7 +53,7 @@ It is built as three independent products that can be adopted separately: **Eara
 |---|---|---|---|
 | **Eara CompliantID: Zero-Proof KYC Passport** (`compliant-id`) | On-chain registry of reusable investor compliance certificates. It stores the outcome of a verification, never personal data. | 1 | Delivered |
 | **Eara Secure Custodian: Multisign Governance** (inside both contracts, operated from the admin console) | No critical administrative action is taken by one person: M-of-N proposals bound to reviewed-content digests, with timelocks and expiry. | 1 | Delivered, enforced by the contracts themselves ([how](#eara-secure-custodian-multisign-governance)) |
-| **Eara Regulated Tokenization Engine** (`lunarxy-token`) | One SEP-41 token contract per asset. Every holder-facing movement is checked against CompliantID; issuance requires a signed quote; regulatory intervention needs the committee. | 2 | Delivered in this release |
+| **Eara Regulated Tokenization Engine** (token contract) | One SEP-41 token contract per asset. Every holder-facing movement is checked against CompliantID; issuance requires a signed quote; regulatory intervention needs the committee. | 2 | Delivered in this release |
 | **Platform layer** | Backend, admin panel and investor app that deploy contracts, run KYC, issue signed quotes and reconcile purchases against the chain. | 2 | Delivered in this release |
 | On-chain Registry & Notary | Cap table derived from the ledger and document notarization. | | Planned |
 | NAV Oracle | On-chain publication of valuations. | | Planned |
@@ -85,7 +85,7 @@ It is built as three independent products that can be adopted separately: **Eara
 │                     STELLAR NETWORK (Soroban)                    │
 │                                                                  │
 │   ┌────────────────────┐   is_compliant()   ┌──────────────────┐ │
-│   │  CompliantID       │◄───────────────────┤  LunarXY token   │ │
+│   │  CompliantID       │◄───────────────────┤  Asset token     │ │
 │   │  (one registry)    │                    │  (one per asset) │ │
 │   │  issuers, certs,   │                    │  balances, mint, │ │
 │   │  countries, pause  │                    │  freeze, recover │ │
@@ -195,7 +195,7 @@ The registry returns typed errors:
 
 ## Eara Regulated Tokenization Engine
 
-`lunarxy-token` is a SEP-41 token contract deployed once per asset. It is not a plain token: compliance, issuance and administration rules live in the contract.
+The token contract is a SEP-41 token deployed once per asset. It is not a plain token: compliance, issuance and administration rules live in the contract.
 
 Source: [`stellar_contracts/contracts/lunarxy-token/`](stellar_contracts/contracts/lunarxy-token/).
 
@@ -312,7 +312,7 @@ Approval is multi-party and counted on-chain: the committee members are independ
 | Contract | Committee | Approval flow |
 |---|---|---|
 | CompliantID | 3 to 5 administrators | `propose_*` → `approve_*` → `execute_*` |
-| LunarXY token | 3 to 10 administrators | `propose_*` → `approve_*` (→ `execute_*` where timelocked) |
+| Asset token | 3 to 10 administrators | `propose_*` → `approve_*` (→ `execute_*` where timelocked) |
 
 The recommended production profile is **5 administrators, threshold 3, five distinct people with one key each**.
 
@@ -671,7 +671,7 @@ Everything below runs from a module directory; there is no root build or workspa
 | Node 18 to 22 and yarn | a fresh `node_modules` for either frontend (the Vue CLI rejects Node 23 and later) | `node -v` |
 
 ```bash
-git clone https://github.com/LUNARxy/Eara-Stellar-Suite.git
+git clone <url of this repository>
 cd Eara-Stellar-Suite
 ```
 
@@ -679,7 +679,7 @@ cd Eara-Stellar-Suite
 
 ```bash
 cd stellar_contracts
-cargo test --workspace           # 296 tests: 72 compliant-id, 213 lunarxy-token, 11 simple-token
+cargo test --workspace           # 296 tests: 72 compliant-id, 213 token contract, 11 simple-token
 stellar contract build
 ```
 
@@ -783,7 +783,7 @@ cd stellar_contracts
 
 ./scripts/deploy.sh deploy --network testnet --source admin1 \
   --admins "$(stellar keys address admin1),$(stellar keys address admin2),$(stellar keys address admin3)" \
-  --threshold 2 --name "LUNARXY" --symbol "LUNARXY" \
+  --threshold 2 --name "Example Asset" --symbol "EXA" \
   --compliance-registry C... \
   --signer-key <64-hex-ed25519-public-key> \
   --payment-tokens C...
@@ -819,7 +819,7 @@ Mainnet is fail-closed on purpose: the Stellar Development Foundation publishes 
 
 | Suite | Command | Count |
 |---|---|---|
-| Contracts | `cd stellar_contracts && cargo test --workspace` | 296 tests, all passing: 72 `compliant-id`, 213 `lunarxy-token`, 11 `simple-token` |
+| Contracts | `cd stellar_contracts && cargo test --workspace` | 296 tests, all passing: 72 `compliant-id`, 213 token contract, 11 `simple-token` |
 | Backend | `cd apitokenStellar && uv run pytest` | 625 tests: 621 passing and 4 skipped because they need MySQL, Docker or an external tool that the test host lacked |
 | Admin panel | `cd superWebAdminStellar && yarn lint --no-fix && yarn test` | 256 tests, all passing (governance console, investor-data rendering, CSV export, CMS sanitization, CSP policy, money, token amounts, contract explorer) |
 | Investor app | `cd superWebStellar && yarn lint --no-fix && yarn test` | 229 tests, all passing (wallet binding, purchase form and confirmation, money display, assets, locale override, CSP) |
@@ -850,7 +850,7 @@ A recorded walkthrough of the flow below has been delivered to the Stellar Devel
 | Purchase transaction | [`e60dcf2cac8ace116c364c18b747206e145350c56852091330ca1dc890e64489`](https://stellar.expert/explorer/testnet/tx/e60dcf2cac8ace116c364c18b747206e145350c56852091330ca1dc890e64489): 500 tokens for 4,538.4406 XLM, ledger 6179811 |
 | Compliance registry | [`CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC`](https://stellar.expert/explorer/testnet/contract/CC44C6TFT3YCF2EUG54ZHIBGFOGZLH3OO4XEENTOSGIJEP76KQ6BYTAC) |
 
-**The deployed code is the code in this repository.** The WASM is reproducible: building `lunarxy-token` with the pinned toolchain gives exactly the hash above, which is the hash the network recorded for the contract in the demo. The contract sources are the ones the demo ran: this release changes no contract code.
+**The deployed code is the code in this repository.** The WASM is reproducible: building the token contract with the pinned toolchain gives exactly the hash above, which is the hash the network recorded for the contract in the demo. The contract sources are the ones the demo ran: this release changes no contract code.
 
 ```bash
 cd stellar_contracts
