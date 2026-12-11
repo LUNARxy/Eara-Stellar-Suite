@@ -1,5 +1,7 @@
 # Security test matrix
 
+> **About identifiers.** The labels used in this document (decision numbers, `D-`, `C-`, `H-` finding ids and task numbers) are the project's internal tracking references. They are kept because tests and other documents cite them as stable labels. The OpenSpec change files they mention are not part of this repository.
+
 Traceability for the `security-hardening` change: every scenario in `openspec/changes/security-hardening/specs/**/spec.md` and every one of the 51 decisions in `proposal.md` maps to a named automated test or an explicit manual check.
 
 ## How to read this file
