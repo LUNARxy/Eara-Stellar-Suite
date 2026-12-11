@@ -39,15 +39,6 @@ const session_endpoints = [access_token_refresh, logout_endpoint]
 const mutating_methods = ['post', 'put', 'patch', 'delete']
 const csrf_cookie_name = 'eara_csrf'
 
-// A wrong wallet signature is a content error, not an expired session. This
-// endpoint is the only one whose 401 must not refresh and replay: a replay
-// would answer 401 again and the interceptor would log the user out.
-const signature_endpoints = ['v1/private/wallet/binding']
-
-export function isSignatureEndpoint(url?: string): boolean {
-    return !!url && signature_endpoints.indexOf(url.replace(/^\/+/, '')) !== -1
-}
-
 // Private flags carried on the request config. `mergeConfig` copies unknown
 // keys, so they survive the replay in the response interceptor.
 type SessionConfig = AxiosRequestConfig & {
@@ -196,11 +187,9 @@ http.interceptors.response.use(
         if (status !== 401) {
             return Promise.reject(normalizeApiError(err))
         }
-        // A rejected signature is not a stale token: reject it as-is so the
-        // caller can show "invalid signature" instead of a logout.
-        if (isSignatureEndpoint(original.url)) {
-            return Promise.reject(normalizeApiError(err))
-        }
+        // The wallet-binding endpoint answers a rejected signature with 422
+        // (`invalid_signature`), never 401, so a 401 there is an expired access
+        // token like on any other private route: refresh once and replay.
         // A fresh access token was still refused: the session itself is over.
         if (original._sessionRetried) {
             redirectToLogin()
