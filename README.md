@@ -1,6 +1,6 @@
 # Eara Stellar Suite
 
-### Regulated RWA issuance infrastructure on Stellar / Soroban
+### RWA tokenization infrastructure built for regulated issuance, on Stellar / Soroban
 
 ![Built on Stellar](https://img.shields.io/badge/Built%20on-Stellar-7C3AED?style=flat-square)
 ![Soroban](https://img.shields.io/badge/Smart%20Contracts-Soroban-0F172A?style=flat-square)
@@ -101,7 +101,7 @@ It is built as three independent products that can be adopted separately: **Eara
 | Admin panel and investor app | Vue 3, TypeScript, `@stellar/stellar-sdk` 14, `@stellar/freighter-api` 6 |
 | Local stack | Docker Compose: MySQL, Vault, API, admin panel, investor app (Redis as an optional `rate-limit` profile) |
 
-**Trust boundaries.** The backend operates the platform; it does not hold authority over the contracts. Deployment, issuer rights and every governed change are controlled by the contracts' own administrator committees. The contract trusts the CompliantID registry, not the platform database: a KYC status stored in the database is only a cache and is re-checked against the chain. All signing keys (deployer, compliance issuer, order signer, treasury) live in Vault and are never accepted as request parameters.
+**Trust boundaries.** The backend operates the platform and holds two operational keys: the per-asset order-signing key, which authorizes issuance within the supply cap, and the platform's compliance-issuer key, which writes and revokes certificates. It holds no committee seat: administrators, thresholds, upgrades, trusted issuers, registry and signer changes, freezes, seizures and recovery are controlled by the contracts' own administrator committees (check them with `get_admins` and `get_threshold` on each deployed contract), and the order-signing key can only be replaced by a governed rotation. The contract trusts the CompliantID registry, not the platform database: a KYC status stored in the database is only a cache and is re-checked against the chain. All signing keys (deployer, compliance issuer, order signer, treasury) live in Vault and are never accepted as request parameters.
 
 The network is selected explicitly (`testnet`, `futurenet`, and `mainnet` as a fail-closed profile that is not ready); see [`docs/stellar-network.md`](docs/stellar-network.md).
 
@@ -155,7 +155,7 @@ Anything else is `false`. `check_compliance_with_country` adds the restricted-co
 
 ### Epochs: instant, constant-cost invalidation
 
-Each subject has an epoch counter. Revoking a subject, and re-admitting one after a revocation, advances it, so every certificate written under an older epoch stops counting on the next read, without scanning records. Suspending does not advance the epoch: it sets the status to `Suspended`, which the read already denies. Removing a trusted issuer invalidates everything that issuer wrote, because condition 6 below stops holding. Read the counter with `get_subject_epoch`.
+Each subject has an epoch counter. Revoking a subject, and re-admitting one after a revocation, advances it, so every certificate written under an older epoch stops counting on the next read, without scanning records. Suspending does not advance the epoch: it sets the status to `Suspended`, which the read already denies. Removing a trusted issuer invalidates everything that issuer wrote, because condition 6 above stops holding. Read the counter with `get_subject_epoch`.
 
 ### Entry points
 
@@ -207,7 +207,7 @@ Source: [`stellar_contracts/contracts/lunarxy-token/`](stellar_contracts/contrac
 | Nobody can mint at will | There is no administrator mint. New supply is created only from a quote signed by the platform's order-signing key, so that key is the issuance authority and its rotation is governed by the committee. |
 | Payment is checked on-chain | `user_mint_with_token` pulls the payment from the investor's allowance on an allow-listed token, pays the treasury named in the signed quote, and requires the treasury balance to rise by exactly the quoted total. The treasury cannot be the token contract itself. |
 | Supply is capped | A fixed global ceiling (`MAX_SUPPLY`, 10^12 units, the same for every asset) is enforced on every issuance. The supply, price, minimum and dates of each sale phase are enforced by the platform. The token has 0 decimals: one unit is one token. |
-| Replays are impossible | Each caller has a nonce that advances before the external payment call; a quote also carries an expiry. |
+| Replays are rejected | Each caller has a nonce that advances before the external payment call; a quote also carries an expiry. |
 | Accounts can be frozen and the contract paused | Freezing, unfreezing, seizure and unpausing need M-of-N approval; pausing is available to any single administrator. |
 | Recovery and seizure are governed | Seizure applies only to frozen accounts. Recovery (burn or sweep) is timelocked. All need M-of-N approval. |
 
@@ -248,7 +248,7 @@ A denied account consumes no nonce, moves no balance, burns nothing and mints no
 
 | Group | Functions |
 |---|---|
-| SEP-41 | `balance`, `total_supply`, `decimals`, `name`, `symbol`, `allowance`, `approve`, `transfer`, `transfer_from`, `burn`, `burn_from` |
+| SEP-41 (plus `total_supply`) | `balance`, `total_supply`, `decimals`, `name`, `symbol`, `allowance`, `approve`, `transfer`, `transfer_from`, `burn`, `burn_from` |
 | Issuance | `user_mint`, `user_mint_with_token`, `get_nonce`, `get_signer_key`, `get_payment_tokens` |
 | Compliance | `get_compliance_registry`, `get_min_compliance_level`, `propose_compliance_registry`, `approve_compliance_registry`, `execute_compliance_registry`, `cancel_compliance_registry` |
 | Signing key | `propose_signer_rotation`, `approve_signer_rotation`, `execute_signer_rotation`, `cancel_signer_rotation` |
@@ -263,7 +263,7 @@ A denied account consumes no nonce, moves no balance, burns nothing and mints no
 
 ### Events
 
-Every state change emits an event, which gives an on-chain audit trail: `transfer`, `burn`, `approve`, `user_mint`, `user_mint_with_token`, `paused`, `unpaused`, `account_frozen`, `account_unfrozen`, `seizure_executed`, `recovery_executed`, `upgrade_executed`, `compliance_registry_changed`, `signer_key_rotated`, `admin_added`, `admin_removed`, `threshold_changed`, `payment_token_allowed`, `payment_token_removed`, and for every proposal family a `*_proposed` or `*_created`, `*_approved` and `*_cancelled` event (plus `*_superseded` on the registry and recovery families, when a new proposal replaces an expired one).
+Governance steps and balance changes emit events, which gives an on-chain audit trail (replacing an expired upgrade or signer-rotation proposal emits only the new `*_proposed` event): `transfer`, `burn`, `approve`, `user_mint`, `user_mint_with_token`, `paused`, `unpaused`, `account_frozen`, `account_unfrozen`, `seizure_executed`, `recovery_executed`, `upgrade_executed`, `compliance_registry_changed`, `signer_key_rotated`, `admin_added`, `admin_removed`, `threshold_changed`, `payment_token_allowed`, `payment_token_removed`, and for every proposal family a `*_proposed` or `*_created`, `*_approved` and `*_cancelled` event (plus `*_superseded` on the registry and recovery families, when a new proposal replaces an expired one).
 
 ### Deployment model
 
@@ -290,17 +290,17 @@ The WASM hash of what is deployed is recorded by the backend and checked after d
 
 ## Eara Secure Custodian: Multisign Governance
 
-A governance framework that ensures no single person can execute a critical administrative action alone. In regulated asset management the admin key is one of the highest-risk single points of failure, and investors, regulators and auditors need evidence that sensitive changes (freezing, rule updates, key rotation, upgrades) go through a robust and verifiable process.
+A governance framework designed so that no single person can execute a critical administrative action alone, as long as the committee runs with a threshold above 1 (the recommended profile; a committee at threshold 1 is one person's signature). In regulated asset management the admin key is one of the highest-risk single points of failure, and investors, regulators and auditors need evidence that sensitive changes (freezing, rule updates, key rotation, upgrades) go through a robust and verifiable process.
 
 **How it is built.** Governance is implemented **inside the contracts**. Each contract has an administrator committee with an M-of-N threshold; critical changes go through a proposal: an administrator proposes, others approve with the digest of the content they reviewed, and the change applies at the threshold or, where it carries a timelock, after an explicit execution.
 
-**Governed operations.** Changing the trusted issuers of the registry, the committee itself and its threshold, upgrading either contract, freezing and unfreezing an account, seizure and recovery, rotating the order-signing key, changing the registry a token consults, adding or removing an accepted payment token, and unpausing. The table in [Which operations need what](#which-operations-need-what) gives the threshold, the delay and how each one executes.
+**Governed operations.** Changing the trusted issuers of the registry, the committee itself (and, on the token, its threshold), upgrading either contract, freezing and unfreezing an account, seizure and recovery, rotating the order-signing key, changing the registry a token consults, adding or removing an accepted payment token, and unpausing. The table in [Which operations need what](#which-operations-need-what) gives the threshold, the delay and how each one executes.
 
 **What the product promises and how it is met.**
 
 | Promise | How it is met | Where to check it |
 |---|---|---|
-| No single person executes a critical action | Every governed change needs the committee threshold. A threshold above 1 is the recommended profile (5 administrators, threshold 3) | `get_admins`, `get_threshold` on each contract; `test_single_admin_cannot_change_registry`, `test_signer_rotation_single_admin_refused` |
+| No single person executes a critical action | Every governed change needs the committee threshold. A threshold above 1 is the recommended profile (5 administrators, threshold 3) | `get_admins`, `get_threshold` on each contract; `test_single_admin_cannot_change_registry` (CompliantID administrator changes), `test_signer_rotation_single_admin_refused` (token) |
 | Each approver signs what they actually reviewed | An approval carries the digest of the proposal; the contract recomputes it and refuses a mismatch | `test_proposal_hash_mismatch_rejected`, `test_golden_proposal_digests` |
 | High-impact changes can be seen and stopped before they land | 72 h timelock on issuers, upgrades, signer rotation, recovery and registry changes; proposals expire on their own | `get_governance_timelock`; `test_issuer_change_timelocked`, `test_upgrade_is_timelocked_and_hash_bound` |
 | A verifiable record of who decided what | Every proposal, approval, execution and cancellation emits an event; the committee configuration is readable on-chain | [Events](#events); deployment transaction hash and contract id in the [Demo](#demo) |
@@ -319,7 +319,7 @@ The recommended production profile is **5 administrators, threshold 3, five dist
 ### Four properties of every proposal
 
 1. **Approvals are bound to content.** An approval carries the digest of the proposal the signer reviewed. The contract recomputes the digest from stored state and refuses a mismatch (`ProposalHashMismatch` on the registry), so an approval can never land on a proposal that changed after it was displayed.
-2. **Timelocked proposals expire.** Every CompliantID proposal, and the token proposals that carry a timelock (upgrade, signer rotation, recovery, compliance registry), are valid for 7 days from creation; after that they authorize nothing. Because the 7 days run from creation, not from the end of the timelock, the window in which a 72 h proposal can be executed is about 4 days. Token proposals that execute as soon as the threshold is met (administrators, threshold, unpause, freeze, seizure, payment tokens) do not expire: they stay open until executed or cancelled by their proposer.
+2. **Timelocked proposals expire.** Every CompliantID proposal, and the token proposals that carry a timelock (upgrade, signer rotation, recovery, compliance registry), are valid for 7 days from creation; after that they authorize nothing (an expired CompliantID proposal outside the issuer family still occupies its slot until it is cancelled). Because the 7 days run from creation, not from the end of the timelock, the window in which a 72 h proposal can be executed is about 4 days. Token proposals that execute as soon as the threshold is met (administrators, threshold, unpause, freeze, seizure, payment tokens) do not expire: they stay open until executed or cancelled by their proposer.
 3. **A changed committee invalidates open proposals.** Each proposal records the committee epoch and threshold it was created under; if either changes, it goes stale (`GovernanceChanged`).
 4. **Every step emits an event.** Who proposed, who approved and when is on-chain.
 
@@ -374,16 +374,16 @@ How to run each operation is described in [Operating a regulated issuance](#oper
 
 ## Regulatory intervention
 
-A regulated issuer has to be able to act on a position when an authority, a court or its own compliance function requires it. The token implements three intervention mechanisms for that purpose: **freeze**, **seizure** and **recovery**. They are designed for regulated entities and can be tailored to the entity's own rules (see [Tailoring](#tailoring-to-an-entity)). Each one is a committee proposal bound to a digest, recorded in events, and none of them can be exercised by a single administrator. This describes what the software does; it is not legal advice and it does not by itself make an offering compliant with any regime.
+A regulated issuer has to be able to act on a position when an authority, a court or its own compliance function requires it. The token implements three intervention mechanisms for that purpose: **freeze**, **seizure** and **recovery**. They are designed for regulated entities and can be tailored to the entity's own rules (see [Tailoring](#tailoring-to-an-entity)). Each one is a committee proposal bound to a digest, recorded in events, and none of them can be exercised by a single administrator at the recommended threshold above 1. This describes what the software does; it is not legal advice and it does not by itself make an offering compliant with any regime.
 
 | | Freeze / unfreeze | Seizure | Recovery burn | Recovery sweep |
 |---|---|---|---|---|
-| **Purpose** | Stop an account from moving or receiving tokens without touching its balance | Move tokens from a frozen account to a destination the committee chooses | Destroy tokens of a holder, for example to correct an erroneous issuance or replace a position after a key loss | Return to circulation tokens that were sent by mistake to the token contract's own address |
+| **Purpose** | Stop an account from moving or receiving tokens without touching its balance | Move tokens from a frozen account to a destination the committee chooses | Destroy tokens of a holder, for example to correct an erroneous issuance or replace a position after a key loss | Move to a chosen address any balance held by the token contract's own address (the contract can hold a balance only if it was certified in the registry or named as a seizure destination) |
 | **Preconditions** | Target is not an administrator and is not already frozen (to unfreeze: it is frozen) | Target is frozen; amount is positive and not above its balance; destination is not the target | Amount is positive and not above the target's balance | Amount is positive and not above what the contract holds; destination is not the contract |
 | **Approval** | Committee threshold | Committee threshold | Committee threshold | Committee threshold |
 | **Delay** | None: applies on the last approval | None: applies on the last approval | 72 h timelock, then an explicit `execute_recovery`; valid 7 days from creation | Same as recovery burn |
 | **Re-checked at execution** | Yes | Yes (still frozen, balance still sufficient) | Yes (committee unchanged, digest, balance, window) | Yes |
-| **Effect** | The target cannot transfer, receive a transfer, burn or approve | Balance moves to the destination; supply unchanged | Balance and total supply decrease | Contract residue moves to the destination |
+| **Effect** | The target cannot transfer, receive a transfer, burn, approve or be minted to; it can still be credited as a seizure or sweep destination | Balance moves to the destination; supply unchanged | Balance and total supply decrease | Contract residue moves to the destination |
 | **Registry check** | Not consulted | Not consulted | Not consulted | Not consulted |
 | **Events** | `account_frozen`, `account_unfrozen` | `seizure_executed` | `recovery_executed` (`burn`) | `recovery_executed` (`sweep`) |
 | **Tests** | `test_propose_freeze_and_approve`, `test_cannot_freeze_admin`, `test_frozen_account_cannot_transfer`, `test_frozen_account_cannot_receive_transfer`, `test_frozen_transfer_after_unfreeze_works` | `test_seizure_requires_frozen_target`, `test_seizure_destination_cannot_be_target`, `test_seizure_exceeds_balance`, `test_propose_seizure_and_approve`, `test_seizure_full_balance` | `test_recovery_requires_the_whole_threshold`, `test_recovery_before_the_timelock_is_refused`, `test_recovery_approval_rejected_after_expiry`, `test_recovery_executes_exactly_once`, `test_recovery_burn_is_exempt_from_compliance`, `test_recovery_burn_while_paused` | `test_sweep_destination_cannot_be_the_contract`, `test_sweep_residue_executes_with_threshold_and_event` |
@@ -440,7 +440,7 @@ created --signed quote--> submitted --verified, on-chain SUCCESS--> confirmed
 
 A quote is single use and expires (900 s by default, 3,600 s at most; the window covers the two wallet prompts a crypto purchase needs). It is consumed in the same transaction that signs it, so a replayed quote id cannot authorize a second mint.
 
-**Fiat custodial** (`user_mint`). The investor creates an order and uploads proof of the transfer; an administrator reviews it and approves; the platform mints to the project's treasury and records the investor's custodial position. **Delivery** is a separate step: an administrator delivers the position and the platform signs a token `transfer` from the treasury to the wallet the investor has bound at that moment, after re-checking the binding and the on-chain compliance of the recipient. Delivery is idempotent per `Idempotency-Key`, records its transaction hash with a per-network uniqueness constraint and only then moves the balance from available to delivered. A delivery whose on-chain outcome is unknown stays in `delivering` for manual reconciliation instead of being retried blindly (residual M-1 in [`docs/security-traceability.md`](docs/security-traceability.md)).
+**Fiat custodial** (`user_mint`). The investor creates an order and uploads proof of the transfer; an administrator reviews it and approves; the platform mints to the project's treasury and records the investor's custodial position. **Delivery** is a separate step: an administrator delivers the position and the platform signs a token `transfer` from the treasury to the wallet the investor has bound at that moment, after re-checking the binding and the on-chain compliance of the recipient. Delivery is idempotent per `Idempotency-Key`, records its transaction hash with a per-network uniqueness constraint and only then moves the balance from available to delivered. A delivery whose on-chain outcome is unknown stays in `delivering` for manual reconciliation instead of being retried blindly (a known residual risk, recorded in [`docs/security-traceability.md`](docs/security-traceability.md)).
 
 ```
 pending_payment --proof + admin approval--> approved --signed mint--> confirmed --admin delivery--> delivered
@@ -471,7 +471,7 @@ Roles are exact: administrators cannot call investor-only routes. Administrative
 | Refresh | `eara_refresh` HttpOnly cookie, rotated server-side; reuse revokes the whole family | same |
 | CSRF | `eara_csrf` cookie plus `X-CSRF-Token` on refresh and logout | same |
 | CORS | `CORS_ALLOWED_ORIGINS`: exact list, no wildcard; empty outside development means no cross-origin | [`apitokenStellar/README.md`](apitokenStellar/README.md) |
-| Signing keys | Vault only: platform deploy and compliance keys, and per project signer and treasury. A missing secret is `409`, an unreachable Vault is `503` | [`docs/environments.md`](docs/environments.md) |
+| Signing keys | Vault only: platform deploy and compliance keys, and per project signer and treasury. On the purchase path a missing secret is `409` and an unreachable Vault `503`; on the deploy path both answer `503` | [`docs/environments.md`](docs/environments.md) |
 | Schema | Alembic owns it; the API refuses a stale revision | [Migrations](#migrations) |
 | Throttling | Per account and per IP, `429` with `Retry-After`; Redis in production, fail closed | [`docs/rate-limits.md`](docs/rate-limits.md) |
 | KYC documents | Envelope-encrypted with a Vault Transit key, short-lived signed URLs, audited reads | [`docs/kyc-protection.md`](docs/kyc-protection.md) |
@@ -562,9 +562,9 @@ A fresh token is therefore usable as soon as its treasury is funded. The fail-cl
 | An investor must be re-admitted | Write a new certificate. |
 | An account must be stopped | Freeze it (`propose_freeze`, approve to threshold). |
 | Frozen funds must be moved by order of an authority | Seize from the frozen account to a named destination (`propose_seizure`). |
-| A wallet's balance must be destroyed, or tokens were sent to the contract by mistake | Recovery burn destroys a wallet's balance; recovery sweep rescues tokens held by the contract's own address (`propose_recovery_burn`, `propose_sweep`), timelocked 72 h. Neither is blocked by the registry. Giving the holder their position back requires a new signed issuance. |
+| A wallet's balance must be destroyed, or a balance sits at the contract's own address | Recovery burn destroys a wallet's balance; recovery sweep moves out a balance that ended up at the contract's own address (`propose_recovery_burn`, `propose_sweep`), timelocked 72 h. Neither is blocked by the registry. Giving the holder their position back requires a new signed issuance. |
 | Emergency | Any administrator pauses the token. Resuming needs the threshold. |
-| An administrator key is lost or compromised | Rotate or replace it through the committee. Proposals open at that moment become stale, but they still occupy their slot until their proposer cancels them, so cancel open proposals first (see known limit 8). |
+| An administrator key is lost or compromised | Rotate or replace it through the committee. Proposals open at that moment become stale, and a removed proposer can no longer cancel them, so cancel open proposals first (see known limit 8). |
 | The order-signing key is compromised | Rotate it with the timelocked proposal; pause the token meanwhile. |
 | A trusted issuer is compromised | Remove it by governed issuer change; its certificates stop counting. |
 | A purchase needs to be re-checked | Run the reconciliation described in [`docs/purchase-flow.md`](docs/purchase-flow.md). |
@@ -606,11 +606,11 @@ This table maps each control to the mechanism and the test that pins it. It desc
 | Compliance is fail-closed | Missing, paused or unreachable registry denies | `test_registry_not_configured_denies_movement`, `test_registry_unreachable_denies_movement`, `test_registry_pause_blocks_token_movement` |
 | Revocation is immediate | Per-subject epoch | `test_epoch_advance_invalidates_certificates` |
 | A compromised issuer can be removed | Governed issuer change; removed issuer's certificates stop counting | `test_removed_issuer_certificate_ignored` |
-| No single person can change the registry's issuers or committee (threshold above 1) | M-of-N with timelock | `test_single_admin_cannot_change_registry`, `test_issuer_change_timelocked` |
+| No single person can change the registry's issuers or committee (threshold above 1) | M-of-N with timelock | `test_issuer_change_timelocked` (issuers), `test_single_admin_cannot_change_registry` (committee), CompliantID |
 | No administrator can inflate supply | No admin mint; signed quotes only | `test_admin_mint_unavailable`, `test_supply_cap_enforced_on_signed_mint` |
 | Order-signing key changes are governed | Timelocked rotation | `test_signer_rotation_single_admin_refused` |
 | Approvals match what was reviewed | Digest binding | `test_registry_change_approval_binds_to_the_digest`, `test_proposal_hash_mismatch_rejected` |
-| Contract upgrades are reviewed | Timelock and WASM-hash binding | `test_upgrade_is_timelocked_and_hash_bound` |
+| Contract upgrades are reviewed | Timelock and WASM-hash binding | `test_upgrade_is_timelocked_and_hash_bound` (CompliantID; the token's upgrade is built the same way and has its own tests) |
 | Digests agree between contract and console | Shared golden vectors | `test_golden_proposal_digests`, `governanceGuard.test.ts` |
 
 ### Known limits
@@ -624,7 +624,7 @@ Stated so nobody reads more into the controls than is there ([`docs/compliance-m
 5. The registry-address probe checks that the address answers `is_compliant`, not that it is the registry intended; the digest and the committee review are the controls against a wrong-but-live address.
 6. The token does not consult the restricted-country list; it only asks the registry whether the wallet is compliant. The country restriction is applied by the platform when it authorizes a purchase.
 7. In the fiat flow the contract validates the custody account, not the investor; the investor's certificate is checked by the platform before it signs.
-8. A proposal opened by an administrator who is later removed can only be cancelled by that proposer, so it keeps its family's slot occupied. Cancel open proposals before rotating the committee. (Read from the code; not yet covered by a test.)
+8. Cancelling a proposal needs a current administrator who is also its proposer. If its proposer is removed, nobody can cancel it, and in the families that do not replace an expired proposal the slot stays occupied until that address is added back: on the token, administrators, threshold, unpause, freeze, seizure and payment tokens (a stuck unpause proposal leaves a paused token paused); on CompliantID, administrators, rotation, pause and upgrade. Cancel open proposals before removing an administrator or rotating the committee. (Read from the code; not yet covered by a test.)
 9. The 7-day validity of a timelocked proposal runs from its creation, which leaves about 4 days to execute after the 72 h timelock.
 10. Mainnet is fail-closed and not ready ([`docs/stellar-network.md`](docs/stellar-network.md)).
 
@@ -652,13 +652,13 @@ Stated so nobody reads more into the controls than is there ([`docs/compliance-m
 └── docs/                         Specifications and operations (see index below)
 ```
 
-The two frontends are forks of the same codebase (about 90% identical `src/`), so a change that applies to both has to be made twice.
+The two frontends started from the same codebase and have diverged: about 60% of the files they have in common are identical, so a change that applies to both has to be checked in both.
 
 ---
 
 ## Quick start
 
-Everything below runs from a module directory; there is no root build or workspace. `make verify` at the root is the only command that spans all modules.
+Everything below runs from a module directory; there is no root build or workspace. `make verify` at the root runs the checks of all modules.
 
 ### Prerequisites
 
@@ -691,7 +691,7 @@ The stack runs MySQL, Vault, the API and both frontends. It is a development con
 
 ```bash
 export ENVF="$HOME/.config/eara/testnet.env"
-stat -c '%a %U:%G %n' "$ENVF"          # expect 600
+stat -c '%a %U:%G %n' "$ENVF"          # expect 600 (macOS: stat -f '%Lp %Su:%Sg %N' "$ENVF")
 ```
 
 | Variable | Used for |
@@ -841,8 +841,6 @@ A recorded walkthrough of the flow below has been delivered to the Stellar Devel
 3. As an investor, connect Freighter and buy tokens. The purchase is paid in XLM and the contract credits the investor's balance.
 4. Inspect the contract and the transaction on a testnet explorer.
 
-<!-- TODO: 5-6 capturas del vídeo en docs/assets/, recortadas al navegador y sin la barra del sistema (formulario del proyecto, fase de venta, deploy, contrato en el explorador, compra con su hash, portfolio). Pendiente de capturar. -->
-
 **Evidence on testnet.** Everything below is public and can be checked without the video.
 
 | What | Value |
@@ -907,13 +905,13 @@ This demonstrates the tokenization engine on a real network: deployment, the sal
 - Signer operations module: identity of governance signers, notifications and signing requests (including SEP-7) on top of the existing proposal flow.
 - Independent audit and mainnet.
 
-**Standards.** The token follows SEP-41. Wallet ownership is proven with SEP-53 message signing (or a raw Ed25519 signature). SEP-10 web authentication and SEP-7 signing URIs are not implemented: sessions are JWT with a rotating refresh cookie, and governance signing happens in the admin console.
+**Standards.** The token implements the SEP-41 interface (plus `total_supply`). Issuance, seizure, sweep and recovery burn emit their own events (`user_mint`, `seizure_executed`, `recovery_executed`) and not the standard `mint`, `transfer` or `burn` events, so an indexer that follows only the standard events will not see those balance changes. Wallet ownership is proven with SEP-53 message signing (or a raw Ed25519 signature). SEP-10 web authentication and SEP-7 signing URIs are not implemented: sessions are JWT with a rotating refresh cookie, and governance signing happens in the admin console.
 
 ---
 
 ## Contact
 
-Eara develops regulated tokenization infrastructure for institutional use.
+Eara develops tokenization infrastructure designed for regulated issuers and institutional use.
 
 - Website: [earaglobal.com](https://earaglobal.com/)
 - Email: team@earaglobal.com
