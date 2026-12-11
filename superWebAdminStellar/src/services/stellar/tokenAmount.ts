@@ -11,13 +11,25 @@ export function displayToRaw(displayAmount: number, decimals: number): bigint {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
     throw new Error('Token decimals must be an integer between 0 and 18')
   }
-  if (!Number.isFinite(displayAmount)) {
+  if (typeof displayAmount !== 'number' || !Number.isFinite(displayAmount)) {
     throw new Error('The amount must be a finite number')
   }
-  const scaled = displayAmount * Math.pow(10, decimals)
-  const rounded = Math.round(scaled)
-  if (Math.abs(scaled - rounded) > 1e-9) {
+  if (displayAmount <= 0) {
+    throw new Error('The amount must be greater than zero')
+  }
+  // Work on the decimal text, not on a floating-point product, so a large or
+  // fractional amount is converted exactly or refused, never rounded.
+  const text = displayAmount.toString()
+  if (/e/i.test(text)) {
+    throw new Error('The amount cannot be written exactly; enter fewer digits')
+  }
+  const [whole, fraction = ''] = text.split('.')
+  if (fraction.length > decimals) {
     throw new Error(`The amount has more decimals than the token supports (${decimals})`)
   }
-  return BigInt(rounded)
+  const raw = BigInt(whole + fraction.padEnd(decimals, '0'))
+  if (raw <= 0n) {
+    throw new Error('The amount must be greater than zero')
+  }
+  return raw
 }

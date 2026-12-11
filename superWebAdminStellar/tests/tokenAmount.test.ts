@@ -31,6 +31,20 @@ describe('displayToRaw', () => {
     assert.throws(() => displayToRaw(Number.NaN, 0))
     assert.throws(() => displayToRaw(1, -1))
     assert.throws(() => displayToRaw(1, 0.5))
+    assert.throws(() => displayToRaw(1, 19))
+  })
+
+  it('refuses zero, negative, tiny and unrepresentable amounts', () => {
+    assert.throws(() => displayToRaw(0, 0), /greater than zero/)
+    assert.throws(() => displayToRaw(-5, 0), /greater than zero/)
+    assert.throws(() => displayToRaw(1e-10, 0))
+    assert.throws(() => displayToRaw(100.0000000005, 0), /more decimals/)
+    assert.throws(() => displayToRaw(1e21, 0))
+  })
+
+  it('converts exactly where a float product would not', () => {
+    assert.equal(displayToRaw(123456789.1234567, 7), 1234567891234567n)
+    assert.equal(displayToRaw(0.1, 1), 1n)
   })
 })
 

@@ -37,7 +37,7 @@ def test_dockerfiles_copy_the_wasm_to_both_lookup_paths(dockerfile):
     text = (REPO_ROOT / dockerfile).read_text(encoding="utf-8")
 
     assert "./contracts/lunarxy_token.wasm" in text
-    assert str(stellar_deploy._WASM_IMAGE_PATH) in text
+    assert stellar_deploy._WASM_IMAGE_PATH.as_posix() in text
 
 
 def test_the_copy_outside_app_is_found_when_a_bind_mount_hides_app(tmp_path, monkeypatch):
@@ -51,6 +51,21 @@ def test_the_copy_outside_app_is_found_when_a_bind_mount_hides_app(tmp_path, mon
     monkeypatch.setattr(stellar_deploy, "_WASM_WORKSPACE_PATH", tmp_path / "missing" / "c.wasm")
 
     assert stellar_deploy.load_lunarxy_wasm() == b"image-wasm"
+
+
+def test_a_fresh_local_build_mounted_in_development_wins_over_the_image_copy(tmp_path, monkeypatch):
+    image_copy = tmp_path / "opt" / "lunarxy_token.wasm"
+    mounted = tmp_path / "mount" / "lunarxy_token.wasm"
+    for f, data in ((image_copy, b"image-wasm"), (mounted, b"fresh-build")):
+        f.parent.mkdir()
+        f.write_bytes(data)
+    monkeypatch.delenv("LUNARXY_WASM_PATH", raising=False)
+    monkeypatch.setattr(stellar_deploy, "_WASM_ENV_PATH", tmp_path / "missing" / "a.wasm")
+    monkeypatch.setattr(stellar_deploy, "_WASM_IMAGE_PATH", image_copy)
+    monkeypatch.setattr(stellar_deploy, "_WASM_MOUNT_PATH", mounted)
+    monkeypatch.setattr(stellar_deploy, "_WASM_WORKSPACE_PATH", tmp_path / "missing" / "c.wasm")
+
+    assert stellar_deploy.load_lunarxy_wasm() == b"fresh-build"
 
 
 def test_the_explicit_override_wins(tmp_path, monkeypatch):

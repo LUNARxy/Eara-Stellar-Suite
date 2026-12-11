@@ -52,8 +52,9 @@ _WASM_WORKSPACE_PATH = (
     / "lunarxy_token.wasm"
 )
 # En desarrollo el código se monta sobre /app y tapa /app/contracts; por eso la
-# imagen lleva también la copia de /opt/eara, y el target del workspace puede
-# montarse aparte como alternativa (ver docker-compose.yml).
+# imagen lleva también la copia de /opt/eara. El target del workspace se monta
+# aparte (ver docker-compose.yml) y, si existe, gana a la copia de la imagen:
+# un build local reciente es lo que se despliega.
 _WASM_MOUNT_PATH = Path("/contracts-wasm/lunarxy_token.wasm")
 
 
@@ -70,7 +71,7 @@ def load_lunarxy_wasm() -> bytes:
     if override:
         candidates.append(Path(override))
     candidates.extend(
-        [_WASM_ENV_PATH, _WASM_IMAGE_PATH, _WASM_MOUNT_PATH, _WASM_WORKSPACE_PATH]
+        [_WASM_ENV_PATH, _WASM_MOUNT_PATH, _WASM_IMAGE_PATH, _WASM_WORKSPACE_PATH]
     )
 
     for candidate in candidates:

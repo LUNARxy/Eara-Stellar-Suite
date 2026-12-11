@@ -302,8 +302,9 @@ services:
       # changing either side.
       - ./apitokenStellar:/app
       # The bind mount above hides /app/contracts; the image also keeps a copy at
-      # /opt/eara, which stellar_deploy.py checks first. This mount is only a
-      # fallback that exposes a locally built wasm when it exists.
+      # /opt/eara, which stellar_deploy.py uses when nothing else is found. This
+      # mount exposes a locally built wasm when it exists and then takes
+      # precedence, so a fresh `stellar contract build` is what gets deployed.
       - ./stellar_contracts/target/wasm32v1-none/release:/contracts-wasm:ro
       # KYC ciphertext lives on its own volume, mounted over the bind mount.
       # The host copy of apitokenStellar/private/kyc therefore stays empty: a
