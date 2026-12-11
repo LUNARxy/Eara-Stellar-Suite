@@ -876,6 +876,7 @@ This demonstrates the tokenization engine on a real network: deployment, the sal
 
 - The code was reviewed internally: a static security audit, a disposition of every medium and low finding, and a traceability matrix of the security decisions. The findings and what became of them are summarised in [`docs/security-audit-summary.md`](docs/security-audit-summary.md) ([`docs/security-test-matrix.md`](docs/security-test-matrix.md), [`docs/security-traceability.md`](docs/security-traceability.md)).
 - **No independent external audit has been completed.** This release targets testnet. Mainnet deployment is gated on an independent audit and on the key-rotation checklist in [`docs/pre-mainnet-key-rotation.md`](docs/pre-mainnet-key-rotation.md).
+- **Dependencies.** The release was built and tested with the versions pinned in the lock files. They should be refreshed, with a full test run and a WASM rebuild, before mainnet; see [`docs/security-audit-summary.md`](docs/security-audit-summary.md#dependency-versions).
 - To report a vulnerability, write to [team@earaglobal.com](mailto:team@earaglobal.com) with "Security" in the subject. Please do not open a public issue for it.
 
 ---

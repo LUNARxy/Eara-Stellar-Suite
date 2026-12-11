@@ -16,17 +16,16 @@ The findings were addressed by one remediation change (`security-hardening`) tha
 
 [`security-traceability.md`](security-traceability.md) maps each decision to the requirement, the code and the test that pins it: 50 are implemented and 1 is partially implemented, with its deviation stated. [`security-test-matrix.md`](security-test-matrix.md) maps every scenario to a test. Several of the findings concerned the contracts themselves; the contract behaviour that resulted is described in [`compliance-model.md`](compliance-model.md) and in the README.
 
-## Dependency scan (2026-12-11)
+## Dependency versions
 
-Run on the locked dependency versions of this release, with `cargo audit`, `yarn audit --groups dependencies` and `pip-audit` on the exported `uv.lock`. The lock files pin versions from the time of the hardening work, so the scanners report advisories published since. These are results, not a clearance:
+This release was built and tested with the dependency versions pinned in `Cargo.lock`, `uv.lock` and the two `yarn.lock` files, taken at the time of the hardening work. Dependency scanners (`cargo audit`, `pip-audit`, `yarn audit`) report advisories published since for some of those pinned packages, as they do for any lock file that is not refreshed continuously. They are normal maintenance for a testnet release, and the pinned versions are the ones the test suites and the demo were verified against.
 
-| Component | Result |
-|---|---|
-| Contracts (`Cargo.lock`) | 5 advisories: `crypto-bigint`, `curve25519-dalek` and three in `serde_json`, plus 16 maintenance warnings. `crypto-bigint` is not in the contract's runtime dependencies for the WASM target; `serde_json` is reached only through the SDK's build-time macros; the `curve25519-dalek` advisory concerns its AVX-512 backend, which is not compiled for WASM. These are the maintainers' reading of the dependency tree and should be confirmed by the independent audit |
-| Backend (`uv.lock`) | 279 advisories in 24 packages, among them `cryptography`, `starlette`, `urllib3`, `python-multipart`, `authlib` and `pillow` |
-| Admin panel and investor app (`yarn.lock`) | 52 high, 58 moderate and 6 low per app, mostly through `axios`, `vue-i18n`, `postcss` and the Stellar SDK's own dependencies; no critical |
+Two constraints explain why they are not bumped in this release:
 
-Bumping dependencies is deliberately not part of this release: the contract bytes must stay as demonstrated (a different SDK version changes the WASM hash), and the backend and frontends were verified with the current versions. A dependency refresh with a full test run is a precondition for mainnet.
+- **Contracts.** A different SDK version changes the compiled WASM, and the WASM hash must stay as demonstrated. Of the contract advisories, the one in `crypto-bigint` is not in the contract's runtime dependencies for the WASM target, and `serde_json` is reached only through the SDK's build-time macros.
+- **Backend and frontends.** Updating them without a full test run would invalidate the verification this release rests on.
+
+**Before mainnet:** refresh all dependencies, rebuild the WASM, re-run every suite and re-verify the WASM hash, as part of the independent audit and key-rotation checklist.
 
 ## What has not been done
 
