@@ -8,7 +8,7 @@
 
 Eara Stellar Suite is the Stellar/Soroban implementation of [Eara](https://earaglobal.com/)'s tokenization platform. It lets an issuer launch a tokenized asset, onboard verified investors, sell tokens, and keep every sensitive operation under multi-party control, with the rules enforced by the contracts themselves rather than by the backend alone.
 
-It is built as independent modules that can be adopted separately. This repository contains the contracts, the operating backend, and the admin and investor applications.
+It is built as three independent products that can be adopted separately: **Eara CompliantID: Zero-Proof KYC Passport**, **Eara Secure Custodian: Multisign Governance** and the **Eara Regulated Tokenization Engine**. This repository contains the contracts, the operating backend, and the admin and investor applications.
 
 > **Status: testnet.** Nothing in this repository has been deployed to Stellar mainnet. Mainnet requires an independent security audit first; see [Security and audit status](#security-and-audit-status).
 
@@ -17,9 +17,9 @@ It is built as independent modules that can be adopted separately. This reposito
 | I want to... | Read |
 |---|---|
 | Understand what the system does | [How it works, end to end](#how-it-works-end-to-end) |
-| See how compliance is enforced | [Module 1: CompliantID](#module-1-compliantid) and [Module 2](#module-2-regulated-tokenization-engine) |
+| See how compliance is enforced | [Eara CompliantID](#eara-compliantid-zero-proof-kyc-passport) and the [Tokenization Engine](#eara-regulated-tokenization-engine) |
 | See how a regulated entity can intervene | [Regulatory intervention](#regulatory-intervention) |
-| Know who can do what, with which threshold and delay | [Governance](#governance) and [Operating a regulated issuance](#operating-a-regulated-issuance) |
+| Know who can do what, with which threshold and delay | [Secure Custodian](#eara-secure-custodian-multisign-governance) and [Operating a regulated issuance](#operating-a-regulated-issuance) |
 | Run the whole stack on my machine | [Quick start](#quick-start) |
 | Check the evidence | [Testing](#testing) and [Demo](#demo) |
 | Ship to mainnet | **Not supported yet.** [Environments](#environments) |
@@ -29,9 +29,9 @@ It is built as independent modules that can be adopted separately. This reposito
 1. [What is in this release](#what-is-in-this-release)
 2. [How it works, end to end](#how-it-works-end-to-end)
 3. [Architecture](#architecture)
-4. [Module 1: CompliantID](#module-1-compliantid)
-5. [Module 2: Regulated Tokenization Engine](#module-2-regulated-tokenization-engine)
-6. [Governance](#governance)
+4. [Eara CompliantID: Zero-Proof KYC Passport](#eara-compliantid-zero-proof-kyc-passport)
+5. [Eara Regulated Tokenization Engine](#eara-regulated-tokenization-engine)
+6. [Eara Secure Custodian: Multisign Governance](#eara-secure-custodian-multisign-governance)
 7. [Regulatory intervention](#regulatory-intervention)
 8. [The platform layer](#the-platform-layer)
 9. [Operating a regulated issuance](#operating-a-regulated-issuance)
@@ -49,15 +49,15 @@ It is built as independent modules that can be adopted separately. This reposito
 
 ## What is in this release
 
-| Module | What it does | Status |
-|---|---|---|
-| **CompliantID** (`compliant-id`) | On-chain registry of investor compliance certificates. Stores a verification state, never personal data. | Delivered |
-| **Regulated Tokenization Engine** (`lunarxy-token`) | One SEP-41 token contract per asset. Every holder-facing movement is checked against CompliantID; issuance requires a signed quote; sensitive operations need M-of-N approval. | Delivered in this release |
-| **Governance** | M-of-N proposals with reviewed-content digests, timelocks and expiry, implemented inside both contracts and operated from an admin console. | Delivered in this release |
-| **Platform layer** | Backend, admin panel and investor app that deploy contracts, run KYC, issue signed quotes and reconcile purchases against the chain. | Delivered in this release |
-| On-chain Registry & Notary | Cap table derived from the ledger and document notarization. | Planned |
-| NAV Oracle | On-chain publication of valuations. | Planned |
-| Automated payouts, virtual wallets | Distribution of yield and operational wallets. | Planned |
+| Product | What it does | Deliverable | Status |
+|---|---|---|---|
+| **Eara CompliantID: Zero-Proof KYC Passport** (`compliant-id`) | On-chain registry of reusable investor compliance certificates. It stores the outcome of a verification, never personal data. | 1 | Delivered |
+| **Eara Secure Custodian: Multisign Governance** (inside both contracts, operated from the admin console) | No critical administrative action is taken by one person: M-of-N proposals bound to reviewed-content digests, with timelocks and expiry. | 1 | Delivered, as contract-level governance (see [the note on its design](#eara-secure-custodian-multisign-governance)) |
+| **Eara Regulated Tokenization Engine** (`lunarxy-token`) | One SEP-41 token contract per asset. Every holder-facing movement is checked against CompliantID; issuance requires a signed quote; regulatory intervention needs the committee. | 2 | Delivered in this release |
+| **Platform layer** | Backend, admin panel and investor app that deploy contracts, run KYC, issue signed quotes and reconcile purchases against the chain. | 2 | Delivered in this release |
+| On-chain Registry & Notary | Cap table derived from the ledger and document notarization. | | Planned |
+| NAV Oracle | On-chain publication of valuations. | | Planned |
+| Automated payouts, virtual wallets | Distribution of yield and operational wallets. | | Planned |
 
 ---
 
@@ -107,9 +107,23 @@ The network is selected explicitly (`testnet`, `futurenet`, and `mainnet` as a f
 
 ---
 
-## Module 1: CompliantID
+## Eara CompliantID: Zero-Proof KYC Passport
 
-A privacy-first compliance registry. It records *that* a wallet has been verified, by whom, until when, and in which country, and nothing else. No name, document or other personal data is stored on-chain.
+A privacy-first compliance registry and the reusable "compliance passport" of an investor. It records *that* a wallet has been verified, by whom, until when, and in which country, and nothing else. No name, document or other personal data is stored on-chain.
+
+**The problem it solves.** KYC and AML re-verification is the biggest friction point in regulated investment. With CompliantID, a verified investor takes part in several assets without repeating the process: the certificate belongs to the wallet, and every token contract that points at the registry reads the same passport.
+
+**Zero-Proof KYC.** The chain holds no proof of identity: it holds the *outcome* of a verification (`Verified`, `Unverified`, `Suspended`, `Revoked`) with its level, expiry, issuer and country. Names, documents and evidence stay off-chain, encrypted at rest and reachable only through short-lived signed URLs ([`docs/kyc-protection.md`](docs/kyc-protection.md)). The name does not refer to zero-knowledge proofs: the system does not verify identity proofs on-chain, it avoids putting them there.
+
+**Access flow.**
+
+```
+Investor -> binds a wallet (signed challenge) -> KYC, off-chain, encrypted
+         -> administrator approves -> the platform, as a trusted issuer, writes the certificate
+         -> any asset contract -> is_compliant() -> allow or deny the movement
+```
+
+Only trusted issuers can write certificates, and the set of trusted issuers changes only by a committee proposal with a timelock.
 
 Source: [`stellar_contracts/contracts/compliant-id/`](stellar_contracts/contracts/compliant-id/) · specification: [`docs/compliance-model.md`](docs/compliance-model.md).
 
@@ -179,7 +193,7 @@ The registry returns typed errors:
 
 ---
 
-## Module 2: Regulated Tokenization Engine
+## Eara Regulated Tokenization Engine
 
 `lunarxy-token` is a SEP-41 token contract deployed once per asset. It is not a plain token: compliance, issuance and administration rules live in the contract.
 
@@ -274,9 +288,15 @@ The WASM hash of what is deployed is recorded by the backend and checked after d
 
 ---
 
-## Governance
+## Eara Secure Custodian: Multisign Governance
 
-Governance is implemented **inside the contracts**. Each contract has an administrator committee with an M-of-N threshold; critical changes go through a proposal.
+A governance framework that ensures no single person can execute a critical administrative action alone. In regulated asset management the admin key is one of the highest-risk single points of failure, and investors, regulators and auditors need evidence that sensitive changes (freezing, rule updates, key rotation, upgrades) go through a robust and verifiable process.
+
+**How it is built.** Governance is implemented **inside the contracts**. Each contract has an administrator committee with an M-of-N threshold; critical changes go through a proposal: an administrator proposes, others approve with the digest of the content they reviewed, and the change applies at the threshold or, where it carries a timelock, after an explicit execution.
+
+**Governed operations.** Changing the trusted issuers of the registry, the committee itself and its threshold, upgrading either contract, freezing and unfreezing an account, seizure and recovery, rotating the order-signing key, changing the registry a token consults, adding or removing an accepted payment token, and unpausing. The table in [Which operations need what](#which-operations-need-what) gives the threshold, the delay and how each one executes.
+
+**On the design.** The product was first specified on Stellar's native account multisignature. It is delivered as contract-level governance instead: the operations that matter (freeze, seizure, issuer changes, key rotation) are contract state and not account settings, and contract-level proposals can bind each approval to the content that was reviewed and expire on their own. Signing requests delivered to a signer's wallet (for example SEP-7 links) are not part of this release: signers approve from the admin console with their own wallet, and the signer operations module is on the [roadmap](#roadmap).
 
 | Contract | Committee | Approval flow |
 |---|---|---|
@@ -511,7 +531,7 @@ The contract never trusts the signer's screen: the digest in step 3 must match t
 4. Deploy the token from the project view, giving the administrators and the threshold. The backend creates the project's treasury account and order-signing key in Vault and passes the registry, the signing public key and the payment allowlist in the constructor, so the token is configured on creation.
 5. Fund the treasury with XLM so it can pay fees. On testnet, `scripts/fund-treasury.sh <project_id>` creates a missing account with Friendbot and verifies it; it never touches an account that already exists. An unfunded treasury makes orders fail with an explicit `409` that names the account.
 6. For fiat sales, certify the project's treasury (relayer) account in CompliantID, as any other holder: it is the account `user_mint` credits and the sender of every delivery.
-7. Optional: change the registry, the signing key or the payment allowlist later. Each is a committee proposal (`propose_compliance_registry`, signer rotation with `set-signer-key.sh`, `propose_add_payment_token`) with the timelocks described in [Governance](#governance).
+7. Optional: change the registry, the signing key or the payment allowlist later. Each is a committee proposal (`propose_compliance_registry`, signer rotation with `set-signer-key.sh`, `propose_add_payment_token`) with the timelocks described in [Governance](#eara-secure-custodian-multisign-governance).
 
 A fresh token is therefore usable as soon as its treasury is funded. The fail-closed behaviour still applies when the registry is missing, paused or unreachable, and to a token upgraded from an older revision that has no registry stored: it refuses every transfer and mint with the panic `compliance registry not configured`, which the backend surfaces as a failed transaction, not as a compliance verdict.
 
