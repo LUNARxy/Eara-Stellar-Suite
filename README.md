@@ -52,7 +52,7 @@ It is built as three independent products that can be adopted separately: **Eara
 | Product | What it does | Deliverable | Status |
 |---|---|---|---|
 | **Eara CompliantID: Zero-Proof KYC Passport** (`compliant-id`) | On-chain registry of reusable investor compliance certificates. It stores the outcome of a verification, never personal data. | 1 | Delivered |
-| **Eara Secure Custodian: Multisign Governance** (inside both contracts, operated from the admin console) | No critical administrative action is taken by one person: M-of-N proposals bound to reviewed-content digests, with timelocks and expiry. | 1 | Delivered, as contract-level governance (see [the note on its design](#eara-secure-custodian-multisign-governance)) |
+| **Eara Secure Custodian: Multisign Governance** (inside both contracts, operated from the admin console) | No critical administrative action is taken by one person: M-of-N proposals bound to reviewed-content digests, with timelocks and expiry. | 1 | Delivered, enforced by the contracts themselves ([how](#eara-secure-custodian-multisign-governance)) |
 | **Eara Regulated Tokenization Engine** (`lunarxy-token`) | One SEP-41 token contract per asset. Every holder-facing movement is checked against CompliantID; issuance requires a signed quote; regulatory intervention needs the committee. | 2 | Delivered in this release |
 | **Platform layer** | Backend, admin panel and investor app that deploy contracts, run KYC, issue signed quotes and reconcile purchases against the chain. | 2 | Delivered in this release |
 | On-chain Registry & Notary | Cap table derived from the ledger and document notarization. | | Planned |
@@ -296,7 +296,18 @@ A governance framework that ensures no single person can execute a critical admi
 
 **Governed operations.** Changing the trusted issuers of the registry, the committee itself and its threshold, upgrading either contract, freezing and unfreezing an account, seizure and recovery, rotating the order-signing key, changing the registry a token consults, adding or removing an accepted payment token, and unpausing. The table in [Which operations need what](#which-operations-need-what) gives the threshold, the delay and how each one executes.
 
-**On the design.** The product was first specified on Stellar's native account multisignature. It is delivered as contract-level governance instead: the operations that matter (freeze, seizure, issuer changes, key rotation) are contract state and not account settings, and contract-level proposals can bind each approval to the content that was reviewed and expire on their own. Signing requests delivered to a signer's wallet (for example SEP-7 links) are not part of this release: signers approve from the admin console with their own wallet, and the signer operations module is on the [roadmap](#roadmap).
+**What the product promises and how it is met.**
+
+| Promise | How it is met | Where to check it |
+|---|---|---|
+| No single person executes a critical action | Every governed change needs the committee threshold. A threshold above 1 is the recommended profile (5 administrators, threshold 3) | `get_admins`, `get_threshold` on each contract; `test_single_admin_cannot_change_registry`, `test_signer_rotation_single_admin_refused` |
+| Each approver signs what they actually reviewed | An approval carries the digest of the proposal; the contract recomputes it and refuses a mismatch | `test_proposal_hash_mismatch_rejected`, `test_golden_proposal_digests` |
+| High-impact changes can be seen and stopped before they land | 72 h timelock on issuers, upgrades, signer rotation, recovery and registry changes; proposals expire on their own | `get_governance_timelock`; `test_issuer_change_timelocked`, `test_upgrade_is_timelocked_and_hash_bound` |
+| A verifiable record of who decided what | Every proposal, approval, execution and cancellation emits an event; the committee configuration is readable on-chain | [Events](#events); deployment transaction hash and contract id in the [Demo](#demo) |
+| The rules live where the assets live | The threshold is enforced by the contract that holds the state, so it applies to freezes, seizures and issuer changes, which are contract state and not account settings | [Regulatory intervention](#regulatory-intervention) |
+| Wallet-compatible signing | Signers approve with their own wallet (Freighter) from the admin console, which rebuilds the digest and compares it with the chain before asking for the signature | [The admin console](#the-admin-console) |
+
+The committee is the multisignature: its members are independent Stellar accounts, each approving with its own key, and the contract is the one that counts them. One piece is not in this release: delivering a signing request to a signer's wallet (for example as a SEP-7 link) and keeping the history of who was asked. Today a signer opens the console, and the signer operations module is on the [roadmap](#roadmap).
 
 | Contract | Committee | Approval flow |
 |---|---|---|
