@@ -1,9 +1,8 @@
-# Testnet end-to-end rehearsal (OpenSpec task 15.3)
+# Testnet end-to-end rehearsal
 
-> **Status: BLOCKED — not executed.** This document specifies the rehearsal, the evidence it
-> must produce, and exactly what is missing before it can run. No deployment, transaction,
-> purchase, KYC approval or governance action was performed while writing it. Task 15.3 stays
-> unchecked.
+> **Status: runbook, not executed in full.** This document specifies the rehearsal, the evidence it
+> must produce, and what has to be in place before it can run. No deployment, transaction,
+> purchase, KYC approval or governance action was performed while writing it.
 >
 > **Update, 2026-12-11.** The token constructor now takes the compliance registry, the signer
 > key and the payment-token allowlist, so steps 3b and 4 below are performed by the deployment
@@ -13,8 +12,8 @@
 > sale phase, the deployment and a crypto purchase on testnet (steps 2, 3 and 8); the governance
 > steps, the fiat purchase and every negative check are still unexecuted.
 
-This is the operational script for the last P3 item of the `security-hardening` change:
-prove on a real network that the hardened flows still work end to end. Every path, command and
+This is the operational script to prove on a real network that the hardened flows still work
+end to end. Every path, command and
 variable below was checked against the code in this repository; where the code and an older
 document disagree, the code wins and this document follows the code.
 
@@ -669,8 +668,8 @@ Attach or link the artefacts; redact secrets.
 
 - **Mainnet readiness.** Testnet differs in fee behaviour, ledger timing, asset issuers and
   liquidity. A green run here is necessary, not sufficient.
-- **Key rotation.** Task 15.4 covers the pre-mainnet rotation checklist; this run does not
-  execute it.
+- **Key rotation.** The pre-mainnet rotation checklist is in
+  [`docs/pre-mainnet-key-rotation.md`](pre-mainnet-key-rotation.md); this run does not execute it.
 - **Compromise resistance.** It exercises designed flows, not adversarial attack. That is the
   security test matrix's job (`docs/security-test-matrix.md`).
 - **Production infrastructure.** Local compose, a local Vault and a local MySQL are not the
@@ -685,11 +684,11 @@ Attach or link the artefacts; redact secrets.
 
 ---
 
-## 7. Current blocker (task 15.3)
+## 7. Preconditions and open items
 
-Task 15.3 is **not executed**. It is deliberately left unchecked.
+The full rehearsal has not been executed. These are the preconditions to run it.
 
-**What is missing**
+**What is needed**
 
 1. **Funded testnet signing accounts.** The deploy key, compliance admin, 2–3 contract admins,
    relayer and investor wallet all need testnet XLM. None are provisioned and funded for this
@@ -714,10 +713,9 @@ registry address, the admin set and threshold, and the accounts allowed to sign.
 
 **Why it was not executed**
 
-The operator chose to document the blocker instead of performing a live rehearsal. With no
-funded keys and no authorisation to deploy in this session, running it would have meant
-fabricating results or transacting without authority. Both are worse than an honest block. This
-document is the runnable script and the evidence contract for when authorisation arrives.
+A live rehearsal transacts on a real network, so it needs funded keys and written authorisation.
+Until then this document is the runnable script and the evidence contract: nothing in it is
+recorded as a result unless it was actually run.
 
 **Unblocking checklist**
 
@@ -726,7 +724,7 @@ document is the runnable script and the evidence contract for when authorisation
 - [ ] Decide registry: reuse or redeploy + `config.py` change.
 - [ ] Obtain written authorisation naming invest, admins, threshold and signers.
 - [ ] Correct the stale `set_signer_key` references.
-- [ ] Execute §3, fill §5, then mark task 15.3 complete with the evidence attached.
+- [ ] Execute §3 and fill §5 with the evidence (transaction hashes and explorer links).
 
 ---
 

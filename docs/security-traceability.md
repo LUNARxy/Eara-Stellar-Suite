@@ -1,5 +1,7 @@
 # Security traceability appendix
 
+> **About identifiers.** The labels used in this document (decision numbers, `D-`, `C-`, `H-` finding ids and task numbers) are the project's internal tracking references. They are kept because tests and other documents cite them as stable labels. The OpenSpec change files they mention are not part of this repository.
+
 OpenSpec change: `security-hardening` (task 15.5)
 Status: complete for the 51 agreed decisions; the end-to-end rehearsal (15.3) is still blocked.
 `make verify` (15.2) was last re-run on 2026-12-04, after the post-hardening adversarial review
@@ -321,7 +323,7 @@ has been made, so it is not resolved.
 ### D-07 — Task 15.3 (testnet rehearsal) is blocked
 
 - **Decisions:** none directly; it is the system-level gate. **Status:** blocked (still pending).
-- **Evidence:** `docs/testnet-rehearsal.md:3-6` — "Status: BLOCKED — not executed", with the step
+- **Evidence:** `docs/testnet-rehearsal.md` (status block) — "Status: runbook, not executed in full", with the step
   script, evidence requirements and the blocker list; `openspec/changes/security-hardening/tasks.md`
   leaves 15.3 unchecked. Nothing in the F2 or mainnet decision round changes this: no rehearsal has
   been scheduled.
