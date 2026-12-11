@@ -913,7 +913,7 @@ This demonstrates the tokenization engine on a real network: deployment, the sal
 - Signer operations module: identity of governance signers, notifications and signing requests (including SEP-7) on top of the existing proposal flow.
 - Independent audit and mainnet.
 
-**Standards.** The token implements the SEP-41 interface (plus `total_supply`). Issuance, seizure, sweep and recovery burn emit their own events (`user_mint`, `seizure_executed`, `recovery_executed`) and not the standard `mint`, `transfer` or `burn` events, so an indexer that follows only the standard events will not see those balance changes. Wallet ownership is proven with SEP-53 message signing (or a raw Ed25519 signature). SEP-10 web authentication and SEP-7 signing URIs are not implemented: sessions are JWT with a rotating refresh cookie, and governance signing happens in the admin console.
+**Standards.** The token implements the SEP-41 interface (plus `total_supply`). Issuance, seizure, sweep and recovery burn emit their own events (`user_mint`, `seizure_executed`, `recovery_executed`) and not the standard `mint`, `transfer` or `burn` events, so an indexer that follows only the standard events will not see those balance changes. Wallet ownership is proven with SEP-53 message signing (or a raw Ed25519 signature). SEP-10 web authentication and SEP-7 signing URIs are not implemented: sessions are JWT with a rotating refresh cookie, and governance signing happens in the admin console. The data layout of the `approve` event has not been checked against the SEP-41 vector form in a test; an indexer that depends on it should verify it before relying on it.
 
 ---
 
