@@ -46,6 +46,9 @@ def uploads_root(app, tmp_path, monkeypatch):
     # Starlette resolves `all_directories` in `__init__`, so the mount has to be
     # repointed there; changing `directory` alone would be ignored.
     monkeypatch.setattr(mount.app, "all_directories", [str(root)])
+    # `check_config` stats `directory` on the first request and raises when it is
+    # missing (a clean checkout has no `public/upload_files`), so point it too.
+    monkeypatch.setattr(mount.app, "directory", str(root))
     return root
 
 
