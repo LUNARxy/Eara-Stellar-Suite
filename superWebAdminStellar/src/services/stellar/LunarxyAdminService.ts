@@ -19,6 +19,7 @@ import {
 import { stellarConfig } from './StellarConfig'
 import { assertWalletNetwork } from './walletNetwork'
 import { readPausedFlag } from './contractFlags'
+import { displayToRaw } from './tokenAmount'
 import store from '../../store'
 import { logger } from '../logger'
 import type {
@@ -101,8 +102,8 @@ function newSignerScVal(hex: string): xdr.ScVal {
 }
 
 /** Display units → the raw i128 the contract stores (token has 0 decimals). */
-function displayToRaw(displayAmount: number): bigint {
-  return BigInt(Math.round(displayAmount * Math.pow(10, stellarConfig.tokenDecimals)))
+function toRawAmount(displayAmount: number): bigint {
+  return displayToRaw(displayAmount, stellarConfig.tokenDecimals)
 }
 
 /**
@@ -652,7 +653,7 @@ class LunarxyAdminService {
     destinationAddress: string,
     displayAmount: number,
   ): Promise<StellarTxResult> {
-    const rawAmount = BigInt(Math.round(displayAmount * Math.pow(10, stellarConfig.tokenDecimals)))
+    const rawAmount = toRawAmount(displayAmount)
     const args: xdr.ScVal[] = [
       new Address(proposerAddress).toScVal(),
       new Address(targetAddress).toScVal(),
@@ -802,7 +803,7 @@ class LunarxyAdminService {
     const args: xdr.ScVal[] = [
       new Address(proposerAddress).toScVal(),
       new Address(targetAddress).toScVal(),
-      nativeToScVal(displayToRaw(displayAmount), { type: 'i128' }),
+      nativeToScVal(toRawAmount(displayAmount), { type: 'i128' }),
     ]
     return this.callContract('propose_recovery_burn', args, proposerAddress)
   }
@@ -819,7 +820,7 @@ class LunarxyAdminService {
     const args: xdr.ScVal[] = [
       new Address(proposerAddress).toScVal(),
       new Address(destinationAddress).toScVal(),
-      nativeToScVal(displayToRaw(displayAmount), { type: 'i128' }),
+      nativeToScVal(toRawAmount(displayAmount), { type: 'i128' }),
     ]
     return this.callContract('propose_sweep', args, proposerAddress)
   }

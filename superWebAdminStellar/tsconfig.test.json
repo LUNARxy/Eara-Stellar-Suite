@@ -22,6 +22,7 @@
     "src/services/stellar/walletNetwork.ts",
     "src/services/stellar/contractFlags.ts",
     "src/services/stellar/contractExplorer.ts",
+    "src/services/stellar/tokenAmount.ts",
     "tests/**/*.ts"
   ]
 }
