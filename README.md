@@ -44,7 +44,7 @@ It is built as three independent products that can be adopted separately: **Eara
 14. [Demo](#demo)
 15. [Security and audit status](#security-and-audit-status)
 16. [Documentation index](#documentation-index)
-17. [Roadmap](#roadmap)
+17. [Standards](#standards)
 18. [Contact](#contact)
 
 ---
@@ -57,9 +57,6 @@ It is built as three independent products that can be adopted separately: **Eara
 | **Eara Secure Custodian: Multisign Governance** (inside both contracts, operated from the admin console) | Critical administrative actions need the committee when the threshold is above 1: M-of-N proposals bound to reviewed-content digests, with timelocks and expiry. Two actions are single-administrator by design (pausing the token, and restricted-country changes). | 1 | Delivered, enforced by the contracts themselves ([how](#eara-secure-custodian-multisign-governance)) |
 | **Eara Regulated Tokenization Engine** (token contract) | One SEP-41 token contract per asset. Every holder-facing movement is checked against CompliantID; issuance requires a signed quote; regulatory intervention needs the committee. | 2 | Delivered in this release |
 | **Platform layer** | Backend, admin panel and investor app that deploy contracts, run KYC, issue signed quotes and reconcile purchases against the chain. | 2 | Delivered in this release |
-| On-chain Registry & Notary | Cap table derived from the ledger and document notarization. | | Planned |
-| NAV Oracle | On-chain publication of valuations. | | Planned |
-| Automated payouts, virtual wallets | Distribution of yield and operational wallets. | | Planned |
 
 ---
 
@@ -309,7 +306,7 @@ A governance framework designed so that no single person can execute a critical 
 | The rules live where the assets live | The threshold is enforced by the contract that holds the state, so it applies to freezes, seizures and issuer changes, which are contract state and not account settings | [Regulatory intervention](#regulatory-intervention) |
 | Wallet-compatible signing | Signers approve with their own wallet (Freighter) from the admin console, which rebuilds the digest and compares it with the chain before asking for the signature | [The admin console](#the-admin-console) |
 
-Approval is multi-party and counted on-chain: the committee members are independent Stellar accounts, each approving with its own key, and the contract that holds the state is the one that checks the threshold. This is not a native Stellar account multisignature, where the signer weights belong to one account; here the rule travels with the contract, so it also covers actions that are contract state, such as freezes and issuer changes. One piece is not in this release: delivering a signing request to a signer's wallet (for example as a SEP-7 link) and keeping the history of who was asked. Today a signer opens the console, and the signer operations module is on the [roadmap](#roadmap).
+Approval is multi-party and counted on-chain: the committee members are independent Stellar accounts, each approving with its own key, and the contract that holds the state is the one that checks the threshold. This is not a native Stellar account multisignature, where the signer weights belong to one account; here the rule travels with the contract, so it also covers actions that are contract state, such as freezes and issuer changes. One piece is not in this release: delivering a signing request to a signer's wallet (for example as a SEP-7 link) and keeping the history of who was asked. A signer opens the console (or uses the CLI) to review and approve; see [Scope of the platform today](#scope-of-the-platform-today).
 
 | Contract | Committee | Approval flow |
 |---|---|---|
@@ -576,16 +573,16 @@ A fresh token is therefore usable as soon as its treasury is funded. The fail-cl
 
 **4. Change the system.** Code upgrades for both contracts need the threshold, the WASM hash fixed in the proposal and a 72-hour timelock: upload with `deploy.sh upgrade` (token) or `deploy-compliant-id.sh upgrade` (registry), approve to the threshold, wait, execute.
 
-### What the platform does not do yet
+### Scope of the platform today
 
-The operating model is complete at the contract level. What the platform does not yet provide is a dedicated module to run governance as a team:
+The operating model is complete at the contract level: proposals, approvals, timelocks, cancellation and execution all live in the contracts and are operated from the admin console or the CLI. The platform does not include a separate module for running governance as a team, so the following is handled outside it:
 
-- a registry of **who each administrator wallet belongs to** (the contracts know addresses, not people);
-- **notifications** to administrators when a proposal needs their approval;
-- **signing requests** delivered to a wallet (for example SEP-7 links) instead of the administrator opening the console;
-- a **history view** of governance activity across assets.
+- the mapping between each administrator wallet and **who that person is** (the contracts know addresses, not people);
+- **notifying** administrators that a proposal needs their approval;
+- **delivering signing requests** to a wallet; each administrator opens the console or the CLI and signs;
+- a **cross-asset history view** of governance activity.
 
-Until then, the committee coordinates out of band and each administrator signs from the console or the CLI. The audit trail is on-chain regardless: every proposal, approval, execution and cancellation emits an event. These items are on the [roadmap](#roadmap).
+The committee therefore coordinates out of band. The audit trail is on-chain regardless: every proposal, approval, execution and cancellation emits an event.
 
 ### Operational checklist
 
@@ -906,15 +903,9 @@ This demonstrates the tokenization engine on a real network: deployment, the sal
 
 ---
 
-## Roadmap
+## Standards
 
-- On-chain Registry & Notary: ledger-derived cap table and document notarization.
-- NAV Oracle: signed valuations from authorized providers, aggregated on-chain.
-- Automated payouts and virtual wallets.
-- Signer operations module: identity of governance signers, notifications and signing requests (including SEP-7) on top of the existing proposal flow.
-- Independent audit and mainnet.
-
-**Standards.** The token implements the SEP-41 interface (plus `total_supply`). Issuance, seizure, sweep and recovery burn emit their own events (`user_mint`, `seizure_executed`, `recovery_executed`) and not the standard `mint`, `transfer` or `burn` events, so an indexer that follows only the standard events will not see those balance changes. Wallet ownership is proven with SEP-53 message signing (or a raw Ed25519 signature). SEP-10 web authentication and SEP-7 signing URIs are not implemented: sessions are JWT with a rotating refresh cookie, and governance signing happens in the admin console. The `approve` event uses the SDK's default data layout (named fields) while SEP-41 describes a vector of amount and expiry; no test pins this, so an indexer that depends on approval events should check it first. Changing it means a new WASM (a governed upgrade or a redeploy) and therefore a new hash, so it is left as is in this release.
+The token implements the SEP-41 interface (plus `total_supply`). Issuance, seizure, sweep and recovery burn emit their own events (`user_mint`, `seizure_executed`, `recovery_executed`) and not the standard `mint`, `transfer` or `burn` events, so an indexer that follows only the standard events will not see those balance changes. Wallet ownership is proven with SEP-53 message signing (or a raw Ed25519 signature). SEP-10 web authentication and SEP-7 signing URIs are not implemented: sessions are JWT with a rotating refresh cookie, and governance signing happens in the admin console. The `approve` event uses the SDK's default data layout (named fields) while SEP-41 describes a vector of amount and expiry; no test pins this, so an indexer that depends on approval events should check it first. Changing it means a new WASM (a governed upgrade or a redeploy) and therefore a new hash, so it is left as is in this release.
 
 ---
 
