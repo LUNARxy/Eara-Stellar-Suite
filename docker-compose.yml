@@ -301,8 +301,9 @@ services:
       # docs/environments.md ("Local stack versus the runtime image") before
       # changing either side.
       - ./apitokenStellar:/app
-      # The bind mount above hides the wasm baked into the image, so expose the
-      # locally built one when it exists (stellar_deploy.py checks this path).
+      # The bind mount above hides /app/contracts; the image also keeps a copy at
+      # /opt/eara, which stellar_deploy.py checks first. This mount is only a
+      # fallback that exposes a locally built wasm when it exists.
       - ./stellar_contracts/target/wasm32v1-none/release:/contracts-wasm:ro
       # KYC ciphertext lives on its own volume, mounted over the bind mount.
       # The host copy of apitokenStellar/private/kyc therefore stays empty: a

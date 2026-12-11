@@ -124,7 +124,7 @@ Defaults are taken from `config.py` (pydantic-settings) or from the compose file
 | `VAULT_ADDR` | falls back to `HVAC_URL` | Vault address read directly by `vault/vault_client.py`. Compose sets `http://vault:8200`. |
 | `VAULT_TOKEN` | empty | Vault token read directly by `vault/vault_client.py`, used after `HVAC_TOKEN`. |
 | `VAULT_TOKEN_FILE` | empty | Path to a mounted file holding the Vault token; used when no token is in the environment. Preferred in production (see [`production-containers.md`](production-containers.md)). |
-| `LUNARXY_WASM_PATH` | unset | Explicit path to the LunarXY wasm for contract deployment; normally resolved from the image (`contracts/lunarxy_token.wasm`) or the compose mount (`/contracts-wasm`). |
+| `LUNARXY_WASM_PATH` | unset | Explicit path to the LunarXY wasm for contract deployment; normally resolved from the image (`/app/contracts/lunarxy_token.wasm`, or `/opt/eara/lunarxy_token.wasm` when a bind mount hides `/app`), then the compose mount (`/contracts-wasm`) and the local workspace build. |
 | `MYSQL_DATABASE` | `apitoken` | Database name used by compose and the init hook. |
 | `MYSQL_APP_USER` | `eara_app` | DML-only application user created on first boot. |
 | `MYSQL_MIGRATE_USER` | `eara_migrate` | DDL migration user created on first boot. |

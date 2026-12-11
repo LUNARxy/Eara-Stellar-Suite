@@ -102,6 +102,9 @@ RUN mkdir -p public private
 # blockchain/stellar/stellar_deploy.py). Compiling it in the image means a
 # deployment never depends on a binary sitting on the operator's machine.
 COPY --from=contract-build /contracts/target/wasm32v1-none/release/lunarxy_token.wasm ./contracts/lunarxy_token.wasm
+# A second copy outside /app: the development bind mount (./apitokenStellar:/app)
+# hides /app/contracts, and the deploy service also looks here.
+COPY --from=contract-build /contracts/target/wasm32v1-none/release/lunarxy_token.wasm /opt/eara/lunarxy_token.wasm
 
 EXPOSE 8000
 

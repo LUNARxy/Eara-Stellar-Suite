@@ -35,9 +35,14 @@ from config import STELLAR_NETWORK_PASSPHRASE, STELLAR_RPC_URL
 from vault.vault_client import get_vault_client
 
 
-# El Dockerfile multi-stage copia el wasm compilado junto al código. En local se
-# resuelve contra el workspace de contratos del repo.
-_WASM_ENV_PATH = Path(__file__).resolve().parents[3] / "contracts" / "lunarxy_token.wasm"
+# El Dockerfile multi-stage copia el wasm compilado junto al código: el código
+# vive en /app/blockchain/stellar, así que `parents[2]` es /app (WORKDIR de la
+# imagen) y el wasm queda en /app/contracts. Con `parents[3]` se buscaba en
+# /contracts, una ruta que no existe en la imagen. En local se resuelve contra el
+# workspace de contratos del repo.
+_WASM_ENV_PATH = Path(__file__).resolve().parents[2] / "contracts" / "lunarxy_token.wasm"
+# Segunda copia del wasm, fuera de /app, que el bind mount de desarrollo no tapa.
+_WASM_IMAGE_PATH = Path("/opt/eara/lunarxy_token.wasm")
 _WASM_WORKSPACE_PATH = (
     Path(__file__).resolve().parents[3]
     / "stellar_contracts"
@@ -46,8 +51,9 @@ _WASM_WORKSPACE_PATH = (
     / "release"
     / "lunarxy_token.wasm"
 )
-# En desarrollo el código se monta sobre /app y tapa el wasm de la imagen, así
-# que el target del workspace se monta aparte (ver docker-compose.yml).
+# En desarrollo el código se monta sobre /app y tapa /app/contracts; por eso la
+# imagen lleva también la copia de /opt/eara, y el target del workspace puede
+# montarse aparte como alternativa (ver docker-compose.yml).
 _WASM_MOUNT_PATH = Path("/contracts-wasm/lunarxy_token.wasm")
 
 
@@ -63,7 +69,9 @@ def load_lunarxy_wasm() -> bytes:
     candidates = []
     if override:
         candidates.append(Path(override))
-    candidates.extend([_WASM_ENV_PATH, _WASM_MOUNT_PATH, _WASM_WORKSPACE_PATH])
+    candidates.extend(
+        [_WASM_ENV_PATH, _WASM_IMAGE_PATH, _WASM_MOUNT_PATH, _WASM_WORKSPACE_PATH]
+    )
 
     for candidate in candidates:
         if candidate.is_file():
