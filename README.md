@@ -307,7 +307,7 @@ A governance framework that ensures no single person can execute a critical admi
 | The rules live where the assets live | The threshold is enforced by the contract that holds the state, so it applies to freezes, seizures and issuer changes, which are contract state and not account settings | [Regulatory intervention](#regulatory-intervention) |
 | Wallet-compatible signing | Signers approve with their own wallet (Freighter) from the admin console, which rebuilds the digest and compares it with the chain before asking for the signature | [The admin console](#the-admin-console) |
 
-The committee is the multisignature: its members are independent Stellar accounts, each approving with its own key, and the contract is the one that counts them. One piece is not in this release: delivering a signing request to a signer's wallet (for example as a SEP-7 link) and keeping the history of who was asked. Today a signer opens the console, and the signer operations module is on the [roadmap](#roadmap).
+Approval is multi-party and counted on-chain: the committee members are independent Stellar accounts, each approving with its own key, and the contract that holds the state is the one that checks the threshold. This is not a native Stellar account multisignature, where the signer weights belong to one account; here the rule travels with the contract, so it also covers actions that are contract state, such as freezes and issuer changes. One piece is not in this release: delivering a signing request to a signer's wallet (for example as a SEP-7 link) and keeping the history of who was asked. Today a signer opens the console, and the signer operations module is on the [roadmap](#roadmap).
 
 | Contract | Committee | Approval flow |
 |---|---|---|
