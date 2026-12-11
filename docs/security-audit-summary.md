@@ -16,6 +16,18 @@ The findings were addressed by one remediation change (`security-hardening`) tha
 
 [`security-traceability.md`](security-traceability.md) maps each decision to the requirement, the code and the test that pins it: 50 are implemented and 1 is partially implemented, with its deviation stated. [`security-test-matrix.md`](security-test-matrix.md) maps every scenario to a test. Several of the findings concerned the contracts themselves; the contract behaviour that resulted is described in [`compliance-model.md`](compliance-model.md) and in the README.
 
+## Dependency scan (2026-12-11)
+
+Run on the locked dependency versions of this release, with `cargo audit`, `yarn audit --groups dependencies` and `pip-audit` on the exported `uv.lock`. The lock files pin versions from the time of the hardening work, so the scanners report advisories published since. These are results, not a clearance:
+
+| Component | Result |
+|---|---|
+| Contracts (`Cargo.lock`) | 5 advisories: `crypto-bigint`, `curve25519-dalek` and three in `serde_json`, plus 16 maintenance warnings. `crypto-bigint` is not in the contract's runtime dependencies for the WASM target; `serde_json` is reached only through the SDK's build-time macros; the `curve25519-dalek` advisory concerns its AVX-512 backend, which is not compiled for WASM. These are the maintainers' reading of the dependency tree and should be confirmed by the independent audit |
+| Backend (`uv.lock`) | 279 advisories in 24 packages, among them `cryptography`, `starlette`, `urllib3`, `python-multipart`, `authlib` and `pillow` |
+| Admin panel and investor app (`yarn.lock`) | 52 high, 58 moderate and 6 low per app, mostly through `axios`, `vue-i18n`, `postcss` and the Stellar SDK's own dependencies; no critical |
+
+Bumping dependencies is deliberately not part of this release: the contract bytes must stay as demonstrated (a different SDK version changes the WASM hash), and the backend and frontends were verified with the current versions. A dependency refresh with a full test run is a precondition for mainnet.
+
 ## What has not been done
 
 - **No external audit.** All of the above is internal. An independent audit of the contracts is a precondition for mainnet and has not been performed.
